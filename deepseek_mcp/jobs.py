@@ -24,6 +24,7 @@ from .config import ENTRY_SCRIPT, load_config
 
 _status_path = None
 _work_ctx = None
+_native_children = None
 _admission_store = None
 _admission_work_id = None
 _admission_token = None
@@ -33,8 +34,15 @@ _admission_controllers = {}
 _admission_controllers_lock = threading.Lock()
 
 
+def _admission_state_dir(cfg):
+    state_dir = _cfg_get(cfg, "state_dir")
+    if state_dir is None:
+        return os.path.join(os.getcwd(), "state")
+    return str(state_dir)
+
+
 def _admission_store_for(cfg):
-    root = os.path.join(str(_cfg_get(cfg, "state_dir", os.path.join(os.getcwd(), "state"))), "queue")
+    root = os.path.join(_admission_state_dir(cfg), "queue")
     return admission_mod.AdmissionStore(
         root,
         heartbeat_seconds=float(_cfg_get(cfg, "admission_heartbeat_seconds", 30.0) or 30.0),
@@ -44,7 +52,7 @@ def _admission_store_for(cfg):
 
 def _admission_controller(cfg):
     """One controller (and therefore one dispatcher) per state directory."""
-    root = str(_cfg_get(cfg, "state_dir", os.path.join(os.getcwd(), "state")))
+    root = _admission_state_dir(cfg)
     with _admission_controllers_lock:
         controller = _admission_controllers.get(root)
         if controller is None:
@@ -239,6 +247,43 @@ def _read_status(jobs_dir, run_id):
     return state if isinstance(state, dict) else {}
 
 
+def job_process_active(state, run_id, cfg):
+    """Check the detached job worker and registered vendor processes."""
+    pid = state.get("pid")
+    # Inline handlers may record this server's PID, with no detached worker.
+    if pid and str(pid) != str(os.getpid()) and _pid_alive(pid):
+        started = state.get("job_start_time")
+        current = platforms.proc_start_time(pid) if started else None
+        if current is None or str(current) == str(started):
+            return True
+    entries = _vendor_proc_entries(state)
+    entries += _vendor_proc_entries({
+        "vendor_pids": _run_record_vendor_entries(run_id, cfg),
+    })
+    return any(_verify_vendor_entry(entry, run_id)[0] for entry in entries)
+
+
+def assert_resume_inactive(cfg, run_id):
+    """A saved pause or result does not grant permission to overlap a worker."""
+    run_id = str(run_id).strip()
+    if not _valid_run_id(run_id):
+        raise RuntimeError("Invalid job id: %r" % run_id)
+    state = _read_status(cfg.jobs_dir, run_id)
+    if job_process_active(state, run_id, cfg):
+        raise RuntimeError("Cannot resume job %s while its original worker "
+                           "or vendor process is still running." % run_id)
+
+
+def observe_job_state(state, run_id, cfg):
+    """Defer completion and reviewer attention until the processes exit."""
+    if (state.get("status") in ("done", "needs_input")
+            or state.get("progress") == "needs_input"):
+        if job_process_active(state, run_id, cfg):
+            return dict(state, status="running", progress="finishing",
+                        result=None, question=None, outcome_pending_exit=True)
+    return state
+
+
 def _heartbeat():
     """Refresh the current worker's work lease (throttled by WorkStore)."""
     if not _work_ctx:
@@ -279,8 +324,39 @@ def _notify(run_id, state):
             pass
 
 
+def _cancel_intent_present(status_path):
+    """True when a cancel intent marker is visible on *status_path*.
+
+    Best-effort and never raises: a missing or unreadable file simply
+    reports no intent.
+    """
+    try:
+        data = json.loads(Path(status_path).read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    try:
+        if data.get("cancel_requested") or data.get("cancel_reason"):
+            return True
+        if data.get("progress") in ("cancelling", "cancelled"):
+            return True
+        if data.get("status") == "cancelled":
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def set_child_pid(pid):
-    """Record the currently running Harness child so cancel can stop it."""
+    """Record the currently running Harness child so cancel can stop it.
+
+    Identity (start time + process group) is captured alongside the pid
+    while the child is provably alive, so a later cancel verifies it is
+    still the same process instead of trusting a possibly reused pid.
+    On hosts without a start-time marker the fields stay ``None`` and
+    cancel falls back to the documented pid-only path.
+    """
     try:
         pid = int(pid)
     except Exception:
@@ -288,7 +364,38 @@ def set_child_pid(pid):
     if not pid or pid <= 0:
         return
     if _status_path:
-        write_status(_status_path, child_pid=pid)
+        # A cancel racing this registration wins: once the intent marker
+        # is visible, do not (re-)register -- cancel already passed or is
+        # signalling from a snapshot that excludes this pid.
+        try:
+            if _cancel_intent_present(_status_path):
+                return
+        except Exception:
+            pass
+        fields = {"child_pid": pid}
+        try:
+            fields["child_start_time"] = platforms.proc_start_time(pid)
+        except Exception:
+            fields["child_start_time"] = None
+        try:
+            fields["child_pgid"] = int(os.getpgid(pid))
+        except Exception:
+            fields["child_pgid"] = None
+        try:
+            write_status(_status_path, **fields)
+        except Exception:
+            try:
+                write_status(_status_path, child_pid=pid)
+            except Exception:
+                pass
+
+
+def register_child_process(proc):
+    if _native_children is not None:
+        _native_children[:] = [child for child in _native_children
+                               if child.poll() is None]
+        _native_children.append(proc)
+    set_child_pid(proc.pid)
 
 
 def log(message):
@@ -410,17 +517,34 @@ def _worker_env(cfg):
     return env
 
 
-def _signal_group(pid, sig, timeout=2.0):
+def _signal_group(pid, sig, timeout=2.0, expected_pgid=None):
     try:
         pid = int(pid)
     except (TypeError, ValueError):
         return False
     if pid <= 0 or pid == os.getpid():
         return False
+    if not platforms.pid_alive(pid):
+        return False
     if os.name == "nt":
         # Windows has no killpg; taskkill /T /F ends the whole tree.
         result = platforms.terminate_tree(pid, timeout=timeout)
         return bool(result.get("terminated"))
+    if expected_pgid is not None:
+        # Identity check immediately before the signal: a reused pid in
+        # a different process group must never take our group signal.
+        # The VERIFIED expected group is then signalled (never a fresh
+        # getpgid lookup, which a recycle could have changed in between).
+        try:
+            if int(os.getpgid(pid)) != int(expected_pgid):
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+        try:
+            os.killpg(int(expected_pgid), sig)
+            return True
+        except (OSError, ValueError):
+            return False
     try:
         os.killpg(os.getpgid(pid), sig)
         return True
@@ -432,11 +556,380 @@ def _signal_group(pid, sig, timeout=2.0):
             return False
 
 
+def _verify_vendor_entry(entry, run_id=None):
+    """``(ok, pid, pgid)`` for one typed vendor proc entry.
+
+    A live pid is verified only when its identity still matches the
+    registration (start time when verifiable, else process group) AND
+    the entry's job owns this cancellation.  Anything else -- dead pid,
+    mismatched identity, foreign run id -- must not be signalled.
+    Entries that never recorded any identity keep legacy best-effort
+    behaviour (liveness only) so old status files still cancel.  A
+    recorded start-time marker that is unreadable on this host falls
+    back to the recorded process group when one was recorded and still
+    matches (the group check carries marker-less hosts); with NO
+    recorded group the entry fails closed and is refused.
+    """
+    try:
+        pid = int((entry or {}).get("pid") if isinstance(entry, dict)
+                  else entry)
+    except (TypeError, ValueError):
+        return False, 0, None
+    if pid <= 0 or pid == os.getpid():
+        return False, 0, None
+    try:
+        owner = str((entry or {}).get("run_id") or "") if isinstance(
+            entry, dict) else ""
+    except Exception:
+        owner = ""
+    if owner and run_id is not None and owner != str(run_id):
+        return False, 0, None
+    if not platforms.pid_alive(pid):
+        return False, 0, None
+    if not isinstance(entry, dict):
+        return True, pid, None
+    pgid = None
+    try:
+        raw_pgid = entry.get("pgid")
+        pgid = None if raw_pgid is None else int(raw_pgid)
+    except (TypeError, ValueError):
+        pgid = None
+    recorded = entry.get("start_time")
+    if recorded:
+        try:
+            current = platforms.proc_start_time(pid)
+        except Exception:
+            current = None
+        if current is None:
+            # The marker is unreadable on this host.  When a process
+            # group was recorded and still matches, the group check
+            # decides (existing contract on marker-less hosts); with
+            # NO recorded group there is nothing to fall back to, so
+            # fail closed -- signalling a pid we cannot confirm is
+            # the registered process risks killing an unrelated
+            # recycled pid.
+            if pgid is None:
+                return False, 0, None
+            try:
+                if int(os.getpgid(pid)) != pgid:
+                    return False, 0, None
+            except (OSError, ValueError, TypeError):
+                return False, 0, None
+            return True, pid, pgid
+        if str(current) != str(recorded):
+            return False, 0, None
+        return True, pid, pgid
+    if pgid is not None:
+        try:
+            if int(os.getpgid(pid)) != pgid:
+                return False, 0, None
+        except (OSError, ValueError, TypeError):
+            return False, 0, None
+        return True, pid, pgid
+    return True, pid, None
+
+
+def _run_record_vendor_entries(run_id, cfg=None):
+    """``vendor_pids`` entries from the run record (best-effort).
+
+    Crosscheck fixes persist worker PIDs to the run record; detached
+    cancel reads the job status file.  This merges the run-record side
+    so one verified kill path covers both.  Never raises: a missing
+    loader, run, or field yields ``[]``.
+    """
+    try:
+        import importlib as _importlib
+        try:
+            _store = _importlib.import_module("deepseek_mcp.store")
+        except Exception:
+            _store = _importlib.import_module("store")
+        _find = getattr(_store, "find_run", None)
+        if _find is None:
+            return []
+        try:
+            _run, _, _ = _find(run_id, cfg)
+        except TypeError:
+            try:
+                _run, _, _ = _find(run_id)
+            except Exception:
+                return []
+        if not isinstance(_run, dict):
+            return []
+        raw = _run.get("vendor_pids")
+        return list(raw) if isinstance(raw, (list, tuple)) else []
+    except Exception:
+        return []
+
+
+def _vendor_proc_entries(state):
+    """Typed vendor proc entries for one detached job's status.
+
+    Entries are ``{pid, start_time, pgid, run_id, worker_key}`` dicts
+    (written by the production registration at spawn); bare ints from
+    older files still decode with no identity.  The legacy ``child_pid``
+    is kept as a bare fallback entry.  Liveness/identity is decided per
+    entry at signal time (see :func:`_verify_vendor_entry`); cancel
+    rewrites the status file without the refused entries so a retry
+    never re-signals an exited worker.  Never raises.
+    """
+    entries = []
+    seen = set()
+    try:
+        raw = (state or {}).get("vendor_pids")
+    except Exception:
+        raw = None
+    if isinstance(raw, (list, tuple)):
+        for value in raw:
+            try:
+                pid = int(value.get("pid")) if isinstance(
+                    value, dict) else int(value)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0 or pid == os.getpid() or pid in seen:
+                continue
+            seen.add(pid)
+            if isinstance(value, dict):
+                entries.append({
+                    "pid": pid,
+                    "start_time": value.get("start_time"),
+                    "pgid": value.get("pgid"),
+                    "run_id": value.get("run_id"),
+                    "worker_key": value.get("worker_key")})
+            else:
+                entries.append({"pid": pid, "start_time": None,
+                                "pgid": None, "run_id": None,
+                                "worker_key": None})
+    try:
+        legacy = int((state or {}).get("child_pid") or 0)
+    except (TypeError, ValueError):
+        legacy = 0
+    if legacy > 0 and legacy != os.getpid() and legacy not in seen:
+        # The legacy child entry carries the identity recorded at spawn
+        # (set_child_pid) when present, so verification refuses a
+        # reused pid even on this path; entries without recorded
+        # identity keep the documented pid-only behaviour.
+        try:
+            legacy_start = (state or {}).get("child_start_time")
+        except Exception:
+            legacy_start = None
+        try:
+            legacy_pgid = (state or {}).get("child_pgid")
+            legacy_pgid = (None if legacy_pgid is None
+                           else int(legacy_pgid))
+        except (TypeError, ValueError):
+            legacy_pgid = None
+        entries.append({"pid": legacy, "start_time": legacy_start,
+                        "pgid": legacy_pgid, "run_id": None,
+                        "worker_key": None})
+    return entries
+
+
+def _vendor_pids_from_state(state):
+    """Vendor wrapper pids recorded for one detached job.
+
+    The lead records every vendor pid it spawns under the status-file key
+    ``vendor_pids`` (a list of ints); older status files only carry the
+    single legacy ``child_pid``.  Returns the de-duplicated pid list
+    (vendor pids first, legacy ``child_pid`` as fallback), skipping our own
+    pid.  Never raises.
+    """
+    pids = []
+    seen = set()
+    try:
+        raw = (state or {}).get("vendor_pids")
+    except Exception:
+        raw = None
+    if isinstance(raw, (list, tuple)):
+        for value in raw:
+            try:
+                pid = int(value)
+            except (TypeError, ValueError):
+                continue
+            if pid > 0 and pid != os.getpid() and pid not in seen:
+                seen.add(pid)
+                pids.append(pid)
+    try:
+        legacy = int((state or {}).get("child_pid") or 0)
+    except (TypeError, ValueError):
+        legacy = 0
+    if legacy > 0 and legacy != os.getpid() and legacy not in seen:
+        pids.append(legacy)
+    return pids
+
+
+def _kill_vendor_trees(entries, run_id=None):
+    """Tree-kill verified vendor processes (best-effort).
+
+    Vendor workers (mimo/muse) start in their own sessions, so the job
+    group signal cannot reach them.  Each entry is verified immediately
+    before signalling (see :func:`_verify_vendor_entry`): dead pids,
+    mismatched identities and foreign run ids are never signalled.
+    Descendants are snapshotted BEFORE any signal -- but only for a
+    verified-alive leader, so a dead/reused pid never yields an
+    unrelated tree (a dead leader reparents its children and hides the
+    ppid trail).  Windows uses taskkill /T /F; POSIX uses the
+    SIGTERM-then-SIGKILL tree-kill with the pre-taken snapshot.  Never
+    raises.  Returns the pids actually signalled.
+    """
+    signalled = []
+    for entry in entries or []:
+        try:
+            ok, vpid, pgid = _verify_vendor_entry(entry, run_id=run_id)
+        except Exception:
+            continue
+        if not ok:
+            continue
+        if os.name == "nt":
+            try:
+                platforms.terminate_tree(vpid, timeout=2.0)
+                signalled.append(vpid)
+            except Exception:
+                pass
+            continue
+        doomed = []
+        _doomed_markers = {}
+        try:
+            fn = getattr(platforms, "descendant_pids", None)
+            if fn is not None:
+                for _dp in (fn(vpid) or []):
+                    if not _dp or _dp == os.getpid():
+                        continue
+                    doomed.append(_dp)
+                    try:
+                        _doomed_markers[_dp] = (
+                            platforms.proc_start_time(_dp))
+                    except Exception:
+                        _doomed_markers[_dp] = None
+        except Exception:
+            doomed = []
+            _doomed_markers = {}
+        # Recheck each descendant immediately before the kill: a pid
+        # whose marker changed (or turned unreadable) since the snapshot
+        # is recycled and must refuse.  Descendants whose markers were
+        # never readable derive from a verified-alive leader and are
+        # signalled immediately -- the documented best-effort on hosts
+        # with no start-time source, where refusing everything would
+        # make tree-kill impossible.
+        try:
+            _fresh_doomed = []
+            for _dp in doomed:
+                try:
+                    _m0 = _doomed_markers.get(_dp)
+                    try:
+                        _m1 = platforms.proc_start_time(_dp)
+                    except Exception:
+                        _m1 = None
+                    if _m0 is None and _m1 is None:
+                        _fresh_doomed.append(_dp)
+                        continue
+                    if _m1 is None or str(_m1) != str(_m0):
+                        continue
+                    _fresh_doomed.append(_dp)
+                except Exception:
+                    continue
+            doomed = _fresh_doomed
+        except Exception:
+            pass
+        try:
+            platforms.kill_tree(vpid, grace=2.0, descendants=doomed)
+            signalled.append(vpid)
+        except Exception:
+            pass
+    return signalled
+
+
+def _signal_pid_only(pid, sig):
+    """Signal one exact pid, never its process group.  Never raises.
+
+    The documented best-effort for legacy status entries that carry no
+    recorded identity: liveness is checked immediately before the
+    signal and only the single pid is touched, so a group signal can
+    never fan out from an unverified entry.  Returns True when the
+    signal was delivered.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if not platforms.pid_alive(pid):
+        return False
+    if os.name == "nt":
+        try:
+            result = platforms.terminate_tree(pid, timeout=2.0)
+            return bool(result.get("terminated"))
+        except Exception:
+            return False
+    try:
+        os.kill(pid, sig)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _typed_job_entries(state, run_id=None):
+    """``(pid, pgid, typed)`` for the job pid and the legacy child pid.
+
+    Entries with recorded identity (start time / process group) are
+    verified immediately before signalling and refused on mismatch;
+    entries without recorded identity are returned untyped so the
+    caller uses the pid-only path.  Dead or unusable pids are dropped.
+    Never raises.
+    """
+    targets = []
+    seen = set()
+    for pid_key, start_key, pgid_key in (
+            ((state or {}).get("child_pid"), "child_start_time",
+             "child_pgid"),
+            ((state or {}).get("pid"), "job_start_time", "job_pgid")):
+        try:
+            pid = int(pid_key)
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0 or pid == os.getpid() or pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            start = (state or {}).get(start_key)
+        except Exception:
+            start = None
+        try:
+            raw_pgid = (state or {}).get(pgid_key)
+            pgid = None if raw_pgid is None else int(raw_pgid)
+        except (TypeError, ValueError):
+            pgid = None
+        typed = False
+        if start or pgid is not None:
+            try:
+                ok, _vpid, _vpgid = _verify_vendor_entry(
+                    {"pid": pid, "start_time": start, "pgid": pgid,
+                     "run_id": run_id}, run_id=run_id)
+            except Exception:
+                ok = False
+            if not ok:
+                continue
+            typed = True
+        else:
+            try:
+                if not platforms.pid_alive(pid):
+                    continue
+            except Exception:
+                continue
+        targets.append((pid, pgid, typed))
+    return targets
+
+
 def cancel_job(run_id, cfg=None, reason="cancelled by client"):
     """Cancel one detached job and its Harness process group.
 
     Returns the final status dict. Cancellation is best-effort and idempotent:
     a terminal job is left alone, and a dead pid is recorded as cancelled.
+
+    Vendor workers run in their own sessions (invisible to the job group
+    signal), so every recorded ``vendor_pids`` entry — plus the legacy
+    ``child_pid`` fallback — is tree-killed first (snapshot-then-signal),
+    then the job group itself, then SIGKILL survivors.
     """
     cfg = cfg or load_config()
     run_id = str(run_id or "").strip()
@@ -455,17 +948,283 @@ def cancel_job(run_id, cfg=None, reason="cancelled by client"):
         return state
     pid = state.get("pid")
     child_pid = state.get("child_pid")
-    # The worker leads its own session; the Harness child has its own group.
-    for target in (child_pid, pid):
-        _signal_group(target, signal.SIGTERM)
+    # Persist the cancel intent BEFORE signalling anything: a worker
+    # spawning (or re-registering) while cancel runs must observe the
+    # intent instead of starting -- or re-adding -- a tree that cancel
+    # already passed.  The final terminal write below replaces this.
+    try:
+        write_status(status_path, progress="cancelling",
+                     cancel_requested=dt.datetime.now().astimezone().isoformat(
+                         timespec="seconds"),
+                     cancel_reason=reason)
+    except Exception:
+        pass
+    # Re-read AFTER the intent write: a worker that registered between
+    # the first read and the intent marker must still be seen below.
+    # (A second re-read pass after the first kill round catches spawns
+    # that registered while this cancel was signalling.)
+    try:
+        _fresh = json.loads(status_path.read_text(encoding="utf-8"))
+        if isinstance(_fresh, dict):
+            state = _fresh
+    except Exception:
+        pass
+    pid = state.get("pid")
+    child_pid = state.get("child_pid")
+    # Snapshot the job tree BEFORE signalling anything: once a leader dies
+    # its children reparent and the ppid trail is lost.  Vendor trees live
+    # in their own sessions (mimo/muse workers call setsid): kill them
+    # FIRST, snapshot-then-signal, before the job group signal reparents
+    # anything.  Legacy files without vendor_pids still reach their single
+    # child through the child_pid fallback.
+    # Descendants are derived ONLY from a verified leader: an unverified
+    # (stale or foreign) job pid must never yield an unrelated tree.  A
+    # leader with no recorded identity keeps the legacy derivation; a
+    # leader whose recorded identity fails verification yields nothing.
+    # Each snapshot pid also records its start-time marker so the final
+    # survivor kill can recheck identity instead of trusting the pid.
+    _job_desc = []
+    _job_desc_markers = {}
+    try:
+        _desc_fn = getattr(platforms, "descendant_pids", None)
+        if pid and _desc_fn is not None:
+            _leader = {"pid": pid, "run_id": run_id}
+            try:
+                if (child_pid is not None
+                        and int(child_pid) == int(pid)):
+                    _leader["start_time"] = state.get(
+                        "child_start_time")
+                    _leader["pgid"] = state.get("child_pgid")
+                else:
+                    _leader["start_time"] = state.get(
+                        "pid_start_time")
+                    _leader["pgid"] = state.get("pid_pgid")
+            except Exception:
+                pass
+            _recorded = (_leader.get("start_time") is not None
+                         or _leader.get("pgid") is not None)
+            _lok = True
+            if _recorded:
+                try:
+                    _lok, _, _ = _verify_vendor_entry(
+                        _leader, run_id=run_id)
+                except Exception:
+                    _lok = False
+            if _lok:
+                for _dp in (_desc_fn(pid) or []):
+                    if not _dp or _dp == os.getpid():
+                        continue
+                    _job_desc.append(_dp)
+                    try:
+                        _job_desc_markers[_dp] = (
+                            platforms.proc_start_time(_dp))
+                    except Exception:
+                        _job_desc_markers[_dp] = None
+    except Exception:
+        _job_desc = []
+        _job_desc_markers = {}
+    # Typed vendor entries, verified at signal time: exited workers and
+    # foreign/reused pids are refused and pruned from the status file so
+    # a later retry never re-signals them.
+    # Crosscheck fixes persist their PIDs to the run record while this
+    # detached path reads the job status file: merge both sources so
+    # every registered tree goes through this one verified kill path.
+    try:
+        _run_extra = _run_record_vendor_entries(run_id, cfg)
+    except Exception:
+        _run_extra = []
+    if _run_extra:
+        try:
+            _base = state.get("vendor_pids")
+            if not isinstance(_base, list):
+                _base = []
+                state["vendor_pids"] = _base
+            _have = {(i.get("pid") if isinstance(i, dict) else i)
+                     for i in _base}
+            for _x in _run_extra:
+                _xp = _x.get("pid") if isinstance(_x, dict) else _x
+                if _xp not in _have:
+                    _base.append(_x)
+                    _have.add(_xp)
+        except Exception:
+            pass
+    _vendor_entries = _vendor_proc_entries(state)
+    _kill_vendor_trees(_vendor_entries, run_id=run_id)
+    # Spawn race: a worker that registered after the snapshot above
+    # (after the intent write, before observing it) would otherwise
+    # escape.  Re-read the status file and kill newly appeared verified
+    # entries until no new ones arrive (bounded; registration refuses
+    # once the intent marker is visible, so racing spawns are finite).
+    try:
+        _seen_pids = {int(e.get("pid")) for e in _vendor_entries
+                      if isinstance(e, dict) and e.get("pid")}
+    except Exception:
+        _seen_pids = set()
+    for _pass in range(5):
+        try:
+            _re = json.loads(status_path.read_text(encoding="utf-8"))
+        except Exception:
+            break
+        if not isinstance(_re, dict):
+            break
+        _new = [e for e in _vendor_proc_entries(_re)
+                if (e.get("pid") if isinstance(e, dict) else e)
+                not in _seen_pids]
+        if not _new:
+            break
+        for _e in _new:
+            try:
+                _seen_pids.add(int(_e.get("pid")))
+            except Exception:
+                pass
+        _kill_vendor_trees(_new, run_id=run_id)
+        _vendor_entries = list(_vendor_entries) + list(_new)
+    try:
+        kept = []
+        for _entry in _vendor_entries:
+            try:
+                _ok, _pid, _pgid = _verify_vendor_entry(
+                    _entry, run_id=run_id)
+            except Exception:
+                _ok = False
+            if _ok and platforms.pid_alive(
+                    _entry.get("pid") if isinstance(_entry, dict)
+                    else _entry):
+                kept.append(_entry)
+        if len(kept) != len(_vendor_entries):
+            write_status(status_path, vendor_pids=kept)
+    except Exception:
+        pass
+    # The worker leads its own session; the Harness child has its own
+    # group.  Every signal here is identity-gated: pids with recorded
+    # identity (start time / process group / job ownership) are verified
+    # immediately before signalling and refused on mismatch, so a bare
+    # reused pid is never signalled.  Legacy entries without recorded
+    # identity keep a pid-only signal (exact pid, never the group) as
+    # documented best-effort.
+    _job_targets = _typed_job_entries(state, run_id=run_id)
+
+    def _r4a5_reverified(_pid, _pgid, _typed):
+        """Re-verify one job target immediately before signalling it.
+
+        Typed targets are checked against a FRESH status read (a pid may
+        have been recycled since ``_typed_job_entries`` ran); failures
+        are skipped, never downgraded to a pid-only signal.  Untyped
+        legacy targets keep the documented liveness-only path.
+        """
+        if not _typed:
+            return True
+        try:
+            _fresh = json.loads(status_path.read_text(encoding="utf-8"))
+        except Exception:
+            # R4A5 wave-2 B3: a fresh read that fails (torn write,
+            # permissions) refuses -- never verify against the stale
+            # pre-kill snapshot.  Fail closed; the re-read loop retries.
+            return False
+        if not isinstance(_fresh, dict):
+            return False
+        _start = None
+        try:
+            if _fresh.get("child_pid") is not None and int(
+                    _fresh.get("child_pid")) == int(_pid):
+                _start = _fresh.get("child_start_time")
+                if _pgid is None:
+                    try:
+                        _pgid = _fresh.get("child_pgid")
+                        _pgid = (None if _pgid is None else int(_pgid))
+                    except (TypeError, ValueError):
+                        pass
+            elif _fresh.get("pid") is not None and int(
+                    _fresh.get("pid")) == int(_pid):
+                _start = _fresh.get("job_start_time",
+                                    _fresh.get("pid_start_time"))
+                if _pgid is None:
+                    try:
+                        _pgid = _fresh.get("job_pgid",
+                                           _fresh.get("pid_pgid"))
+                        _pgid = (None if _pgid is None else int(_pgid))
+                    except (TypeError, ValueError):
+                        pass
+        except Exception:
+            pass
+        try:
+            _ok, _, _ = _verify_vendor_entry(
+                {"pid": _pid, "start_time": _start, "pgid": _pgid,
+                 "run_id": run_id}, run_id=run_id)
+        except Exception:
+            _ok = False
+        return bool(_ok)
+
+    for _target_pid, _target_pgid, _target_typed in _job_targets:
+        if _target_typed and not _r4a5_reverified(
+                _target_pid, _target_pgid, _target_typed):
+            continue
+        if _target_typed:
+            _signal_group(_target_pid, signal.SIGTERM,
+                          expected_pgid=_target_pgid)
+        else:
+            _signal_pid_only(_target_pid, signal.SIGTERM)
     deadline = time.time() + 5.0
     while time.time() < deadline:
         if not (pid and _pid_alive(pid)):
             break
         time.sleep(0.1)
-    for target in (child_pid, pid):
-        if target and _pid_alive(target):
-            _signal_group(target, signal.SIGKILL)
+    # Re-resolve targets from a fresh snapshot before SIGKILL: the
+    # pre-wait verification must not be reused -- a pid may have been
+    # recycled while waiting.  Identity is then rechecked immediately
+    # before each signal (_signal_group re-verifies the process group).
+    try:
+        _re2 = json.loads(status_path.read_text(encoding="utf-8"))
+        if isinstance(_re2, dict):
+            _job_targets = _typed_job_entries(_re2, run_id=run_id)
+    except Exception:
+        pass
+    for _target_pid, _target_pgid, _target_typed in _job_targets:
+        if _target_pid and _pid_alive(_target_pid):
+            try:
+                _still_ok = (_r4a5_reverified(
+                    _target_pid, _target_pgid, _target_typed)
+                    if _target_typed else True)
+            except Exception:
+                _still_ok = not _target_typed
+            if not _still_ok:
+                continue
+            if _target_typed:
+                _signal_group(_target_pid, signal.SIGKILL,
+                              expected_pgid=_target_pgid)
+            else:
+                _signal_pid_only(_target_pid, signal.SIGKILL)
+    # SIGKILL survivors: job descendants that escaped the group signal
+    # (their own session/group, like the vendor grandchildren above).
+    # Descendants were snapshotted from a live leader before any signal;
+    # each is still verified alive before the kill.  The kill goes
+    # through the guarded tree-kill (never a bare killpg): a survivor
+    # that never left our own process group must take a pid-only
+    # signal -- signalling our own group would kill this cancel call
+    # itself (and every sibling job sharing it).
+    for _survivor in _job_desc:
+        try:
+            if (not _survivor or _survivor == os.getpid()
+                    or not _pid_alive(_survivor)):
+                continue
+            # Identity recheck before the final kill: the snapshot was
+            # taken before SIGTERM, so a pid recycled since then (or an
+            # unreadable marker) must refuse -- fail closed.
+            try:
+                _mark0 = _job_desc_markers.get(_survivor)
+            except Exception:
+                _mark0 = None
+            if _mark0 is None:
+                continue
+            try:
+                _mark1 = platforms.proc_start_time(_survivor)
+            except Exception:
+                _mark1 = None
+            if _mark1 is None or str(_mark1) != str(_mark0):
+                continue
+            platforms.terminate_tree(_survivor, timeout=2.0)
+        except Exception:
+            pass
     write_status(status_path, status="cancelled", progress="cancelled",
                  error=reason, cancel_reason=reason)
     try:
@@ -506,16 +1265,49 @@ def run_job(spec_path, handlers, cfg=None):
     in-process caller (and sequential tests) from leaving ``progress()`` and
     heartbeat writes pointed at a stale job status file.
     """
-    global _status_path, _work_ctx
+    global _status_path, _work_ctx, _native_children
     global _admission_store, _admission_work_id, _admission_token
     global _admission_last_hb, _admission_released
     saved = (_status_path, _work_ctx, _admission_store, _admission_work_id,
              _admission_token, _admission_last_hb, _admission_released)
+    previous_children, _native_children = _native_children, []
+    stop_hb = threading.Event()
+    hb_thread = threading.Thread(target=_admission_heartbeat_loop,
+                                 args=(stop_hb,), name="admission-heartbeat",
+                                 daemon=True)
+    hb_thread.start()
     try:
         return _run_job_impl(spec_path, handlers, cfg)
     finally:
+        stop_hb.set()
+        hb_thread.join(timeout=2.0)
         (_status_path, _work_ctx, _admission_store, _admission_work_id,
          _admission_token, _admission_last_hb, _admission_released) = saved
+        _native_children = previous_children
+
+
+def _admission_heartbeat_loop(stop_event):
+    """Renew the worker's admission lease on a timer.
+
+    Status writes also heartbeat, but a vendor phase can stay silent for
+    longer than the lease; the lease must not depend on progress output.
+    """
+    while not stop_event.is_set():
+        store, work_id, token = (_admission_store, _admission_work_id,
+                                 _admission_token)
+        interval = 15.0
+        if store is not None:
+            try:
+                interval = max(1.0, float(store.heartbeat_seconds) / 2.0)
+            except Exception:
+                pass
+        if (store is not None and work_id and token is not None
+                and not _admission_released):
+            try:
+                store.heartbeat(work_id, token, pid=os.getpid())
+            except Exception:
+                pass
+        stop_event.wait(interval)
 
 
 _FAILED_RUN_STATUSES = (
@@ -669,7 +1461,13 @@ def _run_job_impl(spec_path, handlers, cfg=None):
             _admission_released = False
     except Exception:
         _admission_store = None
-    if existing.get("status") == "cancelled":
+    # R4A5 B1: a worker starting while cancel is IN FLIGHT (intent marker
+    # visible, terminal write not yet landed) must stop here.  Without this
+    # the worker proceeds unregistered -- set_child_pid yields to the intent
+    # -- and, detached into its own session, no cancel signal ever reaches
+    # it.  Fresh re-read: intent may have landed after `existing` was read.
+    if (existing.get("status") == "cancelled"
+            or _cancel_intent_present(_status_path)):
         try:
             _admission_store.release(_admission_work_id, status="cancelled",
                                      token=_admission_token)
@@ -694,6 +1492,17 @@ def _run_job_impl(spec_path, handlers, cfg=None):
             pass
     running_fields = {"status": "running", "pid": os.getpid(),
                       "progress": "started"}
+    # Identity for the cancel path (same contract as set_child_pid):
+    # a later cancel verifies the recorded job pid is still this job.
+    try:
+        running_fields["job_start_time"] = platforms.proc_start_time(
+            os.getpid())
+    except Exception:
+        pass
+    try:
+        running_fields["job_pgid"] = int(os.getpgid(os.getpid()))
+    except Exception:
+        pass
     if work_id:
         running_fields.update({"work_id": work_id, "attempt_no": attempt_no})
     write_status(_status_path, **running_fields)
@@ -710,6 +1519,18 @@ def _run_job_impl(spec_path, handlers, cfg=None):
         except (TypeError, ValueError):
             accepts_cfg = False
         text = fn(args, cfg) if accepts_cfg else fn(args)
+        # Native adapters normally reap their own process before returning.
+        # If an adapter's cleanup failed, stop the remaining owned child
+        # before publishing a pause or completion.
+        for child in _native_children or ():
+            if child.poll() is not None:
+                continue
+            if os.name == "nt":
+                platforms.terminate_tree(child.pid, timeout=2.0)
+            else:
+                platforms.kill_tree(child.pid,
+                                    alive=lambda _pid: child.poll() is None)
+            child.wait(timeout=5)
         if _read_status(jobs_dir, run_id).get("status") == "cancelled":
             # A client cancel is terminal even if the handler happened to
             # finish; never resurrect the job as done.
@@ -921,7 +1742,7 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
             worker_cmd = [python or sys.executable, "-m", "deepseek_mcp",
                           "--job", str(spec)]
             worker_cwd = str(Path(cfg.jobs_dir))
-        return subprocess.Popen(
+        child = subprocess.Popen(
             worker_cmd,
             stdin=subprocess.DEVNULL, stdout=log_handle, stderr=log_handle,
             cwd=worker_cwd, env=_worker_env(cfg),
@@ -929,6 +1750,10 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
         )
     finally:
         log_handle.close()
+    # A call with wait_seconds=0 still owns a child. Reap it when it exits
+    # so a zombie cannot keep a completed job looking active on POSIX.
+    threading.Thread(target=child.wait, name="job-reaper", daemon=True).start()
+    return child
 
 
 def _rewrite_admission_spec(record, spec_path):
@@ -1031,7 +1856,10 @@ def _dispatch_admitted(record, cfg):
             log("pipeline worktree spec update skipped: %s" % exc)
     jobs_dir = Path(cfg.jobs_dir)
     status = jobs_dir / (run_id + ".status.json")
-    if _status_is_cancelled(status):
+    # R4A5 B1: refuse the spawn while cancel is IN FLIGHT, not only once the
+    # terminal write has landed -- otherwise the worker starts unregistered
+    # (set_child_pid yields) in its own session and escapes uncancellable.
+    if _status_is_cancelled(status) or _cancel_intent_present(status):
         try:
             _admission_store_for(cfg).release(
                 record.get("work_id"), status="cancelled",
@@ -1070,6 +1898,96 @@ def resume_admission(cfg):
     controller = _admission_controller(cfg)
     controller.start(spawn=lambda record: _dispatch_admitted(record, cfg))
     return controller
+
+
+# W1-B: vendor-neutral queued/running headers (brief J). dsh keeps historical wording.
+_W1_VENDOR_CANONICAL = {"mimo": "mimo", "xiaomi": "mimo",
+                          "muse": "muse", "muse_code": "muse", "meta": "muse",
+                          "codex": "codex",
+                          "deepseek": "deepseek", "deepseek-official": "deepseek",
+                          "dsh": "deepseek", "harness": "deepseek", "": "deepseek"}
+
+
+def _w1_canonical(provider):
+    text = str(provider or "").strip().lower()
+    return _W1_VENDOR_CANONICAL.get(text, text)
+
+
+def _w1_cfg_value(cfg, name, default=""):
+    try:
+        get = getattr(cfg, "get", None)
+        if callable(get):
+            return get(name, default)
+        return getattr(cfg, name, default)
+    except Exception:
+        return default
+
+
+def _w1_spec_args(cfg, run_id):
+    try:
+        from pathlib import Path as _Path
+        import json as _json
+        jobs_dir = _Path(str(_w1_cfg_value(cfg, "jobs_dir", ""))).expanduser()
+        spec = _json.loads((jobs_dir / (run_id + ".job.json")).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    args = spec.get("args") if isinstance(spec, dict) else None
+    return args if isinstance(args, dict) else {}
+
+
+def _w1_worker_model(args, cfg=None):
+    args = args or {}
+    providers = []
+    workers = args.get("workers")
+    if isinstance(workers, list):
+        for entry in workers:
+            if isinstance(entry, dict) and entry.get("provider") is not None:
+                providers.append(str(entry.get("provider")).strip().lower())
+    if providers:
+        canonical = sorted({_w1_canonical(p) for p in providers})
+        return "+".join(canonical), all(c == "deepseek" for c in canonical)
+    raw = args.get("builder_provider")
+    if raw is None:
+        raw = _w1_cfg_value(cfg, "builder_provider", "")
+    provider = str(raw or "").strip().lower()
+    if not provider:
+        provider = str(_w1_cfg_value(cfg, "dsh_provider", "") or "").strip().lower()
+    canonical = _w1_canonical(provider)
+    return (canonical or "dsh"), (canonical == "deepseek")
+
+
+def _w1_rewrite_text(text, args, cfg):
+    if not isinstance(text, str):
+        return text
+    if "DeepSeek job" not in text and "DeepSeek Harness run" not in text:
+        return text
+    environment, is_dsh = _w1_worker_model(args or {}, cfg)
+    if is_dsh:
+        return text
+    import re
+    model = (args or {}).get("builder_model") or _w1_cfg_value(cfg, "builder_model", "")
+    model = str(model).strip() or "unknown"
+    text = text.replace("DeepSeek Harness run", "CrewForeman job").replace("DeepSeek job", "CrewForeman job")
+    suffix = " (worker: %s, model: %s)" % (environment, model)
+    if suffix in text:
+        return text
+    def _tag(segment):
+        match = segment.group(0)
+        if "CrewForeman job" in match and "worker:" not in match:
+            return match[:-1] + suffix + "]"
+        return match
+    return re.compile(r"\[[^\[\]]*\]").sub(_tag, text)
+
+
+def _w1_rewrite_start(text, call_args, cfg):
+    return _w1_rewrite_text(text, call_args or {}, cfg)
+
+
+def _w1_rewrite_status(text, args, cfg):
+    args = args or {}
+    run_id = str(args.get("run_id") or "").strip()
+    spec = _w1_spec_args(cfg, run_id) if run_id else {}
+    return _w1_rewrite_text(text, spec or args, cfg)
 
 
 def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
@@ -1112,6 +2030,53 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
             raw_policy)
     except admission_mod.DependencyError as exc:
         raise RuntimeError(str(exc))
+    workers_norm = None
+    _explicit_workers = call_args.get("workers") is not None
+    if call_args.get("workers") is not None:
+        from .plan_contract import normalize_workers
+        workers_norm, workers_errors = normalize_workers(call_args.get("workers"))
+        if workers_errors:
+            raise RuntimeError("workers: " + "; ".join(workers_errors))
+        call_args["workers"] = workers_norm
+    else:
+        # Admission and execution must resolve the SAME worker set:
+        # execution (harness.parse_workers) falls back to config-file
+        # workers, so admission consults them too -- otherwise a
+        # config-defaulted mixed job holds no vendor slots while
+        # executing on two vendors.  A public resume restores the
+        # saved run's worker set for the same reason (resume skips
+        # _admit_job, but the queue record still drives slot
+        # accounting at submit).  Normalization failures on these
+        # implicit sources log and fall back to the legacy path;
+        # only explicit job-field workers are a caller error.
+        from .plan_contract import normalize_workers as _normalize_workers
+        _implicit_workers = None
+        _implicit_source = None
+        try:
+            _cfg_workers = None
+            try:
+                if hasattr(cfg, "get"):
+                    _cfg_workers = cfg.get("workers")
+                else:
+                    _cfg_workers = getattr(cfg, "workers", None)
+            except Exception:
+                _cfg_workers = None
+            if _cfg_workers:
+                _implicit_workers = _cfg_workers
+                _implicit_source = "config"
+        except Exception:
+            _implicit_workers = None
+        if _implicit_workers is not None:
+            try:
+                _norm, _errors = _normalize_workers(_implicit_workers)
+            except Exception as exc:
+                _norm, _errors = None, [str(exc)]
+            if _errors or not _norm:
+                log("workers from %s ignored: %s"
+                    % (_implicit_source, "; ".join(_errors or ["empty"])))
+            else:
+                workers_norm = _norm
+                call_args["workers"] = workers_norm
     wait = float(call_args.pop("wait_seconds", cfg.wait_seconds if wait is None else wait) or 0)
     admission = None
     fingerprint = None
@@ -1122,12 +2087,83 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
     elif call_args.get("resume_run_id"):
         resume_source = call_args.get("resume_run_id")
     if resume_source:
+        assert_resume_inactive(cfg, resume_source)
+        from .store import find_run
+        source_id = str(resume_source).strip()
+        resume_args = _w1_spec_args(cfg, source_id)
+        try:
+            saved = find_run(source_id, cfg)[0]
+        except RuntimeError:
+            from .checkpoints import Checkpoint
+            manifest = Checkpoint.find(Path(cfg.state_dir) / "checkpoints",
+                                       source_id) or {}
+            saved = (manifest.get("metadata") or {}).get("spec") or {}
+        for name in ("workspace", "title", "mode", "builder_provider"):
+            value = saved.get(name) or resume_args.get(name)
+            if value and not call_args.get(name):
+                call_args[name] = value
+        target = saved.get("builder_model")
+        if isinstance(target, dict):
+            if target.get("provider") and not call_args.get("builder_provider"):
+                call_args["builder_provider"] = target["provider"]
+            target = target.get("model")
+        if target and not call_args.get("builder_model"):
+            call_args["builder_model"] = target
+        if call_args.get("workspace"):
+            call_args["workspace"] = os.path.expanduser(call_args["workspace"])
         try:
             work_id, attempt_no = _resume_work_identity(cfg, resume_source)
             if work_id:
                 resume_identity = (work_id, attempt_no)
         except Exception as exc:
             log("resume work identity skipped: %s" % exc)
+        # A public resume carries no workers field, but the saved run's
+        # worker set is the execution's worker set: restore it so the
+        # queue record (slot accounting at submit) and the execution
+        # resolve identically.  Explicit workers on the resume call win;
+        # otherwise the saved run wins over config defaults so admission
+        # and execution resolve the SAME effective set.
+        if workers_norm is None or not _explicit_workers:
+            try:
+                from .store import find_run as _find_saved_run
+                from .plan_contract import (
+                    normalize_workers as _restore_normalize)
+                _saved = (_find_saved_run(str(resume_source), cfg)[0]
+                          or {})
+                # Saved records carry stamped keys (vendor, slices) the
+                # job-field normalizer rejects: project back to the job
+                # field shape before normalizing.
+                _saved_workers = []
+                # Resolve the effective worker set ONCE: execution
+                # resumes only the unfinished subset, so admission
+                # narrows with the same helper, not the full saved list.
+                _resume_worker_source = _saved.get("workers")
+                try:
+                    from .harness import _mixed_resume_args as _w1_narrow
+                    _w1_narrowed = (_w1_narrow(_saved) or {}).get(
+                        "workers")
+                    if _w1_narrowed:
+                        _resume_worker_source = _w1_narrowed
+                except Exception as exc:
+                    log("resume worker narrowing skipped: %s" % exc)
+                for _w in (_resume_worker_source or []):
+                    if isinstance(_w, dict) and _w.get("provider"):
+                        _saved_workers.append({
+                            "provider": _w.get("provider"),
+                            "agents": _w.get("agents")})
+                    elif _w:
+                        _saved_workers.append(_w)
+                if _saved_workers:
+                    _norm, _errors = _restore_normalize(_saved_workers)
+                    if _errors or not _norm:
+                        log("saved workers for resume %s ignored: %s"
+                            % (resume_source,
+                               "; ".join(_errors or ["empty"])))
+                    else:
+                        workers_norm = _norm
+                        call_args["workers"] = workers_norm
+            except Exception as exc:
+                log("resume workers restore skipped: %s" % exc)
     if (tool == "harness_deepseek" and not call_args.get("resume_run_id")
             and resume_identity is None):
         try:
@@ -1161,21 +2197,21 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                     and (state.get("progress") == "needs_input"
                          or state.get("question"))):
                 question = state.get("question") or "a validated question"
-                return ("[DeepSeek job %s already asked: %s. It is waiting for "
+                return (_w1_rewrite_start("[DeepSeek job %s already asked: %s. It is waiting for "
                         "an answer; use resume_deepseek run_id=%s answer=\"...\" "
                         "or deepseek_job_status run_id=%s events_since=0.]"
-                        % (existing, question, existing, existing))
+                        % (existing, question, existing, existing), call_args, cfg))
             if state.get("status") == "done":
                 return state.get("result", "")
             if state.get("status") == "error":
                 raise RuntimeError(state.get("error") or "Job failed")
-            return ("[DeepSeek job %s is already running for this request "
+            return (_w1_rewrite_start("[DeepSeek job %s is already running for this request "
                     "(work %s, attempt %s); not starting a duplicate. Check it "
                     "with deepseek_job_status run_id=%s.]"
                     % (existing, admission["work_id"],
-                       admission.get("attempt_no"), existing))
-        return ("[A matching DeepSeek job is being admitted (work %s); retry "
-                "deepseek_job_status in a moment.]" % admission["work_id"])
+                       admission.get("attempt_no"), existing), call_args, cfg))
+        return (_w1_rewrite_start("[A matching DeepSeek job is being admitted (work %s); retry "
+                "deepseek_job_status in a moment.]" % admission["work_id"], call_args, cfg))
     call_args.pop("idempotency_key", None)
     run_id = new_id()
     # P3.5 pipeline: decide write-set/eligibility once, before the builder,
@@ -1382,6 +2418,8 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                             else "n/a")),
         "base_commit": (pipeline_info or {}).get("base_commit"),
     }
+    if workers_norm is not None:
+        queued["workers"] = workers_norm
     if resume_identity is not None:
         queued.update({
             "work_id": resume_identity[0],
@@ -1440,7 +2478,9 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                 log("pipeline worktree spec update skipped: %s" % exc)
         record_entry = record_data.get("worker_entry") or None
         record_python = record_data.get("worker_python") or None
-        if _status_is_cancelled(record_status):
+        # R4A5 B1: same in-flight refusal as _dispatch_admitted above.
+        if (_status_is_cancelled(record_status)
+                or _cancel_intent_present(record_status)):
             return None
         child = _spawn_worker(record_spec, record_status, record_log, cfg,
                               record_entry, record_python)
@@ -1526,6 +2566,55 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                                        if pipeline_info.get("eligible")
                                        else "n/a"),
                 }
+            # 3.15.1 A.1: the queue record must carry the resolved worker
+            # set (and the single-vendor identity) so production jobs
+            # hold per-vendor running slots.  ``enqueue`` already
+            # persists ``vendor``/``workers`` when present in the
+            # pipeline block; without this the submission below omitted
+            # them and production jobs bypassed vendor slot accounting.
+            try:
+                if workers_norm is not None:
+                    queue_pipeline["workers"] = [
+                        {"provider": str(w.get("provider") or ""),
+                         "agents": w.get("agents")}
+                        for w in workers_norm
+                        if isinstance(w, dict)]
+                    try:
+                        from . import concurrency as concurrency_mod
+                    except Exception:
+                        concurrency_mod = None
+                    vendors = []
+                    for entry in workers_norm:
+                        if not isinstance(entry, dict):
+                            continue
+                        if concurrency_mod is not None:
+                            vendor = concurrency_mod.normalise_vendor(
+                                entry.get("provider"))
+                        else:
+                            vendor = str(
+                                entry.get("provider") or "").strip(
+                                ).lower() or None
+                        if vendor and vendor not in vendors:
+                            vendors.append(vendor)
+                    if len(vendors) == 1:
+                        queue_pipeline["vendor"] = vendors[0]
+                else:
+                    single = (call_args.get("builder_provider")
+                              or call_args.get("provider")
+                              or _w1_cfg_value(cfg, "builder_provider", "")
+                              or _w1_cfg_value(cfg, "dsh_provider", "") or "")
+                    single = str(single).strip().lower() or None
+                    if single:
+                        try:
+                            from . import concurrency as _w1_conc_mod
+                            single = (_w1_conc_mod.normalise_vendor(single)
+                                      or single)
+                        except Exception:
+                            pass
+                    if single and "vendor" not in queue_pipeline:
+                        queue_pipeline["vendor"] = single
+            except Exception:
+                pass
             submitted = controller.submit(
                 queue_work_id, priority=priority, run_id=run_id,
                 spec_path=str(spec), tool=tool, spawn=_spawn_record,
@@ -1640,24 +2729,25 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
         except Exception as exc:
             log("admission dispatcher start skipped: %s" % exc)
         if waiting_on:
-            return ("[DeepSeek job ID %s queued at position %d (%s); waiting "
+            return (_w1_rewrite_start("[DeepSeek job ID %s queued at position %d (%s); waiting "
                     "for run %s to finish before it can start. Check "
                     "deepseek_job_status run_id=%s.]"
-                    % (run_id, position, label, waiting_on, run_id))
-        return ("[DeepSeek job ID %s queued at position %d (%s); it will start "
+                    % (run_id, position, label, waiting_on, run_id), call_args, cfg))
+        return (_w1_rewrite_start("[DeepSeek job ID %s queued at position %d (%s); it will start "
                 "when a slot frees. Check deepseek_job_status run_id=%s.]"
-                % (run_id, position, label, run_id))
+                % (run_id, position, label, run_id), call_args, cfg))
 
     last_seen = None
 
     def snapshot():
         nonlocal last_seen
-        try:
-            state = json.loads(status.read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
-        if progress_cb and state.get("updated") != last_seen:
-            last_seen = state.get("updated")
+        child = spawned_child["child"]
+        if child is not None:
+            child.poll()
+        state = observe_job_state(_read_status(jobs_dir, run_id), run_id, cfg)
+        version = (state.get("updated"), state.get("status"))
+        if progress_cb and version != last_seen:
+            last_seen = version
             try:
                 progress_cb(dict(state, run_id=run_id))
             except Exception:
@@ -1690,12 +2780,14 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                     pass
             raise RuntimeError(state.get("error") or "Job failed")
         pid = state.get("pid")
-        if state.get("status") == "running" and pid and not _pid_alive(pid):
+        if (state.get("status") == "running" and pid and not _pid_alive(pid)
+                and not state.get("outcome_pending_exit")):
             raise RuntimeError("Job %s stopped without finishing (last step: %s)"
                                % (run_id, state.get("progress")))
         if (spawned_child["child"] is not None
                 and spawned_child["child"].poll() is not None
-                and state.get("status") in ("queued", "running")):
+                and state.get("status") in ("queued", "running")
+                and not state.get("outcome_pending_exit")):
             # Give an atexit status write a moment, then surface the failure.
             time.sleep(0.2)
             state = snapshot()
@@ -1712,9 +2804,9 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
         return state.get("result", "")
     if state.get("status") == "error":
         raise RuntimeError(state.get("error") or "Job failed")
-    return ("[DeepSeek job %s is still running in the background (%s). It keeps going even if "
+    return (_w1_rewrite_start("[DeepSeek job %s is still running in the background (%s). It keeps going even if "
             "this call returns. Check it with deepseek_job_status run_id=%s.]"
-            % (run_id, state.get("progress", "started"), run_id))
+            % (run_id, state.get("progress", "started"), run_id), call_args, cfg))
 
 
 def _valid_run_id(run_id):
@@ -1766,8 +2858,6 @@ def _structured_status(args, state, run_id, cfg):
             all_events = log_obj.read_since(0)
         except Exception:
             all_events = []
-    fresh = [event for event in all_events
-             if int(event.get("seq") or 0) > since]
     result_doc = None
     if log_obj is not None:
         try:
@@ -1781,8 +2871,29 @@ def _structured_status(args, state, run_id, cfg):
     except Exception:
         run = None
     projection = events_mod.project(run, state, all_events, result_doc)
+    outcome_pending = (state.get("outcome_pending_exit")
+                       or (state.get("status") == "running"
+                           and (projection["terminal"] or projection["question"])
+                           and job_process_active(state, run_id, cfg)))
+    if outcome_pending:
+        current_attempt = max(
+            (i for i, event in enumerate(all_events)
+             if event.get("type") == "admitted"), default=-1)
+        for index in range(current_attempt + 1, len(all_events)):
+            event = all_events[index]
+            if (event.get("type") in ("needs_input", "result", "failed")
+                    or (event.get("payload") or {}).get("status") == "needs_input"):
+                all_events = all_events[:index]
+                break
+        projection = events_mod.project(None, state, [], None)
+        projection["stage"] = "running"
+    fresh = [event for event in all_events
+             if int(event.get("seq") or 0) > since]
     next_seq = 0
-    if log_obj is not None:
+    if outcome_pending:
+        next_seq = max([since] + [int(event.get("seq") or 0)
+                                  for event in all_events])
+    elif log_obj is not None:
         try:
             next_seq = log_obj.next_seq()
         except Exception:
@@ -1838,10 +2949,22 @@ def _structured_status(args, state, run_id, cfg):
             "status": item.get("status"),
         })
     payload["reviewer_usage"] = run.get("reviewer_usage") or {}
+    # Mixed-team live state (3.15.1 A.3/R4a-2 item 4): per-worker vendor,
+    # agents, last tool, sessions and unfinished slices, persisted while
+    # workers run (not only after the join), so status shows each worker.
+    payload["workers_status"] = run.get("workers_status") or []
+    payload["worker_resume"] = run.get("worker_resume") or []
+    payload["unfinished_slices"] = run.get("unfinished_slices") or []
+    payload["vendor_pids"] = run.get("vendor_pids") or []
     payload["review_rounds"] = rounds_view
     # Per-vendor token/cost split (3.15.0): same shape as the run record's
     # model_usage aggregate, so callers need not open the run record.
     payload["model_usage"] = run.get("model_usage") or {}
+    # Per-vendor usage/cost split (3.15.1 A.3); derived from the model_usage
+    # rollup when the run record predates the fields.
+    usage_by_vendor, cost_by_vendor = _vendor_split_fields(run)
+    payload["usage_by_vendor"] = usage_by_vendor or {}
+    payload["cost_by_vendor"] = cost_by_vendor or {}
     if run.get("reviewer_preflight"):
         payload["reviewer_preflight"] = run.get("reviewer_preflight")
     try:
@@ -1851,6 +2974,29 @@ def _structured_status(args, state, run_id, cfg):
     except Exception:
         payload["health"] = {}
     return payload
+
+
+def _vendor_split_fields(run):
+    """Return ``(usage_by_vendor, cost_by_vendor)`` for a run record (A.3).
+
+    Explicit run-record fields win; otherwise the split is derived from the
+    ``model_usage`` rollup so a multi-vendor run always carries per-vendor
+    usage and cost.  A vendor with unknown cost maps to ``None`` — never a
+    silent 0.
+    """
+    run = run if isinstance(run, dict) else {}
+    usage = run.get("usage_by_vendor")
+    cost = run.get("cost_by_vendor")
+    if not usage or not cost:
+        try:
+            from . import model_usage as _model_usage
+            derived_usage, derived_cost = _model_usage.usage_cost_by_vendor(
+                run.get("model_usage"))
+        except Exception:
+            derived_usage, derived_cost = {}, {}
+        usage = usage or derived_usage
+        cost = cost or derived_cost
+    return usage or {}, cost or {}
 
 
 def tool_status(args, cfg=None):
@@ -1890,8 +3036,12 @@ def _tool_status_impl(args, cfg=None):
                 state = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 continue
+            if not isinstance(state, dict):
+                continue
+            current_id = path.name.split(".")[0]
+            state = observe_job_state(state, current_id, cfg)
             rows.append("- %s | %s | %s | %s | %s" % (
-                path.name.split(".")[0], state.get("status"), state.get("progress"),
+                current_id, state.get("status"), state.get("progress"),
                 state.get("updated"), state.get("title")))
         return "Recent background jobs:\n" + "\n".join(rows) if rows else "No background jobs yet."
     path = jobs_dir / (run_id + ".status.json")
@@ -1905,6 +3055,7 @@ def _tool_status_impl(args, cfg=None):
     if not isinstance(state, dict):
         return ("[Job %s status record is not an object; job state is "
                 "unknown.]" % run_id)
+    state = observe_job_state(state, run_id, cfg)
     try:
         state.update(_admission_status_fields(cfg, run_id, state))
     except Exception:
@@ -1916,24 +3067,27 @@ def _tool_status_impl(args, cfg=None):
                            % (run_id, state.get("dependency_error")))
     if state.get("status") == "queued":
         if state.get("waiting_on"):
-            return ("[DeepSeek job ID %s queued at position %d (%s); waiting "
-                    "for run %s to finish.]"
-                    % (run_id, state.get("queue_position") or 0,
-                       state.get("priority_label") or "P1 new build",
-                       state.get("waiting_on")))
-        return ("[DeepSeek job ID %s queued at position %d (%s); waiting for a "
-                "free slot.]" % (run_id, state.get("queue_position") or 0,
-                                 state.get("priority_label") or "P1 new build"))
+            return _w1_rewrite_status(
+                ("[DeepSeek job ID %s queued at position %d (%s); waiting "
+                 "for run %s to finish.]"
+                 % (run_id, state.get("queue_position") or 0,
+                    state.get("priority_label") or "P1 new build",
+                    state.get("waiting_on"))), args, cfg)
+        return _w1_rewrite_status(
+            ("[DeepSeek job ID %s queued at position %d (%s); waiting for a "
+             "free slot.]" % (run_id, state.get("queue_position") or 0,
+                              state.get("priority_label") or "P1 new build")),
+            args, cfg)
     if state.get("status") == "done":
         return state.get("result", "")
     if state.get("status") == "error":
         raise RuntimeError("Job %s failed: %s" % (run_id, state.get("error")))
     pid = state.get("pid")
-    if pid and not _pid_alive(pid):
+    if pid and not _pid_alive(pid) and not state.get("outcome_pending_exit"):
         return ("[Job %s stopped without finishing (last step: %s). The machine may have been "
                 "shut down. Start it again.]" % (run_id, state.get("progress")))
     updated = state.get("updated") or ""
-    if not pid and updated:
+    if not pid and updated and not state.get("outcome_pending_exit"):
         try:
             when = dt.datetime.fromisoformat(updated)
             if (dt.datetime.now().astimezone() - when).total_seconds() > 60:

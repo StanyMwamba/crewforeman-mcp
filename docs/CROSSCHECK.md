@@ -1,4 +1,4 @@
-# Crosscheck mode (3.15.0)
+# Crosscheck mode (3.15.0, 3.15.1 checker rule)
 
 `crosscheck` is opt-in. A job enters it with:
 
@@ -39,18 +39,39 @@ part keeps that rule.
     "depends_on": ["p1"]}]}
 ```
 
-### Checker crew vendor (new in 3.15.0)
+### Checker crew vendor (3.15.1 rule)
 
-The checker crew is a different **vendor** from its builder, not only a
-different crew. `crosscheck_crew_provider` / `crosscheck_crew_model` (config
-keys and tool parameters, same names) pick the checker explicitly;
-auto-selection picks a vendor different from the builder's - `mimo` with
-`xiaomi/mimo-v2.6-pro` when the builder is DeepSeek, and a DeepSeek target
-when the builder is MiMo. An explicit choice whose vendor equals the
-builder's vendor raises `CrosscheckCrewVendorConflict` before any paid call,
-so "the checker crew is a different vendor" is enforced, not advisory.
+**Same-vendor crosscheck is the default and is allowed; a cross-vendor
+checker crew is an explicit opt-in.** The checker crew is always a different
+**crew** from its builder; by default it is the **same vendor** as the
+builder - a MiMo builder crew A checked by MiMo crew B inside `mimo`,
+DeepSeek crews likewise inside `dsh`. MiMo and `dsh` are different
+environments (tools, sandbox, session store, limits), so crosscheck stays
+inside each vendor's environment; auto-selection picks the builder's own
+vendor defaults (MiMo defaults for a MiMo builder, DeepSeek defaults for a
+DeepSeek builder).
+
+A cross-vendor checker crew is an explicit opt-in only: set
+`crosscheck_crew_provider` / `crosscheck_crew_model` (config keys and tool
+parameters, same names) to a different vendor (e.g. `mimo` with
+`xiaomi/mimo-v2.6-pro` for a DeepSeek builder). A same-vendor choice no
+longer raises `CrosscheckCrewVendorConflict`. That error fires only for
+genuine misconfiguration - an explicitly requested pair whose provider and
+model resolve to different vendors, which cannot be honoured.
 MiMo checker crews run under the same per-run `mimocode.jsonc` permission
 presets as every MiMo child (see [OPERATIONS.md](OPERATIONS.md)).
+
+### Mixed-vendor teams (3.15.1)
+
+When one job's team is split across vendors (`workers` with both `mimo` and
+`deepseek` entries), crosscheck runs inside each vendor environment at the
+same time on disjoint `PLAN.json` slices: MiMo crews build and cross-check the
+MiMo parts while `dsh` crews build and cross-check the `dsh` parts. A checker
+never leaves its own vendor environment, and both halves run simultaneously.
+After both halves finish, ONE independent final review covers the combined
+result - the configured reviewer, which is never switched per file. A
+cross-vendor final review is an explicit choice, for example
+`reviewer_provider: "anthropic"`, `reviewer_model: "claude-sonnet-5-5"`.
 
 ## Build and cross-check waves
 

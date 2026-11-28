@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 from deepseek_mcp import api, spend, status, waste_report
 from deepseek_mcp.model_usage import (
-    ModelUsage, build_model_usage, by_vendor_of, label_for)
+    ModelUsage, build_model_usage, by_vendor_of, label_for,
+    _norm_prices, usage_cost_by_vendor)
 
 
 def _cfg(**overrides):
@@ -489,6 +490,170 @@ class PayloadSurfaceTests(unittest.TestCase):
         self.assertEqual(row["provider"], "deepseek-official")
         self.assertEqual(row["vendor"], "deepseek-official")
         self.assertIn("models", out["by_vendor"]["DeepSeek"])
+
+
+class MiMoPriceTableSelectionTests(unittest.TestCase):
+    """3.15.1 C.1 residual: execution pricing picks the vendor's table."""
+
+    FLASH = (5000 * 0.14 + 2500 * 0.0036 + 2500 * 0.28) / 1e6  # ~$0.0014
+
+    def test_mimo_flash_execution_priced_near_real_cost(self):
+        out = _run([_exec("xiaomi/mimo-v2.6-flash", tokens_in=5000, cache=2500,
+                          out=2500, total=10000)])
+        row = out["models"][label_for("xiaomi/mimo-v2.6-flash")]
+        self.assertTrue(row["cost_known"])
+        self.assertAlmostEqual(row["estimated_cost_usd"], self.FLASH, places=6)
+        self.assertGreater(row["estimated_cost_usd"], 0.00014)
+        self.assertLess(row["estimated_cost_usd"], 0.014)
+
+    def test_mimo_execution_never_priced_from_harness_table(self):
+        # A HARNESS_PRICES row that would price this job at $0.65 must be
+        # ignored entirely for a MiMo target (the ~450x C.1 bug).
+        saved = api.HARNESS_PRICES
+        try:
+            api.HARNESS_PRICES = {
+                "mimo-v2.6-flash": {"miss": 65.0, "hit": 65.0, "out": 65.0}}
+            out = _run([_exec("xiaomi/mimo-v2.6-flash", tokens_in=5000,
+                              cache=2500, out=2500, total=10000)])
+        finally:
+            api.HARNESS_PRICES = saved
+        row = out["models"][label_for("xiaomi/mimo-v2.6-flash")]
+        self.assertAlmostEqual(row["estimated_cost_usd"], self.FLASH, places=6)
+        self.assertLess(row["estimated_cost_usd"], 0.065)
+
+    def test_mimo_alias_model_stays_unpriced_not_harness_priced(self):
+        # provider xiaomi with an alias name that WOULD match HARNESS_PRICES:
+        # unpriced is correct, a DeepSeek rate is not.
+        saved = api.HARNESS_PRICES
+        try:
+            api.HARNESS_PRICES = {
+                "deepseek-flash": {"miss": 65.0, "hit": 65.0, "out": 65.0}}
+            out = _run([_exec("xiaomi/deepseek-flash", tokens_in=10000,
+                              total=10000, cost_source="mimo_events")])
+        finally:
+            api.HARNESS_PRICES = saved
+        row = out["models"][label_for("xiaomi/deepseek-flash")]
+        self.assertFalse(row["cost_known"])
+        self.assertIsNone(row["estimated_cost_usd"])
+
+    def test_deepseek_execution_never_priced_from_mimo_table(self):
+        out = _run([_exec("deepseek/deepseek-v4-pro", tokens_in=1000000,
+                          total=1000000, cost_source="session_logs")])
+        row = out["models"][label_for("deepseek/deepseek-v4-pro")]
+        self.assertAlmostEqual(row["estimated_cost_usd"], 0.66, places=6)
+
+
+class JobsVendorSplitTests(unittest.TestCase):
+    """3.15.1 A.3: usage_by_vendor / cost_by_vendor on job payloads."""
+
+    def test_split_fields_derived_from_model_usage(self):
+        from deepseek_mcp import jobs
+        usage = _run([
+            _exec("xiaomi/mimo-v2.6-flash", tokens_in=5000, cache=2500,
+                  out=2500, total=10000),
+            _exec("deepseek-flash", tokens_in=1000000, out=0,
+                  total=1000000, cost_source="session_logs"),
+        ])
+        usage_by, cost_by = jobs._vendor_split_fields({"model_usage": usage})
+        mimo = usage_by["Xiaomi (MiMo)"]
+        self.assertEqual(mimo["input_tokens"], 5000)
+        self.assertEqual(mimo["cache_read_tokens"], 2500)
+        self.assertEqual(mimo["output_tokens"], 2500)
+        self.assertEqual(mimo["total_tokens"], 10000)
+        deepseek = usage_by["DeepSeek"]
+        self.assertEqual(deepseek["input_tokens"], 1000000)
+        self.assertEqual(deepseek["output_tokens"], 0)
+        self.assertAlmostEqual(
+            cost_by["Xiaomi (MiMo)"],
+            (5000 * 0.14 + 2500 * 0.0036 + 2500 * 0.28) / 1e6, places=6)
+        self.assertAlmostEqual(cost_by["DeepSeek"], 0.15, places=6)
+        self.assertAlmostEqual(
+            cost_by["Xiaomi (MiMo)"] + cost_by["DeepSeek"],
+            usage["totals"]["estimated_cost_usd"], places=4)
+
+    def test_explicit_run_fields_win_over_derivation(self):
+        from deepseek_mcp import jobs
+        usage = _run([_exec("xiaomi/mimo-v2.6-flash", tokens_in=5)])
+        run = {"model_usage": usage,
+               "usage_by_vendor": {"mimo": {"input": 10, "output": 2}},
+               "cost_by_vendor": {"mimo": 0.5, "deepseek": 0.25}}
+        usage_by, cost_by = jobs._vendor_split_fields(run)
+        self.assertEqual(usage_by, {"mimo": {"input": 10, "output": 2}})
+        self.assertEqual(cost_by, {"mimo": 0.5, "deepseek": 0.25})
+
+    def test_old_record_without_split_yields_empty(self):
+        from deepseek_mcp import jobs
+        usage_by, cost_by = jobs._vendor_split_fields({"run_id": "r1"})
+        self.assertEqual(usage_by, {})
+        self.assertEqual(cost_by, {})
+        usage_by, cost_by = jobs._vendor_split_fields(None)
+        self.assertEqual(usage_by, {})
+        self.assertEqual(cost_by, {})
+
+    def test_unknown_vendor_cost_is_none_not_zero(self):
+        from deepseek_mcp import jobs
+        usage = _run([
+            _exec("xiaomi/mimo-v2.6-flash", tokens_in=5),
+            _exec("acme/widget-9000", tokens_in=7, out=3, total=10),
+        ])
+        _u, cost_by = jobs._vendor_split_fields({"model_usage": usage})
+        self.assertIsNone(cost_by["unknown"])
+        self.assertIsNotNone(cost_by["Xiaomi (MiMo)"])
+        usage_by, _c = usage_cost_by_vendor(usage)
+        self.assertEqual(usage_by["unknown"]["input_tokens"], 7)
+
+
+class PriceRowShapeTests(unittest.TestCase):
+    """MiMo input/cache_hit/output vs budget miss/hit/out: one conversion."""
+
+    MIMO_ROW = {"input": 0.14, "cache_hit": 0.0036, "output": 0.28}
+    BUDGET_ROW = {"miss": 0.15, "hit": 0.003, "out": 0.60}
+
+    def test_mimo_shape_normalises_to_budget_keys(self):
+        self.assertEqual(_norm_prices(self.MIMO_ROW, cache_default_to_input=True),
+                         {"miss": 0.14, "hit": 0.0036, "out": 0.28})
+        self.assertEqual(spend._budget_row(self.MIMO_ROW),
+                         {"hit": 0.0036, "miss": 0.14, "out": 0.28})
+
+    def test_budget_shape_round_trips(self):
+        self.assertEqual(_norm_prices(self.BUDGET_ROW),
+                         {"miss": 0.15, "hit": 0.003, "out": 0.60})
+        self.assertEqual(spend._budget_row(self.BUDGET_ROW),
+                         {"hit": 0.003, "miss": 0.15, "out": 0.60})
+
+    def test_spend_and_model_usage_agree_on_conversion(self):
+        rows = [self.MIMO_ROW, self.BUDGET_ROW,
+                {"input": 1, "cache_read": 2, "output": 3}]
+        for row in rows:
+            normed = _norm_prices(row, cache_default_to_input=True)
+            budget = spend._budget_row(row)
+            self.assertEqual(budget["miss"], normed["miss"])
+            self.assertEqual(budget["hit"], normed["hit"])
+            self.assertEqual(budget["out"], normed["out"])
+
+    def test_missing_or_invalid_rate_is_none_never_zero(self):
+        self.assertIsNone(_norm_prices({"input": 0.14}))
+        self.assertIsNone(_norm_prices({"output": 0.28}))
+        self.assertIsNone(_norm_prices({"input": 0.14, "output": 0.28}))
+        self.assertIsNone(_norm_prices({"input": "free", "output": 0.28,
+                                        "cache_hit": 0}))
+        self.assertIsNone(_norm_prices({"input": -1, "cache_hit": 0,
+                                        "output": 0.28}))
+        self.assertIsNone(_norm_prices(None))
+        self.assertIsNone(spend._budget_row({"miss": 0.1}))
+        self.assertIsNone(spend._budget_row({"miss": 0.1, "out": 0.2,
+                                             "hit": "junk"}))
+        self.assertIsNone(spend._budget_row({"input": -1, "cache_hit": 0,
+                                             "output": 2}))
+        self.assertIsNone(spend._budget_row(None))
+
+    def test_missing_cache_rate_defaults_to_input_only_when_asked(self):
+        self.assertIsNone(_norm_prices({"input": 0.14, "output": 0.28}))
+        self.assertEqual(_norm_prices({"input": 0.14, "output": 0.28},
+                                      cache_default_to_input=True),
+                         {"miss": 0.14, "hit": 0.14, "out": 0.28})
+        self.assertEqual(spend._budget_row({"input": 0.14, "output": 0.28}),
+                         {"hit": 0.14, "miss": 0.14, "out": 0.28})
 
 
 if __name__ == "__main__":

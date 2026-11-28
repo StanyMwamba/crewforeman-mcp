@@ -65,7 +65,8 @@ _AUTH_RE = re.compile(
     r"(?i)unauthori[sz]ed|invalid\s+api\s*key|authentication|"
     r"permission\s+denied|forbidden|401|403")
 _RATE_LIMIT_RE = re.compile(
-    r"(?i)rate[\s_-]*limit|too\s+many\s+requests|429|retry-after")
+    r"(?i)rate[\s_-]*limit|too\s+many\s+requests|429|retry-after|"
+    r"usage\s+limit|\bquota\b")
 _DEADLINE_RE = re.compile(
     r"(?i)deadline|time\s+limit|timed\s+out\s+after|whole-job\s+deadline|"
     r"deadline_exceeded")

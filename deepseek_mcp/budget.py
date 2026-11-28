@@ -65,7 +65,7 @@ class JobBudget:
             # An unpriced run cannot be proven under budget. Stop rather than
             # silently overspend; the caller records why.
             return True
-        return float(spent) >= self.max_cost_usd
+        return (0.0 if str(spent).strip().lower() == "subscription" else float(spent)) >= self.max_cost_usd
 
     def phase_limit(self, requested=None):
         """Cap one process to the remaining whole-job time (never zero-kill)."""
@@ -177,6 +177,15 @@ def _complete_price(value):
 
 
 def _prices_for(model, prices=None):
+    if isinstance(model, dict):
+        # A structured target (e.g. a dict model_spec forwarded by the
+        # xcheck layer) prices by its model name; a nameless one degrades
+        # to unknown, never $0 and never an exception (a dict is unhashable
+        # for the `model in table` lookup below).
+        try:
+            model = model.get("model") or ""
+        except Exception:
+            model = ""
     table = prices or _default_prices()
     if not isinstance(table, dict):
         return None, str(model or "unknown")
@@ -443,6 +452,10 @@ class CostLedger:
             reservations = self._active(data.get("reservations") or {},
                                         now_ts)
             data["reservations"] = reservations
+            # Reservations stack: two outstanding reservations of the same
+            # run/phase are real cumulative spend (tests/test_p2_cost.py).
+            # C.2's self-reservation double-count is fixed at the admission
+            # seam instead (admission.drop_own_reservations / reserve_cost).
             if (job_limit is not None or daily_limit is not None) and not cost_known:
                 self._write(data)
                 raise CostUnknown(
@@ -836,7 +849,7 @@ class CostLedger:
         known = all(bool(item.get("cost_known"))
                     for item in committed_rows + active_rows)
         try:
-            observed = float(observed_cost or 0.0)
+            observed = (0.0 if str(observed_cost or 0.0).strip().lower() == "subscription" else float(observed_cost or 0.0))
         except (TypeError, ValueError):
             observed = 0.0
         remaining = round(limit - observed - reserved - committed, 6)
@@ -878,6 +891,11 @@ class LiveCostGuard:
         self.cost_known = True
         self.exceeded = False
         self.reason = None
+        try:
+            import threading as _threading_mod
+            self._lock = _threading_mod.Lock()
+        except Exception:
+            self._lock = None
 
     def projected_usd(self):
         """Whole-job projection used for the ceiling decision."""
@@ -886,12 +904,21 @@ class LiveCostGuard:
 
     def observe(self, usage, model=None):
         """Add one usage event; return True when the next boundary must stop."""
+        lock = self.__dict__.get("_lock")
+        if lock is None:
+            return self._observe_inner(usage, model)
+        with lock:
+            return self._observe_inner(usage, model)
+
+    def _observe_inner(self, usage, model=None):
+        """Add one usage event; return True when the next boundary must stop."""
         if not isinstance(usage, dict):
             return False
         inp = _num(usage, ("inputTokens", "input_tokens", "prompt_tokens",
                            "uncachedInputTokens"))
         cache = _num(usage, ("cacheReadTokens", "cache_read_tokens",
-                             "prompt_cache_hit_tokens"))
+                             "prompt_cache_hit_tokens", "cached_input_tokens",
+                             "cache_write_input_tokens"))
         out = _num(usage, ("outputTokens", "output_tokens",
                            "completion_tokens"))
         if not (inp or cache or out):
@@ -931,17 +958,23 @@ class LiveCostGuard:
 
 
 def _num(container, names):
+    # Sum every spelling present: one vendor event can split one quantity
+    # across two keys (Codex reports cache reads as ``cached_input_tokens``
+    # AND cache writes as ``cache_write_input_tokens``).  Adapters emit a
+    # single spelling per quantity, so summing never double-counts one
+    # vendor's tokens the way first-hit silently dropped the second half.
     if not isinstance(container, dict):
         return 0
+    total = 0
     for name in names:
         value = container.get(name)
         if isinstance(value, bool):
             continue
         if isinstance(value, (int, float)):
-            return int(value)
-        if isinstance(value, str) and value.strip().isdigit():
-            return int(value.strip())
-    return 0
+            total += int(value)
+        elif isinstance(value, str) and value.strip().isdigit():
+            total += int(value.strip())
+    return total
 
 
 def _call_spent(spent_today, now):

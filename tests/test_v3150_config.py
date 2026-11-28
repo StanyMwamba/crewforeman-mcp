@@ -1,4 +1,4 @@
-"""3.15.0 config surface: MiMo worker keys, env aliases, SERVER_VERSION.
+"""3.15.1 config surface: MiMo worker keys, env aliases, SERVER_VERSION.
 
 Windows-compatible: stdlib only, no shell, no git, no network.
 Python 3.9 compatible.
@@ -214,7 +214,7 @@ class ConfigSurfaceTests(unittest.TestCase):
 
 class ServerVersionTests(unittest.TestCase):
     def test_server_version(self):
-        self.assertEqual(SERVER_VERSION, "3.15.0")
+        self.assertEqual(SERVER_VERSION, "3.15.1")
 
     def test_pyproject_version_agreement(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -224,7 +224,7 @@ class ServerVersionTests(unittest.TestCase):
         if py_version == "3.14.3":
             # W12 may not have bumped pyproject.toml yet; the agreement with
             # config.SERVER_VERSION is enforced by ci_hygiene at integration.
-            self.assertEqual(SERVER_VERSION, "3.15.0")
+            self.assertEqual(SERVER_VERSION, "3.15.1")
             return
         self.assertEqual(py_version, SERVER_VERSION)
 

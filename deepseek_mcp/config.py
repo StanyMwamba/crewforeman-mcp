@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 SERVER_NAME = "crewforeman-mcp"
-SERVER_VERSION = "3.15.0"
+SERVER_VERSION = "3.15.1"
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18",
                                "2025-03-26", "2024-11-05")
@@ -199,6 +199,11 @@ DEFAULTS = {
     # must answer READY before the connector starts the paid review.
     "review_preflight": True,
     "review_preflight_timeout": 45.0,
+    # R4a item 8: probe the EXACT builder model before dispatch.  A quota
+    # failure prevents the team launch and returns the vendor's remedy
+    # with the reset time.  Worker targets are always probed; pure-dsh
+    # builds keep the legacy launch contract.
+    "builder_probe": True,
     "review_context_max_chars": 60000,
     "daily_alert_usd": None,
     "daily_limit_usd": None,
@@ -453,14 +458,49 @@ DEFAULTS = {
     "mimo_skip_permissions": False,
     # Empty means the per-role sandbox preset.
     "mimo_sandbox": "",
+    # H.3: the OS boundary around `mimo` children, independent of os_sandbox
+    # (which may be off because dsh cannot nest Seatbelt). "auto" wraps where
+    # the OS provides a boundary and records UNSANDBOXED honestly otherwise;
+    # "require" refuses to run without an enforced boundary; "off" never wraps.
+    "mimo_os_sandbox": "auto",
     # 0 auto-detects MiMo's workflow.maxConcurrentAgents.
     "mimo_max_concurrent_agents": 0,
+    # 0 auto-detects the dsh (DeepSeek Harness) per-vendor agent limit.
+    "dsh_max_concurrent_agents": 0,
     "mimo_use_serve": False,
     "mimo_serve_host": "127.0.0.1",
     "mimo_serve_port": 0,
     # Per-model price overrides (USD per 1M tokens):
     # {"model": {"input": F, "cache_hit": F, "output": F}}.
     "mimo_prices": {},
+    # v3.15.1 Muse Code worker keys.
+    "muse_bin": "muse",
+    "muse_default_model": "muse-spark-1.3",
+    "muse_probe_model": "muse-spark-1.3",
+    "muse_reasoning_effort": "",
+    # 0 = no step cap (the flag is omitted; the muse CLI rejects 0).
+    "muse_max_model_steps": 0,
+    "muse_approval_mode": "",
+    "muse_permission_profile": "",
+    "muse_trust_workspace": True,
+    "muse_disable_write": False,
+    "muse_disable_shell": False,
+    # 0 auto-detects Muse's agent limit at run time.
+    "muse_max_concurrent_agents": 0,
+    # Contributor models may share prompts with Meta: explicit opt-in only.
+    "muse_contributor_ok": False,
+    # Per-model price overrides (USD per 1M tokens) for Muse models.
+    "muse_prices": {},
+    # v3.15.1 Codex CLI worker keys.  An empty codex_default_model omits -m so
+    # the CLI uses its configured default (the verified 0.171.0 review command
+    # passes no -m flag).
+    "codex_bin": "codex",
+    "codex_default_model": "",
+    "codex_probe_model": "",
+    # 0 auto-detects the Codex agent limit at run time.
+    "codex_max_concurrent_agents": 0,
+    # Per-model price overrides (USD per 1M tokens) for Codex models.
+    "codex_prices": {},
     # Explicit crosscheck crew vendor selection ("" = auto, different vendor).
     "crosscheck_crew_provider": "",
     "crosscheck_crew_model": "",
@@ -575,6 +615,7 @@ ENV_MAP = {
     "DEEPSEEK_REVIEW_TEST_COMMAND": "review_test_command",
     "DSH_REVIEW_PREFLIGHT": "review_preflight",
     "DSH_REVIEW_PREFLIGHT_TIMEOUT": "review_preflight_timeout",
+    "DSH_BUILDER_PROBE": "builder_probe",
     "DSH_INDEPENDENT_REVIEW": "independent_review",
     "DEEPSEEK_INDEPENDENT_REVIEW": "independent_review",
     "DSH_DAILY_ALERT_USD": "daily_alert_usd",
@@ -768,7 +809,23 @@ ENV_MAP = {
     "DSH_MIMO_SKIP_PERMISSIONS": "mimo_skip_permissions",
     "DEEPSEEK_MIMO_SKIP_PERMISSIONS": "mimo_skip_permissions",
     "DSH_MIMO_SANDBOX": "mimo_sandbox",
+    "MIMO_OS_SANDBOX": "mimo_os_sandbox",
+    "DSH_MIMO_OS_SANDBOX": "mimo_os_sandbox",
+    "DEEPSEEK_MIMO_OS_SANDBOX": "mimo_os_sandbox",
+    "MUSE_BIN": "muse_bin",
+    "MUSE_MODEL": "muse_default_model",
+    "MUSE_PROBE_MODEL": "muse_probe_model",
+    "MUSE_MAX_CONCURRENT_AGENTS": "muse_max_concurrent_agents",
+    "MUSE_CONTRIBUTOR_OK": "muse_contributor_ok",
+    "MUSE_PRICES": "muse_prices",
+    "CODEX_BIN": "codex_bin",
+    "CODEX_MODEL": "codex_default_model",
+    "CODEX_PROBE_MODEL": "codex_probe_model",
+    "CODEX_MAX_CONCURRENT_AGENTS": "codex_max_concurrent_agents",
+    "CODEX_PRICES": "codex_prices",
     "DSH_MIMO_MAX_CONCURRENT_AGENTS": "mimo_max_concurrent_agents",
+    "DSH_MAX_CONCURRENT_AGENTS": "dsh_max_concurrent_agents",
+    "DEEPSEEK_MAX_CONCURRENT_AGENTS": "dsh_max_concurrent_agents",
     "DSH_MIMO_USE_SERVE": "mimo_use_serve",
     "DSH_MIMO_SERVE_HOST": "mimo_serve_host",
     "DSH_MIMO_SERVE_PORT": "mimo_serve_port",
@@ -826,7 +883,8 @@ INT_KEYS = {"max_parallel", "max_harness_jobs", "default_subagents", "subagent_s
             "linux_min_abi", "crosscheck_crews", "crosscheck_crew_size",
             "crosscheck_max_rounds", "audit_spot_requirements",
             "audit_spot_fixes", "audit_forced_jobs", "audit_seed",
-            "mimo_max_concurrent_agents", "mimo_serve_port"}
+            "mimo_max_concurrent_agents", "mimo_serve_port",
+            "dsh_max_concurrent_agents", "codex_max_concurrent_agents"}
 ENUM_KEYS = {"auto_skills": ("auto", "propose", "off"),
              "task_completion": ("job", "request"),
              "quality_convergence": ("observe", "auto"),
@@ -840,6 +898,7 @@ ENUM_KEYS = {"auto_skills": ("auto", "propose", "off"),
              "gate_no_product_mode": ("skip", "off"),
              "linux_sandbox": ("auto", "landlock", "bwrap", "off"),
              "windows_sandbox": ("auto", "restricted", "appcontainer", "off"),
+             "mimo_os_sandbox": ("auto", "require", "off"),
              "sandbox_canary": ("auto", "off"),
              "depends_on_policy": ("success", "finished")}
 # New v3.12.0 enums never raise on an invalid value: they fall back to the
@@ -849,6 +908,7 @@ ENUM_FALLBACKS = {
     "failure_notes_models": "on",
     "reviewer_same_vendor_policy": "ask",
     "gate_no_product_mode": "skip",
+    "mimo_os_sandbox": "auto",
 }
 LIST_KEYS = {"providers", "consult_models", "add_dirs",
              "allowed_workspace_roots", "gate_secret_patterns",
@@ -856,7 +916,8 @@ LIST_KEYS = {"providers", "consult_models", "add_dirs",
              "sandbox_extra_writes", "audit_risk_globs", "risk_paths",
              "git_identity_exceptions"}
 # Dict-valued keys keep JSON objects intact (never comma-split the text).
-DICT_KEYS = {"slice_models", "model_prices", "git_identity", "mimo_prices"}
+DICT_KEYS = {"slice_models", "model_prices", "git_identity", "mimo_prices",
+             "muse_prices", "codex_prices"}
 FLOAT_KEYS = {"timeout", "wait_seconds", "stall_seconds", "stall_max_seconds",
               "admission_heartbeat_seconds", "admission_lease_seconds",
               "review_test_timeout_seconds", "failure_notes_half_life_days",
@@ -887,7 +948,7 @@ PATH_KEYS = {"state_root", "log_dir", "jobs_dir", "pid_file", "skills_dir",
              "harness_workspace", "backup_dsh_bin",
              "dsh_sessions_dir", "state_dir", "chrome_bin", "restart_status_path",
              "failure_notes_store", "pipeline_worktree_root",
-             "pipeline_patch_dir", "credentials_file", "mimo_bin"}
+             "pipeline_patch_dir", "credentials_file", "mimo_bin", "muse_bin", "codex_bin"}
 
 # P3.4a: the four connector-owned keys derived from a non-empty state_root
 # (env CREWFOREMAN_STATE_DIR or config file state_root). This sits below
@@ -1130,3 +1191,59 @@ def load_config(config_path=None, env=None, include_file=True):
                    else default_config_path(env))
     values["_config_path"] = str(config_file.expanduser().resolve())
     return Config(values, explicit=explicit)
+
+
+# --- provider aliases (brief P) -------------------------------------------
+# Canonical provider ids for worker routing.  ``"meta"`` is
+# ``muse_worker.MUSE_PROVIDER_ID`` (Muse Code reports provider ``meta``),
+# so it resolves to the Muse provider exactly like ``"muse"``.
+PROVIDER_ALIASES = {
+    "meta": "muse",
+    "muse_code": "muse",
+    "muse-code": "muse",
+    "xiaomi": "mimo",
+}
+
+
+def canonical_provider(name):
+    """Map a provider label onto its canonical provider id.
+
+    Unknown/empty input is returned stripped (lowercased when it is a
+    string); only known aliases are rewritten, so DeepSeek and configured
+    providers pass through untouched.
+    """
+    if name is None:
+        return ""
+    text = str(name).strip()
+    if not text:
+        return ""
+    return PROVIDER_ALIASES.get(text.lower(), text)
+
+
+# --- v3.15.1 per-vendor concurrency limits (brief A.1/A.3) -----------------
+def vendor_agent_limits(cfg):
+    """Return normalised per-vendor max-concurrent-agent limits.
+
+    Keys are the canonical vendor names ``"mimo"`` and ``"deepseek"``.
+    ``0`` means auto-detect the vendor's own limit at run time (MiMo's
+    ``workflow.maxConcurrentAgents`` for ``mimo``, the dsh detected limit
+    for ``deepseek``).  Non-int or negative values fall back to ``0``.
+    """
+    def _limit(name):
+        try:
+            raw = cfg.get(name) if hasattr(cfg, "get") else getattr(cfg, name, None)
+        except Exception:
+            raw = None
+        try:
+            value = int(raw or 0)
+        except (TypeError, ValueError):
+            value = 0
+        return value if value > 0 else 0
+    out = {"mimo": _limit("mimo_max_concurrent_agents"),
+           "deepseek": _limit("dsh_max_concurrent_agents")}
+    for vendor, key in (("muse", "muse_max_concurrent_agents"),
+                        ("codex", "codex_max_concurrent_agents")):
+        val = _limit(key)
+        if val > 0:
+            out[vendor] = val
+    return out

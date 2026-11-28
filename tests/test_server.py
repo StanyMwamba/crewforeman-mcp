@@ -32,7 +32,7 @@ class ServerProtocolTests(unittest.TestCase):
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"}, cfg=self.cfg())
         self.assertEqual(response["result"]["serverInfo"]["name"],
                          "crewforeman-mcp")
-        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.1")
         instructions = response["result"]["instructions"]
         self.assertIn("checkpoints every phase", instructions)
         self.assertIn("ok_below_gate", instructions)
@@ -66,7 +66,7 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertIn("independent_review", harness["properties"])
         self.assertIn("skill", harness["properties"])
         self.assertIn("EXPERIMENTAL", tools["swarm_deepseek"]["description"])
-        self.assertIn("separate fresh harness reviewer", tools["harness_deepseek"]["description"].lower())
+        self.assertIn("separate fresh worker reviewer", tools["harness_deepseek"]["description"].lower())
         description = tools["harness_deepseek"]["description"]
         self.assertIn("0 agents for a simple question", description)
         self.assertIn("4 for code", description)

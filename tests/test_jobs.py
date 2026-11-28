@@ -20,6 +20,32 @@ class JobTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_admission_store_uses_configured_state_when_getcwd_fails(self):
+        state_dir = self.root.resolve() / "configured-state"
+        state_dir.mkdir()
+        with mock.patch.object(jobs.os, "getcwd", side_effect=PermissionError):
+            store = jobs._admission_store_for({"state_dir": state_dir})
+        self.assertEqual(Path(store.root), state_dir / "queue")
+
+    def test_admission_controller_uses_configured_state_when_getcwd_fails(self):
+        state_dir = self.root.resolve() / "configured-state"
+        state_dir.mkdir()
+        with mock.patch.dict(jobs._admission_controllers):
+            with mock.patch.object(jobs.os, "getcwd", side_effect=PermissionError):
+                controller = jobs._admission_controller({"state_dir": state_dir})
+            self.assertIs(jobs._admission_controllers[str(state_dir)], controller)
+        self.assertEqual(Path(controller.store.root), state_dir / "queue")
+
+    def test_admission_defaults_to_state_under_cwd(self):
+        cwd = self.root.resolve()
+        with mock.patch.dict(jobs._admission_controllers):
+            with mock.patch.object(jobs.os, "getcwd", return_value=str(cwd)):
+                store = jobs._admission_store_for({})
+                controller = jobs._admission_controller({})
+            self.assertIs(jobs._admission_controllers[str(cwd / "state")], controller)
+        self.assertEqual(Path(store.root), cwd / "state" / "queue")
+        self.assertEqual(controller.store.root, store.root)
+
     def test_run_job_inline_writes_status_and_result(self):
         env = base_env(self.root)
         cfg = load_config(config_path=self.root / "config.json", env=env)

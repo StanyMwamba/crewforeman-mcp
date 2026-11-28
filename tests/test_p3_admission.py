@@ -132,15 +132,18 @@ class StoreTest(unittest.TestCase):
         self.store.enqueue("a")
         rec = self.store.claim("a", pid=111)
         self.assertEqual(rec["fencing_token"], 1)
-        self.clock[0] += 200  # stale outside the lock: expiry looks reclaimable
+        self.clock[0] += 200
+        # Outside the lock the holder looks dead (reclaimable) ...
+        self.alive.discard(111)
         real_work_lock = self.store._work_lock
         raced = {"done": False}
 
         def racing_work_lock(work_id):
             if work_id == "a" and not raced["done"]:
                 raced["done"] = True
-                # The live holder renews after reclaim's stale
-                # _should_reclaim() check but before it acquires the lock.
+                # ... but a live holder renews after reclaim's stale
+                # _should_reclaim() check and before it acquires the lock.
+                self.alive.add(111)
                 self.assertTrue(self.store.heartbeat(
                     "a", rec["fencing_token"], pid=111))
             return real_work_lock(work_id)
@@ -159,13 +162,28 @@ class StoreTest(unittest.TestCase):
         # A second dispatcher claim must not start a duplicate worker.
         self.assertIsNone(self.store.claim("a", pid=111))
 
-    def test_lease_expiry_after_three_missed_heartbeats(self):
+    def test_expired_lease_with_live_holder_is_never_reclaimed(self):
+        """Regression (2026-11-22 runaway): a quiet but alive worker whose
+        lease clock ran out must keep its job.  Reclaiming it requeued the
+        job every ~90 s and started a new worker each time, while the old
+        ones kept writing into the same workspace."""
         self.alive.add(111)
         self.store.enqueue("a")
         rec = self.store.claim("a", pid=111)
-        self.clock[0] += 89
+        self.clock[0] += 10 * 90  # many missed heartbeats, holder alive
         self.assertEqual(self.store.reclaim(), [])
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(self.store.active_count(), 1)
+        self.assertIsNone(self.store.claim("a", pid=222))
+        self.assertTrue(self.store.heartbeat("a", rec["fencing_token"], pid=111))
+
+    def test_lease_reclaimed_once_holder_dies(self):
+        self.alive.add(111)
+        self.store.enqueue("a")
+        rec = self.store.claim("a", pid=111)
         self.clock[0] += 2 + 3 * 30
+        self.assertEqual(self.store.reclaim(), [])
+        self.alive.discard(111)
         reclaimed = self.store.reclaim()
         self.assertEqual(len(reclaimed), 1)
         self.assertGreater(reclaimed[0]["fencing_token"], rec["fencing_token"])
@@ -176,8 +194,10 @@ class StoreTest(unittest.TestCase):
         self.store.enqueue("a")
         first = self.store.claim("a", pid=111)
         self.clock[0] += 200
+        self.alive.discard(111)
         self.assertEqual(len(self.store.reclaim()), 1)
-        second = self.store.claim("a", pid=111)
+        self.alive.add(222)
+        second = self.store.claim("a", pid=222)
         self.assertGreater(second["fencing_token"], first["fencing_token"])
         self.store.release("a", status="done", token=first["fencing_token"])
         self.assertEqual(self.store._load_item("a")["status"], "running")

@@ -32,6 +32,7 @@ def _cfg(root, **overrides):
     values = {
         "state_dir": str(root / "state"),
         "jobs_dir": str(root / "jobs"),
+        "log_dir": str(root / "runs"),
         "harness_workspace": str(root / "ws"),
         "max_harness_jobs": 2,
         "daily_limit_usd": None,

@@ -35,15 +35,15 @@ def _isolated_env(root):
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_version_is_current_everywhere(self):
-        self.assertEqual(__version__, "3.15.0")
-        self.assertEqual(config.SERVER_VERSION, "3.15.0")
+        self.assertEqual(__version__, "3.15.1")
+        self.assertEqual(config.SERVER_VERSION, "3.15.1")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(config_path=Path(tmp) / "missing.json",
                               env=_isolated_env(tmp))
             response = server.dispatch(
                 "initialize", {"protocolVersion": "2025-06-18"}, cfg=cfg)
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.1")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         self.assertNotIn("v3.1", instructions)
@@ -66,7 +66,11 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("600", max_seconds)
         readme = README.read_text(encoding="utf-8")
         self.assertIn("# CrewForeman", readme.splitlines()[0])
-        self.assertIn("CrewForeman 3.15.0", readme)
+        # 3.15.1 contract: no version in prose outside the intro.
+        readme = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
+                        readme, count=1)
+        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", readme),
+                          "README must not hard-code a version in prose")
 
     def test_changelog_has_a_3_3_0_section_before_3_2_0(self):
         text = CHANGELOG.read_text(encoding="utf-8")
@@ -80,8 +84,8 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_readme_documents_the_current_sections(self):
         text = README.read_text(encoding="utf-8")
-        for heading in ("## Method", "## Outcomes", "## Install",
-                        "## Guarantees", "## Limits", "## Documentation", "## License"):
+        for heading in ("## Install", "## Documentation", "## License",
+                        "## Roles", "## Guarantees", "## Limits"):
             self.assertIn(heading, text)
         self.assertIn("docs/LIMITATIONS.md", text)
         self.assertIn("docs/CLIENTS.md", text)

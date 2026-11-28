@@ -83,6 +83,7 @@ if capture:
         pass
 
 task = ""
+task_from_file = False
 workspace = Path(os.getcwd())
 session = ""
 positionals = []
@@ -93,6 +94,14 @@ while index < len(argv):
         index += 1
         if index < len(argv):
             workspace = Path(argv[index])
+    elif arg in ("-f", "--file"):
+        index += 1
+        if index < len(argv):
+            try:
+                task = Path(argv[index]).read_text(encoding="utf-8")
+            except OSError:
+                task = argv[index]
+            task_from_file = True
     elif arg in ("-s", "--session"):
         index += 1
         if index < len(argv):
@@ -100,10 +109,11 @@ while index < len(argv):
     elif not arg.startswith("-"):
         positionals.append(arg)
     index += 1
-if positionals and positionals[0] == "run" and len(positionals) > 1:
-    task = positionals[1]
-elif positionals:
-    task = positionals[0]
+if not task_from_file:
+    if positionals and positionals[0] == "run" and len(positionals) > 1:
+        task = positionals[1]
+    elif positionals:
+        task = positionals[0]
 
 SNAPSHOT = "7108b384f4ddfdd09670d588110e4c6138c44571"
 if not session:
@@ -275,14 +285,35 @@ class _IntegrationBase(unittest.TestCase):
             flat.extend(item)
         return flat
 
-    def _tasks(self):
-        tasks = []
-        for item in self._mimo_argv_lists():
-            if "run" in item:
+    def _tasks_for(self, item):
+        texts = []
+        if "run" in item:
+            text = None
+            index = 1
+            while index < len(item):
+                part = item[index]
+                if part in ("-f", "--file") and index + 1 < len(item):
+                    try:
+                        text = Path(item[index + 1]).read_text(
+                            encoding="utf-8")
+                    except OSError:
+                        text = item[index + 1]
+                    index += 2
+                    continue
+                index += 1
+            if text is None:
                 positionals = [part for part in item[1:]
                                if not part.startswith("-")]
                 if len(positionals) > 1 and positionals[0] == "run":
-                    tasks.append(positionals[1])
+                    text = positionals[1]
+            if text is not None:
+                texts.append(text)
+        return texts
+
+    def _tasks(self):
+        tasks = []
+        for item in self._mimo_argv_lists():
+            tasks.extend(self._tasks_for(item))
         return tasks
 
 
@@ -377,11 +408,18 @@ class CrosscheckCrewTests(_IntegrationBase):
         self.addCleanup(patcher.stop)
 
     def test_crew_recorded_and_session_plus_fix_rounds_use_crew_target(self):
+        # 3.15.1: same-vendor crosscheck is the default, so a cross-vendor
+        # checker crew is an explicit opt-in via the crew provider/model keys
+        # (docs/CROSSCHECK.md).  The recorded crew and the session/fix-round
+        # model rows must follow that explicit crew target.
         _text, run, _path = self._run(
             subagents=2, quality=False, mode="crosscheck",
-            crosscheck_max_rounds=2, audit_review=False)
+            crosscheck_max_rounds=2, audit_review=False,
+            crosscheck_crew_provider="mimo",
+            crosscheck_crew_model="xiaomi/mimo-v2.6-pro")
         crew = run.get("crosscheck_crew") or {}
         self.assertTrue(crew.get("different_vendor"), crew)
+        self.assertEqual(crew.get("source"), "explicit", crew)
         self.assertEqual(crew.get("vendor"), "Xiaomi (MiMo)")
         self.assertEqual(crew.get("builder_vendor"), "DeepSeek")
         self.assertEqual(run["builder_transport"], "mimo")
@@ -393,6 +431,12 @@ class CrosscheckCrewTests(_IntegrationBase):
         self.assertGreaterEqual(row["executions"], 2)
 
     def test_crew_vendor_conflict_fails_before_any_paid_execution(self):
+        # 3.15.1 (brief A.17): same-vendor crosscheck inside one environment
+        # is the default and allowed. The 3.15.0 rule that auto-selected a
+        # cross-vendor crew and raised CrosscheckCrewVendorConflict for a
+        # same-vendor crew is replaced: the default path must not consult
+        # select_crew_target and must not fail with a vendor conflict, even
+        # when crew selection is rigged to explode.
         conflict_cls = getattr(
             crosscheck_mod, "CrosscheckCrewVendorConflict", None)
         if conflict_cls is None:
@@ -407,21 +451,17 @@ class CrosscheckCrewTests(_IntegrationBase):
                                create=True), \
                 mock.patch.object(crosscheck_mod, "CrosscheckCrewVendorConflict",
                                   conflict_cls, create=True):
-            with self.assertRaises(RuntimeError) as caught:
-                self._run(subagents=2, quality=False, mode="crosscheck",
-                          crosscheck_max_rounds=1, audit_review=False)
-        self.assertIn("different vendor", str(caught.exception).lower())
+            _text, run, _path = self._run(
+                subagents=2, quality=False, mode="crosscheck",
+                crosscheck_max_rounds=1, audit_review=False)
+        crew = run.get("crosscheck_crew") or {}
+        self.assertFalse(crew.get("different_vendor"), crew)
+        self.assertNotEqual(run.get("stop_reason"),
+                            "crosscheck_crew_vendor_conflict")
         runs = harness.load_runs(self.cfg)
         self.assertEqual(len(runs), 1)
-        run = runs[0]
-        self.assertEqual(run["status"], "error")
-        self.assertEqual(run["stop_reason"], "crosscheck_crew_vendor_conflict")
-        # The conflict fires before any paid execution: no builder phase ran
-        # and the MiMo binary was never invoked.  (The dsh binary may still
-        # have been probed for concurrency before the crew selection.)
-        self.assertFalse(run.get("builder"))
-        self.assertFalse(run.get("executions"))
-        self.assertFalse(Path(self.env["FAKE_MIMO_ARGV"]).exists())
+        self.assertNotEqual(runs[0].get("stop_reason"),
+                            "crosscheck_crew_vendor_conflict")
 
 
 @unittest.skipUnless(mimo_worker is not None, _MIMO_REASON)
@@ -459,8 +499,12 @@ class ReviewerPreflightTests(_IntegrationBase):
         # review runs the candidate's own model (pro).
         self.assertTrue(any("xiaomi/mimo-v2.6-flash" in item
                             for item in pings), pings)
+        # The paid review prompt may travel in argv or in a `-f` prompt
+        # file (mimo_worker passes long prompts via -f), so scan the
+        # effective task texts, not the raw argv parts.
         reviews = [item for item in self._mimo_argv_lists()
-                   if any("INDEPENDENT REVIEWER" in part for part in item)]
+                   if any("INDEPENDENT REVIEWER" in text
+                          for text in self._tasks_for(item))]
         self.assertTrue(reviews, self._mimo_argv_lists())
         self.assertTrue(any("xiaomi/mimo-v2.6-pro" in item
                             for item in reviews), reviews)
@@ -473,6 +517,8 @@ class ReviewerPreflightTests(_IntegrationBase):
 @unittest.skipUnless(mimo_worker is not None, _MIMO_REASON)
 class SessionResumeTests(_IntegrationBase):
     def test_resume_session_id_is_forwarded_as_dash_s(self):
+        # The resume validator must find the id in `mimo session list`.
+        self.env["FAKE_MIMO_KNOWN_SESSIONS"] = "sess-resume-1"
         _text, run, _path = self._run(
             subagents=1, quality=False,
             builder_provider="mimo",
@@ -491,6 +537,8 @@ class SessionResumeTests(_IntegrationBase):
             provider="mimo", model="xiaomi/mimo-v2.6-pro",
             vendor="Xiaomi (MiMo)", base_url="", api="openai-chat",
             api_key_env="MIMO_API_KEY", source="job")
+        # The resume validator must find the id in `mimo session list`.
+        self.env["FAKE_MIMO_KNOWN_SESSIONS"] = "sess-resume-2"
         with mock.patch.dict(os.environ, self.env, clear=False):
             result = harness._execute_once(
                 self.cfg, str(self.ws), "resume task",

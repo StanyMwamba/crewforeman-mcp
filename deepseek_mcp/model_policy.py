@@ -23,9 +23,35 @@ MAX_TEXT = 200
 
 MIMO_PROVIDER = "mimo"
 MIMO_VENDOR = "Xiaomi (MiMo)"
+# Fallback only, kept deliberately (3.15.1 W1-S6): MiMo auth is
+# ``mimo providers login``; the env var is genuinely read when the
+# login-stored credential is absent (docs/INSTALL.md:202-203,
+# mimo_worker.AUTH_REMEDY).  docs/CLIENTS.md oversells it as required —
+# docs slice should fix that wording.
 MIMO_API_KEY_ENV = "MIMO_API_KEY"
 DEFAULT_MIMO_MODEL = "xiaomi/mimo-v2.6-pro"
 DEFAULT_MIMO_PROBE_MODEL = "xiaomi/mimo-v2.6-flash"
+
+MUSE_PROVIDER = "muse"
+MUSE_VENDOR = "Meta (Muse Code)"
+MUSE_API_KEY_ENV = ""
+DEFAULT_MUSE_MODEL = "muse-spark-1.3"
+DEFAULT_MUSE_PROBE_MODEL = "muse-spark-1.3"
+
+CODEX_PROVIDER = "codex"
+CODEX_VENDOR = "OpenAI (Codex)"
+# Auth is ``codex login`` (ChatGPT subscription); never a key on argv or env.
+CODEX_API_KEY_ENV = ""
+# Empty = omit ``-m``; the CLI uses its configured default model.
+DEFAULT_CODEX_MODEL = ""
+DEFAULT_CODEX_PROBE_MODEL = ""
+# Known codex model ids honoured without a providers[] entry.  Anything else
+# needs providers[].models or builder_allow_unlisted_models=true.
+CODEX_KNOWN_MODELS = (
+    "gpt-5.1-codex",
+    "gpt-5.1-codex-mini",
+    "gpt-5.1-codex-max",
+)
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -40,6 +66,8 @@ _VENDOR_MARKERS = (
     ("Google", ("google", "gemini")),
     ("DeepSeek", ("deepseek",)),
     ("Xiaomi (MiMo)", ("mimo", "xiaomi")),
+    ("Meta (Muse Code)", ("muse",)),
+    ("OpenAI (Codex)", ("codex",)),
 )
 
 _PLAN_TAIL = (
@@ -244,6 +272,105 @@ def _is_mimo_name(name):
     return any(marker in text for marker in ("mimo", "xiaomi"))
 
 
+def _builtin_muse(cfg):
+    """Builtin Muse provider: no providers[] entry or key value is required.
+
+    ``api_key_env_explicit`` stays false: Muse credentials come from
+    ``muse auth set`` / ``muse login``, never from argv.
+
+    Lists the full real ``muse exec --list-models`` catalog (Muse Code
+    1.4.24).  ``-contributor`` models may share prompts with Meta
+    (privacy): they are refused by default and run only with explicit
+    opt-in (``muse_contributor_ok: true`` per job or config).
+    """
+    models = []
+    for value in (
+        DEFAULT_MUSE_MODEL,
+        "muse-spark-1.3",
+        DEFAULT_MUSE_PROBE_MODEL,
+        "muse-ember-1.0",
+        "muse-wonder-1.0",
+        "muse-spark-1.3-contributor",
+        "muse-spark-1.2",
+        "muse-spark-1.2-contributor",
+        _cfg_text(cfg, "muse_default_model", ""),
+        _cfg_text(cfg, "muse_probe_model", ""),
+        _cfg_text(cfg, "muse_model", ""),
+    ):
+        text = _text(value, 128)
+        if text and text not in models:
+            models.append(text)
+    return {
+        "name": MUSE_PROVIDER,
+        "base_url": "",
+        "api": "openai-chat",
+        "vendor": MUSE_VENDOR,
+        "api_key_env": MUSE_API_KEY_ENV,
+        "api_key_env_explicit": False,
+        "models": sorted(models),
+    }
+
+
+def _is_muse_name(name):
+    text = _text(name, 128).lower()
+    if not text:
+        return False
+    # Brief P: "meta" is the Muse provider id (muse_worker.MUSE_PROVIDER_ID).
+    # Exact match only: a substring test would misattribute e.g. "metadata"
+    # or "meta-llama" models to the Muse provider.
+    if text == "meta":
+        return True
+    try:
+        module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+        resolver = getattr(module, "canonical_vendor", None)
+        if callable(resolver):
+            return resolver(text) == MUSE_VENDOR
+    except Exception:
+        pass
+    return "muse" in text
+
+
+def _builtin_codex(cfg):
+    """Builtin Codex provider: no providers[] entry or key value is required.
+
+    ``api_key_env_explicit`` stays false: Codex credentials come from
+    ``codex login`` (ChatGPT subscription), never from argv or env.
+    """
+    models = []
+    for value in ((DEFAULT_CODEX_MODEL, DEFAULT_CODEX_PROBE_MODEL)
+                  + CODEX_KNOWN_MODELS + (
+                      _cfg_text(cfg, "codex_default_model", ""),
+                      _cfg_text(cfg, "codex_probe_model", ""),
+                      _cfg_text(cfg, "codex_model", ""),
+                  )):
+        text = _text(value, 128)
+        if text and text not in models:
+            models.append(text)
+    return {
+        "name": CODEX_PROVIDER,
+        "base_url": "",
+        "api": "openai-chat",
+        "vendor": CODEX_VENDOR,
+        "api_key_env": CODEX_API_KEY_ENV,
+        "api_key_env_explicit": False,
+        "models": sorted(models),
+    }
+
+
+def _is_codex_name(name):
+    text = _text(name, 128).lower()
+    if not text:
+        return False
+    try:
+        module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+        resolver = getattr(module, "canonical_vendor", None)
+        if callable(resolver):
+            return resolver(text) == CODEX_VENDOR
+    except Exception:
+        pass
+    return "codex" in text
+
+
 def _provider_entries(cfg):
     entries = [_builtin(cfg)]
     listed = _cfg_get(cfg, "providers", [])
@@ -254,6 +381,8 @@ def _provider_entries(cfg):
         if item:
             entries.append(item)
     entries.append(_builtin_mimo(cfg))
+    entries.append(_builtin_muse(cfg))
+    entries.append(_builtin_codex(cfg))
     return entries
 
 
@@ -267,6 +396,14 @@ def _find_provider(cfg, name):
     # provider "mimo" and its aliases need no providers[] entry.
     if _is_mimo_name(name):
         return _builtin_mimo(cfg)
+    # A muse alias resolves to the builtin Muse provider so provider "muse"
+    # needs no providers[] entry.
+    if _is_muse_name(name):
+        return _builtin_muse(cfg)
+    # A codex alias resolves to the builtin Codex provider so provider "codex"
+    # needs no providers[] entry.
+    if _is_codex_name(name):
+        return _builtin_codex(cfg)
     return None
 
 
@@ -468,6 +605,69 @@ def is_default_target(target, cfg):
     model = _cfg_text(cfg, "dsh_model", "") or DEFAULT_MODEL
     return (carried.provider.strip() == provider.strip()
             and carried.model.strip() == model.strip())
+
+
+def build_mimo_target(cfg):
+    """ModelTarget for a mixed-job MiMo worker.
+
+    provider/vendor resolve to the MiMo vendor and the model is
+    ``mimo_default_model`` — never the builder's dsh model.  Built from the
+    builtin MiMo provider entry so no providers[] listing and no API key
+    value is required (the ``_builtin_mimo`` contract).  Constructed, never
+    mutated: ``ModelTarget`` is frozen.
+    """
+    entry = _builtin_mimo(cfg)
+    model = _cfg_text(cfg, "mimo_default_model", "") or DEFAULT_MIMO_MODEL
+    return ModelTarget(
+        provider=str(entry.get("name") or MIMO_PROVIDER),
+        model=model,
+        vendor=str(entry.get("vendor") or MIMO_VENDOR),
+        base_url=str(entry.get("base_url") or ""),
+        api=str(entry.get("api") or "openai-chat"),
+        api_key_env=str(entry.get("api_key_env") or MIMO_API_KEY_ENV),
+        source="mimo-worker")
+
+
+def build_muse_target(cfg):
+    """ModelTarget for a mixed-job Muse worker.
+
+    provider/vendor resolve to the Muse vendor and the model is
+    ``muse_default_model`` — never the builder's dsh model.  Built from the
+    builtin Muse provider entry so no providers[] listing and no API key
+    value is required.  Constructed, never mutated: ``ModelTarget`` is frozen.
+    """
+    entry = _builtin_muse(cfg)
+    model = _cfg_text(cfg, "muse_default_model", "") or DEFAULT_MUSE_MODEL
+    return ModelTarget(
+        provider=str(entry.get("name") or MUSE_PROVIDER),
+        model=model,
+        vendor=str(entry.get("vendor") or MUSE_VENDOR),
+        base_url=str(entry.get("base_url") or ""),
+        api=str(entry.get("api") or "openai-chat"),
+        api_key_env=str(entry.get("api_key_env") or MUSE_API_KEY_ENV),
+        source="muse-worker")
+
+
+def build_codex_target(cfg):
+    """ModelTarget for a mixed-job Codex worker.
+
+    provider/vendor resolve to the Codex vendor and the model is
+    ``codex_default_model`` — never the builder's dsh model.  Built from the
+    builtin Codex provider entry so no providers[] listing and no API key
+    value is required.  An empty model means the worker omits ``-m`` and the
+    CLI uses its configured default.  Constructed, never mutated:
+    ``ModelTarget`` is frozen.
+    """
+    entry = _builtin_codex(cfg)
+    model = _cfg_text(cfg, "codex_default_model", "") or DEFAULT_CODEX_MODEL
+    return ModelTarget(
+        provider=str(entry.get("name") or CODEX_PROVIDER),
+        model=model,
+        vendor=str(entry.get("vendor") or CODEX_VENDOR),
+        base_url=str(entry.get("base_url") or ""),
+        api=str(entry.get("api") or "openai-chat"),
+        api_key_env=str(entry.get("api_key_env") or CODEX_API_KEY_ENV),
+        source="codex-worker")
 
 
 def resolve_spec(spec, cfg, source="plan"):

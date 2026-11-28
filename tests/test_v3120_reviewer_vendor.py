@@ -53,6 +53,17 @@ class VendorMapTests(unittest.TestCase):
 
 
 class BuilderSetTests(unittest.TestCase):
+    def test_job_target_replaces_config_default_and_unknown_job_still_fails(self):
+        muse = {"provider": "meta", "model": "muse-ember-1.0-contributor"}
+        vendors, unknown = builder_vendor_set(
+            {"builder_model": "mystery-1"}, targets=[muse])
+        self.assertEqual(vendors, ["Meta (Muse Code)"])
+        self.assertFalse(unknown)
+        vendors, unknown = builder_vendor_set(
+            {"dsh_provider": "dsh"}, targets=[{"model": "mystery-1"}])
+        self.assertEqual(vendors, [])
+        self.assertTrue(unknown)
+
     def test_includes_slices_candidate_losers_and_backup(self):
         cfg = SimpleNamespace(
             builder_model="deepseek-flash",

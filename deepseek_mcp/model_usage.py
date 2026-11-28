@@ -164,6 +164,8 @@ def _norm_prices(entry, cache_default_to_input=False):
             prices["reasoning"] = float(reasoning)
     except (TypeError, ValueError):
         return None
+    if any(value < 0 for value in prices.values()):
+        return None
     return prices
 
 
@@ -230,29 +232,57 @@ def _lookup_prices(table, *names, prefix=False, cache_default_to_input=False):
     return None
 
 
-def _prices_for(model, bare, table, fallback=None, mimo_table=None):
-    """Resolve price rows: mimo config, then the role tables, then builtins.
+def _is_mimo_label(model):
+    """True when a model label names the MiMo vendor (any spelling)."""
+    text = str(model or "").lower()
+    return bool(text.strip()) and ("mimo" in text or "xiaomi" in text
+                                   or _vendor_for(model) == _MIMO_VENDOR)
 
-    Exact keys win over prefixes and a partial/invalid row is skipped so the
-    lookup falls through instead of fabricating a price.  The dedicated
-    ``mimo_table`` (config ``mimo_prices``, dict or JSON string) and the
-    builtin ``api.MIMO_PRICES`` rows accept the ``cache_hit`` spelling and let
-    a missing cache rate fall back to the input rate.
+
+def _is_other_vendor_label(model):
+    """True when a model label names a known non-MiMo vendor."""
+    return _vendor_for(model) not in (_MIMO_VENDOR, "unknown")
+
+
+def _prices_for(model, bare, table, fallback=None, mimo_table=None):
+    """Resolve price rows from the right table per provider/vendor.
+
+    MiMo labels are priced from the MiMo sources only (config ``mimo_prices``,
+    dict or JSON string, then builtin ``api.MIMO_PRICES``) and never from
+    ``api.HARNESS_PRICES``; other known vendors are priced from the role
+    tables and ``api.HARNESS_PRICES`` and never from the MiMo tables.  Exact
+    keys win over prefixes and a partial/invalid row is skipped so the lookup
+    falls through instead of fabricating a price.  The MiMo rows accept the
+    ``cache_hit`` spelling and let a missing cache rate fall back to the
+    input rate.
     """
+    mimo = _is_mimo_label(model) or _is_mimo_label(bare)
+    other = (not mimo
+             and (_is_other_vendor_label(model)
+                  or _is_other_vendor_label(bare)))
+    if other:
+        config = (table, fallback)
+    else:
+        config = (mimo_table, table, fallback)
     for prefix in (False, True):
-        for candidate in (mimo_table, table, fallback):
+        for candidate in config:
             found = _lookup_prices(
                 candidate, model, bare, prefix=prefix,
                 cache_default_to_input=(mimo_table is not None
                                         and candidate is mimo_table))
             if found is not None:
                 return found
-    builtin_mimo = getattr(api, "MIMO_PRICES", {}) if api is not None else {}
-    for prefix in (False, True):
-        found = _lookup_prices(builtin_mimo, model, bare, prefix=prefix,
-                               cache_default_to_input=True)
-        if found is not None:
-            return found
+    if not other:
+        builtin_mimo = getattr(api, "MIMO_PRICES", {}) if api is not None else {}
+        for prefix in (False, True):
+            found = _lookup_prices(builtin_mimo, model, bare, prefix=prefix,
+                                   cache_default_to_input=True)
+            if found is not None:
+                return found
+    if mimo:
+        # C.1 residual: a MiMo execution must never be priced with
+        # api.HARNESS_PRICES.  Unmatched MiMo names stay unpriced.
+        return None
     builtin = getattr(api, "HARNESS_PRICES", {}) if api is not None else {}
     for prefix in (False, True):
         found = _lookup_prices(builtin, bare, model, prefix=prefix)
@@ -695,6 +725,25 @@ def by_vendor_of(model_usage_dict):
         if isinstance(rollup, dict):
             return rollup
     return {}
+
+
+def usage_cost_by_vendor(model_usage_dict):
+    """Return ``(usage_by_vendor, cost_by_vendor)`` for a model_usage aggregate.
+
+    ``usage_by_vendor`` maps vendor -> token buckets; ``cost_by_vendor`` maps
+    vendor -> USD with ``None`` where that vendor's cost is unknown, so a
+    missing price can never read as a silent 0.
+    """
+    usage, cost = {}, {}
+    for vendor, entry in by_vendor_of(model_usage_dict).items():
+        if not isinstance(entry, dict):
+            continue
+        usage[vendor] = {key: entry.get(key, 0) for key in (
+            "input_tokens", "cache_read_tokens", "cache_write_tokens",
+            "output_tokens", "reasoning_tokens", "total_tokens")}
+        cost[vendor] = (entry.get("cost") if entry.get("cost_known")
+                        else None)
+    return usage, cost
 
 
 def build_model_usage(executions, cfg=None, role_map=None):

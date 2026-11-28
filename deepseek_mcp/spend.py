@@ -115,3 +115,144 @@ def with_warning(text, cfg):
     if state["warning"]:
         return text + "\n\n" + state["warning"]
     return text
+
+
+# ---------------------------------------------------------------------------
+# C.1: provider-aware cost estimation
+# ---------------------------------------------------------------------------
+
+def _is_mimo(model="", provider="", vendor=""):
+    """True when provider/model/vendor resolves to the MiMo vendor."""
+    try:
+        from . import mimo_worker
+        return bool(mimo_worker.is_mimo_target(provider, model, vendor))
+    except Exception:
+        low = " ".join(str(v or "") for v in (provider, model, vendor)).lower()
+        return "mimo" in low or "xiaomi" in low
+
+
+def _budget_row(entry):
+    """Normalise a vendor price row to the budget ``hit``/``miss``/``out`` shape.
+
+    MiMo rows spell the rates ``input``/``cache_hit``/``output``; budget rows
+    spell them ``miss``/``hit``/``out``.  Both are USD per 1M tokens.  The
+    conversion is the canonical one in :func:`model_usage._norm_prices` so
+    both modules agree: a missing cache rate falls back to the input rate
+    and a missing, invalid or negative rate yields ``None`` — never a silent
+    0 and never another vendor's rate.
+    """
+    normed = model_usage_mod._norm_prices(entry, cache_default_to_input=True)
+    if not normed:
+        return None
+    return {"hit": normed["hit"], "miss": normed["miss"], "out": normed["out"]}
+
+
+def prices_for_model(model, provider=None, vendor=None, cfg=None):
+    """Price row (``hit``/``miss``/``out``, USD per 1M tokens) for ``model``.
+
+    The table is chosen per provider/vendor (C.1): MiMo models are priced
+    from the MiMo table (``mimo_worker._price_table``: cfg ``mimo_prices``
+    overrides, then ``api.MIMO_PRICES``, then the pinned fallbacks) while
+    everything else uses ``api.HARNESS_PRICES``.  A MiMo job must never be
+    estimated with DeepSeek/dsh prices.  Returns ``None`` when unpriced.
+    """
+    name = str(model or "")
+    if _is_mimo(name, provider or "", vendor or ""):
+        table = {}
+        try:
+            from . import mimo_worker
+            table = mimo_worker._price_table(cfg) or {}
+        except Exception:
+            try:
+                from . import api
+                table = dict(getattr(api, "MIMO_PRICES", None) or {})
+            except Exception:
+                table = {}
+        for key in (name, name.split("/")[-1], name.split(":")[-1]):
+            if not key:
+                continue
+            row = _budget_row(table.get(key))
+            if row:
+                return row
+        for key, value in table.items():
+            if not key:
+                continue
+            if (name.startswith(str(key)) or str(key).endswith(name)
+                    or str(key) in name or name in str(key)):
+                row = _budget_row(value)
+                if row:
+                    return row
+        return None
+    try:
+        from . import api
+        from . import budget as budget_mod
+        row, _resolved = budget_mod._prices_for(
+            name, getattr(api, "HARNESS_PRICES", None))
+        return row if row else None
+    except Exception:
+        return None
+
+
+def estimate_phase_cost(model, phase, agent_count=1, max_seconds=None,
+                        provider=None, vendor=None, cfg=None, prices=None):
+    """Provider-aware pre-phase cost estimate (C.1).
+
+    Mirrors the conservative token basis of
+    :func:`budget.estimate_phase_cost` (20k tokens/min in, half of that as
+    cache reads, 4k tokens/min out, 60s minimum, per-phase factor) but prices
+    the model from its own vendor's table, so a tiny MiMo flash job lands near
+    its real ~$0.0014 cost instead of a ~450x DeepSeek-priced overestimate.
+    Returns ``{"cost_usd", "cost_known", "basis", "model", "phase",
+    "agents"}``; unknown prices are never reported as $0.
+    """
+    from . import budget as budget_mod
+    phase_key = str(phase or "builder").strip().lower()
+    factor = float(budget_mod._PHASE_FACTOR.get(phase_key, 1.0))
+    try:
+        agents = max(1, int(agent_count or 1))
+    except (TypeError, ValueError):
+        agents = 1
+    try:
+        seconds = float(max_seconds) if max_seconds is not None else 600.0
+    except (TypeError, ValueError):
+        seconds = 600.0
+    seconds = max(60.0, seconds)
+    row = prices
+    if row is None:
+        row = prices_for_model(model, provider=provider, vendor=vendor,
+                               cfg=cfg)
+    basis = {
+        "minutes": round(seconds / 60.0, 3),
+        "agents": agents,
+        "input_tokens_per_agent": int(
+            budget_mod._TOKENS_IN_PER_MINUTE * seconds / 60.0),
+        "cache_read_tokens_per_agent": int(
+            budget_mod._TOKENS_IN_PER_MINUTE * seconds / 60.0 * 0.5),
+        "output_tokens_per_agent": int(
+            budget_mod._TOKENS_OUT_PER_MINUTE * seconds / 60.0),
+        "phase_factor": factor,
+        "prices": row,
+    }
+    row = _budget_row(row)
+    if not row:
+        return {
+            "cost_usd": None,
+            "cost_known": False,
+            "basis": basis,
+            "model": str(model or "unknown"),
+            "phase": phase_key,
+            "agents": agents,
+        }
+    per_agent_in = budget_mod._TOKENS_IN_PER_MINUTE * seconds / 60.0
+    per_agent_cache = per_agent_in * 0.5
+    per_agent_out = budget_mod._TOKENS_OUT_PER_MINUTE * seconds / 60.0
+    cost = (per_agent_in * row["miss"] + per_agent_cache * row["hit"]
+            + per_agent_out * row["out"]) / 1000000.0 * agents * factor
+    return {
+        "cost_usd": round(cost, 6),
+        "cost_known": True,
+        "basis": basis,
+        "model": str(model or "unknown"),
+        "phase": phase_key,
+        "agents": agents,
+    }

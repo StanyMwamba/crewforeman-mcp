@@ -13,10 +13,10 @@ from tests import v370_support as support
 class ToolSchemaTests(unittest.TestCase):
     def test_twenty_unique_tools_and_both_registries(self):
         names = [tool["name"] for tool in server.TOOLS]
-        self.assertEqual(len(names), 20)
-        self.assertEqual(len(set(names)), 20)
-        self.assertEqual(len(server.TOOL_IMPL), 20)
-        self.assertEqual(len(server.HANDLERS), 20)
+        self.assertEqual(len(names), 24)
+        self.assertEqual(len(set(names)), 24)
+        self.assertEqual(len(server.TOOL_IMPL), 24)
+        self.assertEqual(len(server.HANDLERS), 24)
         for name in ("list_skills", "read_skill", "approve_skill",
                      "reject_skill", "retire_skill", "rollback_skill"):
             self.assertIn(name, names)

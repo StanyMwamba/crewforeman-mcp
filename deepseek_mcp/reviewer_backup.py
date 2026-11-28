@@ -274,9 +274,9 @@ def backup_eligibility(cfg, builder_vendors, chosen_by_user=False):
     try:
         from .reviewer_vendor import (ReviewerVendorConflict,
                                       assert_reviewer_eligible,
-                                      canonical_vendor)
-        same = canonical_vendor(candidate.get("vendor")) in {
-            canonical_vendor(item) for item in (builder_vendors or ())
+                                      vendor_identity)
+        same = vendor_identity(candidate.get("vendor")) in {
+            vendor_identity(item) for item in (builder_vendors or ())
         }
         assert_reviewer_eligible(
             candidate, builder_vendors, chosen_by_user=chosen_by_user,

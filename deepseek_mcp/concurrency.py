@@ -644,3 +644,220 @@ detect_harness_concurrency = detect
 
 def get_max_concurrent_children(cfg, **kwargs):
     return detect(cfg, **kwargs)["limit"]
+
+
+# --------------------------------------------------- per-vendor slots (3.15.1)
+#
+# Item A.1: running slots and admission are tracked PER VENDOR.  A running
+# MiMo job must never block a dsh job and vice versa; each vendor is capped
+# only by its own detected limit (MiMo's workflow.maxConcurrentAgents vs the
+# Harness child ceiling).  Limit detection stays where it already lived
+# (detect() for dsh, mimo_concurrency for MiMo); this section adds only the
+# per-vendor running-slot table and its admission rule.
+
+VENDOR_DSH = "dsh"
+VENDOR_MIMO = "mimo"
+VENDOR_MUSE = "muse"
+VENDOR_CODEX = "codex"
+VENDOR_ALIASES = {
+    "dsh": VENDOR_DSH,
+    "harness": VENDOR_DSH,
+    "deepseek": VENDOR_DSH,
+    "deepseek-official": VENDOR_DSH,
+    "deepseek-harness": VENDOR_DSH,
+    "deepseek_dsh": VENDOR_DSH,
+    "mimo": VENDOR_MIMO,
+    "mimocode": VENDOR_MIMO,
+    "mimo-code": VENDOR_MIMO,
+    "mimo_code": VENDOR_MIMO,
+    "mimo code": VENDOR_MIMO,
+    "muse": VENDOR_MUSE,
+    "meta": VENDOR_MUSE,
+    "meta-muse": VENDOR_MUSE,
+    "meta_muse": VENDOR_MUSE,
+    "codex": VENDOR_CODEX,
+    "openai": VENDOR_CODEX,
+}
+
+
+def normalise_vendor(raw):
+    """Map a vendor name/alias onto its canonical bucket.
+
+    Canonical vendors are ``"dsh"``, ``"mimo"``, ``"muse"`` and
+    ``"codex"`` (plus ``VENDOR_ALIASES`` spellings such as ``"meta"``
+    for Muse).
+
+    Unknown non-empty names are returned lowercased so they still get their
+    own slot bucket; empty input returns ``None``.
+    """
+    key = str(raw or "").strip().lower()
+    if not key:
+        return None
+    return VENDOR_ALIASES.get(key, key)
+
+
+def _mimo_limit(cfg):
+    """MiMo's configured/detected limit (read-only; never edits configs)."""
+    override = _cfg_value(cfg, "mimo_max_concurrent_agents", None)
+    try:
+        override = int(override)
+    except (TypeError, ValueError):
+        override = None
+    if isinstance(override, int) and override > 0:
+        return override
+    try:
+        from . import mimo_concurrency
+        value = mimo_concurrency.read_mimo_limit(cfg)
+    except Exception:
+        return None
+    if isinstance(value, dict):
+        value = value.get("limit", value.get("max_concurrent_agents"))
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _muse_limit(cfg):
+    """Muse's measured/configured/default limit (read-only)."""
+    try:
+        from . import muse_worker
+        value = muse_worker.read_muse_limit(cfg)
+    except Exception:
+        return None
+    if isinstance(value, dict):
+        value = value.get("limit")
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _codex_limit(cfg):
+    """Codex's configured/detected/default limit (read-only)."""
+    try:
+        from . import codex_worker
+        value = codex_worker.read_codex_limit(cfg)
+    except Exception:
+        return None
+    if isinstance(value, dict):
+        value = value.get("limit")
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def per_vendor_limits(cfg=None, detectors=None):
+    """Return ``{vendor: limit}``: one detected ceiling per vendor.
+
+    ``detectors`` is injectable for tests (``{vendor: callable(cfg) -> limit}``)
+    so no real install is touched.  By default dsh uses :func:`detect` with
+    probing disabled (config/cache/docs only), MiMo uses
+    ``mimo_concurrency.read_mimo_limit``, Muse uses
+    ``muse_worker.read_muse_limit``, and Codex uses
+    ``codex_worker.read_codex_limit``.  A vendor whose detector fails or
+    reports no positive limit falls back to :data:`FALLBACK_CONCURRENCY`.
+    """
+    if detectors is None:
+        detectors = {
+            VENDOR_DSH: lambda cfg: (detect(cfg, allow_probe=False) or {}).get("limit"),
+            VENDOR_MIMO: _mimo_limit,
+            VENDOR_MUSE: _muse_limit,
+            VENDOR_CODEX: _codex_limit,
+        }
+    limits = {}
+    for vendor in sorted(detectors):
+        try:
+            value = detectors[vendor](cfg)
+        except Exception:
+            value = None
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            value = None
+        limits[vendor] = value if value and value > 0 else FALLBACK_CONCURRENCY
+    return limits
+
+
+class VendorSlots(object):
+    """Per-vendor running-slot admission (3.15.1).
+
+    Slots are counted *per vendor*: a running MiMo job holds only a MiMo
+    slot and can never block a dsh admission, and vice versa.  Each vendor
+    is capped by its own limit only (``limits = {vendor: limit}``; defaults
+    come from :func:`per_vendor_limits`).
+    """
+
+    def __init__(self, limits=None, cfg=None, detectors=None):
+        if limits:
+            self.limits = {normalise_vendor(k) or str(k): int(v)
+                           for k, v in limits.items()}
+        else:
+            self.limits = per_vendor_limits(cfg, detectors)
+        self._running = {}
+
+    def limit(self, vendor):
+        """This vendor's own cap (0 only when explicitly closed)."""
+        key = normalise_vendor(vendor)
+        if not key:
+            return 0
+        return int(self.limits.get(key, FALLBACK_CONCURRENCY))
+
+    def running(self, vendor=None):
+        """Running count for one vendor, or the whole per-vendor map."""
+        if vendor is None:
+            return dict(self._running)
+        return int(self._running.get(normalise_vendor(vendor), 0))
+
+    def can_admit(self, vendor):
+        """True when this vendor (and only this vendor) has a free slot."""
+        key = normalise_vendor(vendor)
+        if not key:
+            return False
+        limit = self.limit(key)
+        return limit > 0 and int(self._running.get(key, 0)) < limit
+
+    def admit(self, vendor, run_id=None):
+        """Take one running slot for ``vendor``.
+
+        Returns ``{admit, vendor, running, limit, reason, run_id}``.  Only
+        this vendor's own count and limit are consulted: running jobs of the
+        other vendor are invisible to this call.
+        """
+        key = normalise_vendor(vendor)
+        if not key:
+            return {"admit": False, "vendor": None, "running": 0, "limit": 0,
+                    "reason": "unknown_vendor", "run_id": run_id}
+        limit = self.limit(key)
+        running = int(self._running.get(key, 0))
+        if limit <= 0:
+            return {"admit": False, "vendor": key, "running": running,
+                    "limit": limit, "reason": "no_limit", "run_id": run_id}
+        if running >= limit:
+            return {"admit": False, "vendor": key, "running": running,
+                    "limit": limit, "reason": "vendor_slots_full",
+                    "run_id": run_id}
+        self._running[key] = running + 1
+        return {"admit": True, "vendor": key, "running": self._running[key],
+                "limit": limit, "reason": "slot_taken", "run_id": run_id}
+
+    def release(self, vendor):
+        """Return one running slot for ``vendor`` (True when one was held)."""
+        key = normalise_vendor(vendor)
+        if not key:
+            return False
+        running = int(self._running.get(key, 0))
+        if running <= 0:
+            return False
+        if running == 1:
+            self._running.pop(key, None)
+        else:
+            self._running[key] = running - 1
+        return True
+
+    def snapshot(self):
+        return {"limits": dict(self.limits), "running": dict(self._running)}

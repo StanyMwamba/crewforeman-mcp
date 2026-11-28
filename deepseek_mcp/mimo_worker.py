@@ -81,6 +81,11 @@ try:
 except ImportError:  # standalone use / W2 not packaged yet
     mimo_permissions = None
 
+try:
+    from . import platforms as _platforms
+except ImportError:  # standalone use
+    _platforms = None
+
 
 DEFAULT_MIMO_BIN = "mimo"
 DEFAULT_MODEL = "xiaomi/mimo-v2.6-pro"
@@ -103,6 +108,18 @@ NETWORK_REMEDY = ("Network failure talking to MiMo: check connectivity and "
 TRANSIENT_REMEDY = "Transient MiMo error: retry the run."
 PERMANENT_REMEDY = ("Permanent MiMo error: inspect the task, model and "
                     "permissions configuration.")
+PERMISSION_REMEDY = ("MiMo auto-rejected a permission request (deletes are "
+                     "always prompted by mimo and no config key allows them). "
+                     "Run MiMo inside the OS sandbox (mimo_os_sandbox auto or "
+                     "require), where CrewForeman auto-approves deletes inside "
+                     "the workspace only. The run can be resumed.")
+QUOTA_REMEDY = ("MiMo account balance is empty: top up at "
+               "https://platform.xiaomimimo.com (Account Balance), "
+               "then resume")
+OPENROUTER_FREE_TIER_REMEDY = (
+    "OpenRouter free-model daily cap reached (50 requests/day, "
+    "limit_source openrouter_free_tier_daily): wait for the reset and "
+    "resume, or switch to a non-free model.")
 UNKNOWN_REMEDY = "Unclassified MiMo error: inspect the run output and retry."
 
 # Fallback prices (USD per 1M tokens) matching the pinned MIMO_PRICES table.
@@ -128,9 +145,71 @@ _TRANSIENT_MARKERS = ("timeout", "timed out", "temporar", "unavailable",
                       "try again", "retry", "overloaded", "internal error",
                       "internal server error", "bad gateway", "gateway timeout",
                       "flaky", "busy")
+_PERMISSION_MARKERS = ("permission requested", "auto-rejecting", "auto-reject")
+_QUOTA_MARKERS = ("insufficient account balance", "insufficient balance",
+                  "account balance is empty", "out of credit", "top up at",
+                  "billing", "payment required", "quota exceeded",
+                  "quota_exceeded", "exceeded_current_quota")
+_FREE_TIER_MARKERS = ("free-models-per-day", "free_models_per_day",
+                      "free_tier_daily", "openrouter_free_tier",
+                      "limit_source")
 _PERMANENT_MARKERS = ("invalid", "not found", "unsupported", "bad request",
                       "permission denied", "denied", "malformed",
                       "does not exist", "no such", "forbidden", "rejected")
+
+def _sniff_reset(text):
+    """Find an ``X-RateLimit-Reset`` value inside message text."""
+    match = re.search(r"x-ratelimit-reset\s*[:=]\s*([^\s,;]+)",
+                      str(text or ""), re.IGNORECASE)
+    if not match:
+        return ""
+    return match.group(1).rstrip(".,;:)\"'")
+
+
+def _sniff_limit_source(text):
+    """Find a ``limit_source=...`` value inside message text."""
+    match = re.search(r"limit_source\s*[:=]\s*([^\s,;]+)",
+                      str(text or ""), re.IGNORECASE)
+    if not match:
+        return ""
+    return match.group(1).rstrip(".,;:)\"'")
+
+
+_RESET_HEADER_NAMES = ("x-ratelimit-reset", "x-rate-limit-reset",
+                       "ratelimit-reset")
+_LIMIT_SOURCE_HEADER_NAMES = ("limit_source", "limit-source",
+                              "x-limit-source", "openrouter-limit-source")
+
+
+def _header_lookup(headers, names):
+    """First value under any of *names* (case-insensitive); else ``""``."""
+    if not isinstance(headers, dict):
+        return ""
+    lowered = {}
+    for key, value in headers.items():
+        try:
+            lowered[str(key).lower()] = value
+        except Exception:
+            continue
+    for name in names:
+        value = lowered.get(name)
+        if value is None or isinstance(value, bool):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _headers_reset(headers):
+    """Structured ``X-RateLimit-Reset`` (headers win over text sniffing)."""
+    return _header_lookup(headers, _RESET_HEADER_NAMES)
+
+
+def _headers_limit_source(headers):
+    """Structured ``limit_source`` (e.g. ``openrouter_free_tier_daily``)."""
+    return _header_lookup(headers, _LIMIT_SOURCE_HEADER_NAMES)
+
 
 _SENTINEL = object()
 _MAX_OUTPUT_FILES = 100
@@ -182,6 +261,111 @@ def is_mimo_target(provider="", model="", vendor=""):
     return False
 
 
+_PROMPT_FILE_CHARS = 2000
+
+# Prepended to the task when a requested resume session is not a resumable
+# top-level MiMo session (or cannot be verified): start fresh instead of
+# letting the CLI abort with "session ... does not exist".
+RESUME_FALLBACK_PROMPT = ("Continue from the workspace state. The previous "
+                          "session could not be resumed; do not redo "
+                          "completed work.")
+
+
+def _mimo_session_ids(mimo_bin=DEFAULT_MIMO_BIN, timeout=20.0):
+    """Session ids ``mimo session list`` knows (top-level, resumable).
+
+    Runs ``mimo session list --format json`` (a JSON array of
+    ``{"id": ...}`` records on mimo 0.1.17).  Returns ``None`` when the
+    registry cannot be listed at all -- the caller must then treat the
+    session as unverified rather than assume it exists.
+    """
+    try:
+        proc = subprocess.run(
+            [str(mimo_bin or DEFAULT_MIMO_BIN), "session", "list",
+             "--format", "json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=timeout)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    known = set()
+    for item in data:
+        if isinstance(item, dict):
+            value = item.get("id")
+            if isinstance(value, str) and value:
+                known.add(value)
+        elif isinstance(item, str) and item:
+            known.add(item)
+    return known
+
+
+def _validate_mimo_session(session_id, *, session_lister=None,
+                           mimo_bin=DEFAULT_MIMO_BIN):
+    """True only when *session_id* is a resumable top-level MiMo session.
+
+    The real check runs ``mimo session list`` and looks for the id;
+    *session_lister* (a callable returning the iterable of known ids, or
+    ``None`` when the listing is unavailable) is the injectable check for
+    tests/fakes.  An empty id, a listing failure, or a listing that cannot
+    be read all count as "not valid": handing a dead ``-s`` to the CLI
+    aborts the run, so the caller falls back to a fresh session instead.
+    """
+    if not session_id:
+        return False
+    if session_lister is None:
+        def session_lister():
+            return _mimo_session_ids(mimo_bin=mimo_bin)
+    try:
+        known = session_lister()
+    except Exception:
+        return False
+    if known is None:
+        return False
+    return str(session_id) in {str(item) for item in known}
+
+
+def _prompt_file_for(task, workspace):
+    """Prompt-file path for a long task, or ``None`` when argv carries it.
+
+    Deterministic in ``(task, workspace)`` so the executor can declare
+    the adapter-owned file without a second write.
+    """
+    import hashlib
+    if len(str(task or "")) <= _PROMPT_FILE_CHARS:
+        return None
+    base = str(workspace or ".")
+    digest = hashlib.sha1(
+        str(task).encode("utf-8", "replace")).hexdigest()[:12]
+    return os.path.join(base, "mimo-task-%s.txt" % digest)
+
+
+def _write_prompt_file(task, workspace):
+    """Write a long prompt under *workspace*; return its path."""
+    import hashlib
+    path = _prompt_file_for(task, workspace)
+    if path is None:
+        digest = hashlib.sha1(
+            str(task).encode("utf-8", "replace")).hexdigest()[:12]
+        path = os.path.join(str(workspace or "."),
+                            "mimo-task-%s.txt" % digest)
+    base = os.path.dirname(path) or "."
+    try:
+        os.makedirs(base, exist_ok=True)
+    except Exception:
+        base = "."
+        path = os.path.join(base, os.path.basename(path))
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(str(task))
+    return path
+
+
 def build_argv(task, workspace, model, *, variant=None, session_id=None,
                attach_url=None, mimo_bin=DEFAULT_MIMO_BIN,
                skip_permissions=False):
@@ -189,11 +373,21 @@ def build_argv(task, workspace, model, *, variant=None, session_id=None,
 
     ``mimo run "<task>" --format json --dir <workspace> -m <model>``
     ``[--variant <v>] [-s <session>] [--attach <url>]``
-    ``[--dangerously-skip-permissions]`` -- the last flag appears only when
+    ``[----dangerously-skip-permissions]`` -- the last flag appears only when
     ``skip_permissions`` is explicitly true.
+
+    Prompts longer than ``_PROMPT_FILE_CHARS`` are written to a file
+    under *workspace* and passed with ``-f/--file`` instead of a huge
+    argv.
     """
-    argv = [str(mimo_bin or DEFAULT_MIMO_BIN), "run", str(task),
-            "--format", "json", "--dir", str(workspace), "-m", str(model)]
+    argv = [str(mimo_bin or DEFAULT_MIMO_BIN), "run"]
+    prompt = str(task)
+    if len(prompt) > _PROMPT_FILE_CHARS:
+        argv.extend(["-f", _write_prompt_file(prompt, workspace)])
+    else:
+        argv.append(prompt)
+    argv.extend(["--format", "json", "--dir", str(workspace),
+                 "-m", str(model)])
     if variant:
         argv.extend(["--variant", str(variant)])
     if session_id:
@@ -361,6 +555,47 @@ def parse_event(line):
                                            err_data.get("name"),
                                            event.get("error_name")) or None,
                   "is_retryable": is_retryable}
+        # Structured quota details survive parsing: the harness-side probe
+        # hands response headers (X-RateLimit-Reset, limit_source) to
+        # classify_error, so keep whatever the event carries instead of
+        # reducing the error to message text.  Keys are added only when the
+        # event actually carries them, so headerless events parse exactly as
+        # before.
+        metadata = err_data.get("metadata")
+        if isinstance(metadata, dict) and metadata:
+            try:
+                parsed["metadata"] = dict(metadata)
+            except Exception:
+                pass
+        header_map = None
+        for _key in ("headers", "response_headers", "responseHeaders"):
+            _candidate = err_data.get(_key)
+            if isinstance(_candidate, dict) and _candidate:
+                try:
+                    header_map = dict(_candidate)
+                except Exception:
+                    header_map = None
+                if header_map:
+                    break
+        if header_map is None and isinstance(metadata, dict):
+            for _key in ("headers", "response_headers", "responseHeaders"):
+                _candidate = metadata.get(_key)
+                if isinstance(_candidate, dict) and _candidate:
+                    try:
+                        header_map = dict(_candidate)
+                    except Exception:
+                        header_map = None
+                    if header_map:
+                        break
+        if header_map:
+            parsed["headers"] = header_map
+        structured_reset = _headers_reset(header_map)
+        structured_source = _headers_limit_source(header_map)
+        text_source = _sniff_limit_source(message)
+        if structured_reset or _sniff_reset(message):
+            parsed["reset"] = structured_reset or _sniff_reset(message)
+        if structured_source or text_source:
+            parsed["limit_source"] = structured_source or text_source
     elif typ in ("session", "session/start", "session_start"):
         parsed = {"kind": "session",
                   "id": session_id or _first_str(data.get("id"),
@@ -372,11 +607,58 @@ def parse_event(line):
     return parsed
 
 
-def classify_error(message, status_code=None):
-    """Classify a MiMo error into auth/limit/network/transient/permanent.
+def _quota_remedy_for_model(model="", provider="", vendor=""):
+    """Billing-aware quota remedy for the model that actually ran.
+
+    ``billing_vendor_for_model`` resolves the billing vendor from the
+    model/provider/vendor that ran — never from an unrelated configured
+    provider (a MiMo-transport run of a DeepSeek-billed model must name
+    DeepSeek, not Xiaomi).  A bare call with no model information is the
+    MiMo adapter's default: it is MiMo-billed, so it keeps the exact MiMo
+    remedy.  Only an explicitly named but unrecognized billing vendor
+    resolves to the vendor-neutral remedy (no URL, no dollar figure).
+    """
+    if (not str(model or "").strip()
+            and not str(provider or "").strip()
+            and not str(vendor or "").strip()):
+        return QUOTA_REMEDY
+    try:
+        info = billing_vendor_for_model(
+            model=model, provider=provider, vendor=vendor)
+    except Exception:
+        info = {"family": "unknown", "label": "the configured provider",
+                "top_up_url": None}
+    family = str((info or {}).get("family") or "unknown")
+    label = str((info or {}).get("label") or "the configured provider")
+    url = (info or {}).get("top_up_url")
+    if family in ("mimo",):
+        return QUOTA_REMEDY
+    if url:
+        return ("%s account balance is empty: top up at %s, "
+                "then resume" % (label, url))
+    return ("The quota or balance of the account billed for this model "
+            "is empty: top up that account, then resume")
+
+
+def classify_error(message, status_code=None, headers=None,
+                   limit_source=None, model="", provider="", vendor=""):
+    """Classify a MiMo error into auth/quota/limit/network/transient/permanent.
 
     Returns ``{"class", "remedy", "status_code"}`` with a vendor-correct
-    remedy string; never raises.
+    remedy string; never raises.  The quota branch resolves the remedy
+    through ``billing_vendor_for_model`` for the model that actually ran
+    (``model``/``provider``/``vendor`` kwargs; a MiMo-transport run of a
+    DeepSeek-billed model names DeepSeek, never Xiaomi) and returns four
+    extra keys: ``resumable`` (always True — top up or wait for the reset,
+    then resume), ``reset`` (the ``X-RateLimit-Reset`` value when one is
+    present), ``limit_source`` (e.g. ``openrouter_free_tier_daily`` when
+    known) and ``billing_family``.  ``headers`` is the provider
+    response-header mapping captured by the harness-side quota probe
+    (case-insensitive ``X-RateLimit-Reset`` / ``limit_source`` lookup);
+    ``limit_source`` is the same signal as an explicit value.  Structured
+    inputs win over message-text sniffing, and text sniffing stays as the
+    fallback, so headerless callers classify exactly as before.  Header
+    values are never echoed into the remedy.
     """
     text = str(message or "")
     low = text.lower()
@@ -384,8 +666,47 @@ def classify_error(message, status_code=None):
         status_code, bool) else None
     if code in (401, 403) or any(marker in low for marker in _AUTH_MARKERS):
         return {"class": "auth", "remedy": AUTH_REMEDY, "status_code": code}
+    reset = _headers_reset(headers) or _sniff_reset(text)
+    source = (_first_str(limit_source, _headers_limit_source(headers))
+              or _sniff_limit_source(text))
+    source_low = source.lower()
+    free_tier_text = any(marker in low for marker in _FREE_TIER_MARKERS)
+    free_tier_structured = bool(
+        source_low and source_low != "limit_source" and any(
+            marker in source_low for marker in _FREE_TIER_MARKERS
+            if marker != "limit_source"))
+    if (any(marker in low for marker in _QUOTA_MARKERS)
+            or free_tier_text or free_tier_structured):
+        if free_tier_text or free_tier_structured:
+            remedy = OPENROUTER_FREE_TIER_REMEDY
+            if reset:
+                remedy += " Reset at %s." % reset
+            else:
+                remedy += " The response names the reset time."
+            if text:
+                remedy += " Remedy text: %s" % text[:300]
+        else:
+            remedy = _quota_remedy_for_model(
+                model=model, provider=provider, vendor=vendor)
+            if reset:
+                remedy += " Reset at %s." % reset
+        try:
+            family = billing_vendor_for_model(
+                model=model, provider=provider,
+                vendor=vendor).get("family")
+        except Exception:
+            family = "unknown"
+        return {"class": "quota", "remedy": remedy, "status_code": code,
+                "resumable": True, "reset": reset or None,
+                "limit_source": source or None,
+                "billing_family": family or "unknown"}
     if code == 429 or any(marker in low for marker in _LIMIT_MARKERS):
         return {"class": "limit", "remedy": LIMIT_REMEDY, "status_code": code}
+    # Permission auto-rejects must be classified before the permanent
+    # markers ("rejected" etc.) can swallow them; the run stays resumable.
+    if any(marker in low for marker in _PERMISSION_MARKERS):
+        return {"class": "permission", "remedy": PERMISSION_REMEDY,
+                "status_code": code}
     if any(marker in low for marker in _NETWORK_MARKERS):
         return {"class": "network", "remedy": NETWORK_REMEDY,
                 "status_code": code}
@@ -402,6 +723,53 @@ def classify_error(message, status_code=None):
         return {"class": "permanent", "remedy": PERMANENT_REMEDY,
                 "status_code": code}
     return {"class": "unknown", "remedy": UNKNOWN_REMEDY, "status_code": code}
+
+
+# Billing attribution table for quota/balance failures.  The vendor is
+# resolved from the model/provider that ACTUALLY RAN -- never from an
+# unrelated configured provider (BRIEF 3.15.1 I.7: a DeepSeek-model run must
+# never be reported as a Kimi quota problem).  The routing prefix decides
+# first: an ``openrouter/...`` model is billed by OpenRouter no matter which
+# underlying model id follows it.
+_BILLING_VENDORS = (
+    ("openrouter", "OpenRouter", "https://openrouter.ai",
+     ("openrouter",)),
+    ("kimi", "Kimi (Moonshot)", "https://platform.moonshot.cn",
+     ("kimi", "moonshot")),
+    ("deepseek", "DeepSeek", "https://platform.deepseek.com",
+     ("deepseek",)),
+    ("anthropic", "Anthropic", "https://console.anthropic.com",
+     ("anthropic", "claude")),
+    ("openai", "OpenAI", "https://platform.openai.com",
+     ("openai", "gpt", "codex")),
+    ("meta", "Meta/Muse", "https://dev.meta.ai", ("muse-", "muse code")),
+    ("google", "Google", "https://aistudio.google.com",
+     ("google", "gemini")),
+    ("mimo", "Xiaomi (MiMo)", "https://platform.xiaomimimo.com",
+     ("mimo", "xiaomi")),
+)
+
+
+def billing_vendor_for_model(model="", *, provider="", vendor=""):
+    """Resolve the billing vendor for the model that actually ran.
+
+    Returns ``{"family", "label", "top_up_url"}``; the lookup order is
+    model, then provider, then vendor (case-insensitive substring, mirroring
+    the harness ``provider_family`` tiers).  Unknown models resolve to
+    ``family "unknown"`` with a ``None`` URL -- never to an unrelated
+    configured provider, and never to a numeric-zero cost.  Never raises.
+    """
+    for value in (model, provider, vendor):
+        low = str(value or "").lower()
+        if not low:
+            continue
+        for family, label, url, aliases in _BILLING_VENDORS:
+            if ((family == "meta" and low in ("meta", "muse"))
+                    or any(alias in low for alias in aliases)):
+                return {"family": family, "label": label,
+                        "top_up_url": url}
+    return {"family": "unknown", "label": "the configured provider",
+            "top_up_url": None}
 
 
 def _noise_output(rel):
@@ -519,13 +887,40 @@ def _health_request(url, password=None, timeout=1.0):
 
 
 def _kill_process(proc):
-    if proc is None or proc.poll() is not None:
+    """SIGKILL proc's whole descendant tree, not just its process group.
+
+    ``mimo`` is a node wrapper; the vendor binary it spawns can land in its
+    own session/group (``setsid``/``setpgid``) and escape ``killpg``.
+    Descendants are snapshotted BEFORE any signal (a reaped leader reparents
+    its children to launchd/init and the ppid trail is lost) and signalled
+    individually.  Never walks or signals a pid the Popen has already reaped
+    (``returncode`` set): that pid may already have been reused.
+    """
+    if proc is None:
+        return
+    if getattr(proc, "returncode", None) is not None:
+        return
+    if os.name == "nt":
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return
+    if _platforms is None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
         return
     try:
-        if os.name == "nt":
-            proc.kill()
-        else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        doomed = _platforms.descendant_pids(proc.pid)
+    except Exception:
+        doomed = []
+    try:
+        _platforms.kill_tree(proc.pid, force=True, descendants=doomed)
     except Exception:
         try:
             proc.kill()
@@ -588,6 +983,35 @@ def _write_run_config(preset, workspace):
     return _fallback_write_run_config(preset, workspace)
 
 
+# BRIEF 3.15.1 H item 1: MiMo's built-in delete prompt is silenced by
+# MIMOCODE_AUTO_APPROVE_DELETE=1, but that also approves deletes OUTSIDE the
+# workspace (external_directory rules do not cover shell arguments).  The
+# variable may therefore reach the child ONLY when the OS sandbox really
+# wraps it -- ``os_sandbox_meta["wrapped"] is True`` -- and is stripped from
+# the inherited environment otherwise, so an exported parent value can never
+# leak into an unsandboxed run.
+AUTO_APPROVE_DELETE_ENV = "MIMOCODE_AUTO_APPROVE_DELETE"
+
+
+def build_child_env(preset, workspace, secret="", os_sandbox_meta=None):
+    """Build the environment map for one ``mimo`` child process.
+
+    Carries the rendered permission config (``MIMOCODE_CONFIG_CONTENT``),
+    the optional ``MIMOCODE_SERVER_PASSWORD``, and gates
+    ``MIMOCODE_AUTO_APPROVE_DELETE=1`` on an actually enforced OS sandbox
+    wrap (``os_sandbox_meta.get("wrapped") is True``).
+    """
+    child_env = os.environ.copy()
+    child_env["MIMOCODE_CONFIG_CONTENT"] = _render_config(preset, workspace)
+    if secret:
+        child_env["MIMOCODE_SERVER_PASSWORD"] = secret
+    if (os_sandbox_meta or {}).get("wrapped") is True:
+        child_env[AUTO_APPROVE_DELETE_ENV] = "1"
+    else:
+        child_env.pop(AUTO_APPROVE_DELETE_ENV, None)
+    return child_env
+
+
 def _normalize_preset(value):
     """Canonical preset name (aliases included); ValueError on garbage."""
     if mimo_permissions is not None:
@@ -631,6 +1055,51 @@ def _resolve_preset(cfg, sandbox, label):
         except ValueError:
             continue
     return _preset_for_role(label, cfg)
+
+
+def _mimo_os_sandbox_mode(cfg):
+    """Resolve ``mimo_os_sandbox``: "off", "require", "auto" or None (unset).
+
+    Unset keeps the legacy ``os_sandbox``-driven behaviour; an explicit value
+    governs the mimo child's OS boundary on its own.
+    """
+    raw = _cfg_get(cfg, "mimo_os_sandbox", None)
+    if raw is None:
+        return None
+    if raw is False:
+        return "off"
+    if raw is True:
+        return "auto"
+    text = str(raw).strip().lower()
+    if text in ("off", "false", "no", "0", "disabled"):
+        return "off"
+    if text in ("require", "required", "strict"):
+        return "require"
+    return "auto"
+
+
+def _mimo_sandbox_cfg(cfg, mimo_mode):
+    """Return a cfg view whose os-sandbox mode is the mimo child's mode.
+
+    MiMo's OS sandbox must not depend on ``os_sandbox`` (which can be ``off``
+    because dsh cannot nest Seatbelt). When ``mimo_os_sandbox`` is unset the
+    cfg is returned unchanged and the legacy policy applies.
+    """
+    if mimo_mode is None:
+        return cfg
+    base = {}
+    try:
+        if isinstance(cfg, dict):
+            base.update(cfg)
+        elif hasattr(cfg, "as_dict"):
+            base.update(cfg.as_dict())
+        elif cfg is not None:
+            base.update(vars(cfg))
+    except Exception:
+        base = {}
+    base["os_sandbox"] = mimo_mode
+    base["os_sandbox_mode"] = mimo_mode
+    return base
 
 
 def _price_table(cfg):
@@ -680,11 +1149,55 @@ def _estimate_cost(entry, tokens_in, cache_read, tokens_out):
     return round(cost, 6), True
 
 
+_MIMO_STATE_DIRS = (
+    "~/.local/share/mimocode",
+    "~/.local/state/mimocode",
+    "~/.cache/mimocode",
+    "~/.config/mimocode",
+)
+
+
+def _mimo_state_dirs(mimo_bin=None, timeout=5.0):
+    """Return MiMo's own state directories as sandbox extra-write roots.
+
+    Real ``mimo`` cannot run inside an enforced OS boundary without write
+    access to its state dirs -- it exits 1 on
+    ``PRAGMA wal_checkpoint(PASSIVE)``.  ``mimo debug paths`` is
+    authoritative when the CLI answers; the standard locations are always
+    kept so the grant never comes up empty.
+    """
+    standard = [os.path.expanduser(p) for p in _MIMO_STATE_DIRS]
+    result = list(standard)
+    seen = {os.path.realpath(p) for p in standard}
+    try:
+        proc = subprocess.run(
+            [str(mimo_bin or DEFAULT_MIMO_BIN), "debug", "paths"],
+            capture_output=True, text=True, timeout=timeout)
+        lines = (proc.stdout or "").splitlines()
+    except Exception:
+        return result
+    for line in lines:
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        path = os.path.expanduser(parts[1].strip())
+        if not os.path.isabs(path):
+            continue
+        if "mimocode" not in path.split(os.sep):
+            continue
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        result.append(path)
+    return result
+
+
 def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
             label="builder", progress_cb=None, sandbox="workspace-write",
             attach_url=None, attach_server=None, cancel_check=None, timeout=None,
             mimo_bin=None, live_usage_cb=None, server_password=None,
-            write_config_file=False):
+            write_config_file=False, proc_cb=None):
     """Run one ``mimo run`` job and return a harness-compatible result dict.
 
     Streams JSONL events off stdout, accumulates step usage, scans the
@@ -725,15 +1238,41 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
             raise RuntimeError(
                 "attach preset mismatch: server is bound to '%s', execution "
                 "requested '%s'" % (server_preset, preset))
-    child_env = os.environ.copy()
-    child_env["MIMOCODE_CONFIG_CONTENT"] = _render_config(preset, workspace)
-    if secret:
-        child_env["MIMOCODE_SERVER_PASSWORD"] = secret
+        # With --attach the tools run inside the SERVER process, so the
+        # server's OS boundary is the one that matters.  Under require,
+        # refuse attachment when that boundary was not enforced -- running
+        # tools through an unwrapped server would silently drop the sandbox
+        # the run record claims.
+        server_boundary = getattr(attach_server, "os_sandbox", None)
+        if (_mimo_os_sandbox_mode(cfg) == "require"
+                and not (isinstance(server_boundary, dict)
+                         and server_boundary.get("wrapped") is True)):
+            raise RuntimeError(
+                "attach refused: mimo_os_sandbox=require but the serve "
+                "process boundary is not enforced (reason: %s); refusing "
+                "to run tools through an unsandboxed server" % (
+                    (server_boundary or {}).get("reason")
+                    or "unknown"))
     model = (model or _cfg_get(cfg, "mimo_default_model") or DEFAULT_MODEL)
     variant = variant or _cfg_get(cfg, "mimo_variant") or None
     if not variant:
         variant = None
     binary = mimo_bin or _cfg_get(cfg, "mimo_bin") or DEFAULT_MIMO_BIN
+    # Resume guard (BRIEF 3.15.1 H item 6): only pass `-s` for a lead
+    # session id `mimo session list` knows.  Anything else -- a subagent
+    # id, a session that was never persisted, or an unlistable registry --
+    # falls back to a fresh session with a continuation prompt instead of
+    # letting the CLI abort with "session ... does not exist".
+    session_resume = "none"
+    effective_session = session_id
+    effective_task = task
+    if session_id:
+        if _validate_mimo_session(session_id, mimo_bin=binary):
+            session_resume = "resumed"
+        else:
+            session_resume = "fallback"
+            effective_session = None
+            effective_task = "%s\n\n%s" % (RESUME_FALLBACK_PROMPT, task)
     if write_config_file:
         # Debugging opt-in only: the config normally reaches the child
         # through MIMOCODE_CONFIG_CONTENT and is never written to disk.
@@ -742,14 +1281,28 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
         except Exception:
             pass
     skip_args = _skip_permissions_args(cfg)
-    argv = build_argv(task, workspace, model, variant=variant,
-                      session_id=session_id, attach_url=attach_url,
+    argv = build_argv(effective_task, workspace, model, variant=variant,
+                      session_id=effective_session, attach_url=attach_url,
                       mimo_bin=binary,
                       skip_permissions=bool(skip_args))
+    # Adapter-owned files the worker did not author (long-prompt file):
+    # the harness excludes these from per-worker write verification.
+    try:
+        _prompt_owned = _prompt_file_for(effective_task, workspace)
+        owned_files = [_prompt_owned] if _prompt_owned else []
+    except Exception:
+        owned_files = []
 
+    # The run record for an --attach execution reports the SERVER's OS
+    # boundary (that process executes the tools), when the server recorded
+    # one; otherwise it reports the attach client's own boundary as before.
+    _server_boundary = (getattr(attach_server, "os_sandbox", None)
+                        if attach_url else None)
+    if not (isinstance(_server_boundary, dict) and _server_boundary):
+        _server_boundary = None
     tools = {}
     events_count = 0
-    errors = []          # (message, status_code)
+    errors = []          # (message, status_code, headers, limit_source)
     text_parts = []
     session_from_events = None
     tokens = {"input": 0, "cache_read": 0, "cache_write": 0,
@@ -765,6 +1318,61 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
     exit_code = None
     stderr_file_path = _stderr_path()
     stderr_tail = ""
+
+    # C.5: run `mimo` inside the same OS boundary used for dsh (Seatbelt /
+    # Landlock / Windows). H.3: `mimo_os_sandbox` governs this boundary on its
+    # own so it never depends on `os_sandbox` (which can be off because dsh
+    # cannot nest Seatbelt): "off" never wraps, "require" fails hard when no
+    # boundary is enforced, "auto" (the default) wraps where the OS provides
+    # one and records UNSANDBOXED honestly otherwise. Unset keeps the legacy
+    # os_sandbox-driven behaviour. The run's own sandbox preset is the
+    # boundary mode; MIMOCODE_CONFIG_CONTENT permissions remain the second
+    # layer. The record reports the real state.
+    os_sandbox_meta = {"wrapped": False, "kind": "none", "enforcement": "none",
+                       "reason": "not_configured"}
+    _mimo_mode = _mimo_os_sandbox_mode(cfg)
+    _os_configured = (_cfg_get(cfg, "os_sandbox", None) is not None
+                      or _cfg_get(cfg, "os_sandbox_mode", None) is not None
+                      or _mimo_mode is not None)
+    if _mimo_mode == "off":
+        os_sandbox_meta["reason"] = "mimo_os_sandbox_off"
+        _os_configured = False
+    if _os_configured:
+        try:
+            from . import safety as _safety
+            _policy = dict(_safety.sandbox_policy(
+                _mimo_sandbox_cfg(cfg, _mimo_mode)) or {})
+            # The OS boundary must match the run's own sandbox preset
+            # (workspace-write etc.), not the read-only default.
+            _policy["sandbox"] = (preset or _policy.get("sandbox")
+                                  or "workspace-write")
+            argv, os_sandbox_meta = _safety.wrap_command(
+                argv, _policy, workspace,
+                extra_writes=_mimo_state_dirs(binary))
+        except Exception:
+            os_sandbox_meta = {"wrapped": False, "kind": "none",
+                               "enforcement": "none", "reason": "wrap_failed"}
+            if _mimo_mode == "require":
+                os_sandbox_meta["blocked"] = True
+    # Completed attach runs report the server's boundary (it executed the
+    # tools); refused/never-launched runs keep the client's own record so
+    # the ``blocked`` flag is never masked by a healthy server entry.
+    record_sandbox_meta = (_server_boundary if _server_boundary is not None
+                           else os_sandbox_meta)
+    if os_sandbox_meta.get("blocked"):
+        return _result(
+            status="error", answer=None, exit_code=None,
+            error="sandbox_unavailable: OS sandbox required but not enforced",
+            tools=tools, events_count=events_count, outputs=[], started=started,
+            stderr_tail="", tokens=tokens, saw_usage=False,
+            vendor_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
+            model=model, cfg=cfg, preset=preset, stalled=False,
+            timed_out=False, stop_reason="error",
+            transport_session_id=(session_id
+                                  if session_resume == "resumed" else None),
+            os_sandbox=os_sandbox_meta, session_resume=session_resume)
+
+    child_env = build_child_env(preset, workspace, secret, os_sandbox_meta)
 
     proc = None
     try:
@@ -790,11 +1398,19 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                 vendor_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
                 model=model, cfg=cfg, preset=preset, stalled=False,
                 timed_out=False, stop_reason="error",
-                transport_session_id=session_id)
+                transport_session_id=session_id,
+                os_sandbox=os_sandbox_meta)
         try:
             stderr_handle.close()
         except Exception:
             pass
+        if proc_cb is not None:
+            # I.4: hand the live Popen to the caller
+            # (VendorProcessRegistry) so cancel_all can tree-kill it.
+            try:
+                proc_cb(proc)
+            except Exception:
+                pass
 
         queue_ = queue.Queue()
 
@@ -832,13 +1448,36 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                 if raw is not None:
                     events_count += 1
                 parsed = parse_event(raw if isinstance(raw, dict) else line)
+                kind = parsed.get("kind")
+                # Meter the step BEFORE the live callback sees it: the
+                # connector's live cost guard prices normalized usage
+                # events, and without one a MiMo run is cost-invisible
+                # until the final result lands.
+                if kind == "step_finish":
+                    step_tokens = parsed.get("tokens") or {}
+                    for key in ("input", "cache_read", "cache_write",
+                                "output", "reasoning"):
+                        tokens[key] += _as_int(step_tokens.get(key))
+                    step_cost = parsed.get("cost")
+                    if step_cost is not None:
+                        vendor_cost += step_cost
+                        vendor_cost_steps += 1
+                    saw_usage = True
                 if live_usage_cb is not None:
                     try:
+                        live_parsed = parsed
+                        if saw_usage:
+                            live_parsed = dict(parsed, usage={
+                                "input_tokens": tokens["input"],
+                                "cache_read_tokens": tokens["cache_read"],
+                                "cache_write_input_tokens": tokens[
+                                    "cache_write"],
+                                "output_tokens": tokens["output"]})
                         live_stop = live_usage_cb(
-                            raw if isinstance(raw, dict) else line, parsed)
+                            raw if isinstance(raw, dict) else line,
+                            live_parsed)
                     except Exception:
                         live_stop = None
-                kind = parsed.get("kind")
                 if kind == "tool_use":
                     name = parsed.get("name") or "tool"
                     tools[name] = tools.get(name, 0) + 1
@@ -852,24 +1491,25 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                     text_parts.append(parsed.get("text") or "")
                 elif kind == "step_start":
                     if progress_cb:
-                        progress_cb("%s: step %s" % (
-                            label, parsed.get("name") or "step"))
+                        progress_cb(
+                            "%s: %d agent(s), %d tool call(s), step %s" % (
+                                label, subagent_spawns, sum(tools.values()),
+                                parsed.get("name") or "step"))
                 elif kind == "step_finish":
-                    step_tokens = parsed.get("tokens") or {}
-                    for key in ("input", "cache_read", "cache_write",
-                                "output", "reasoning"):
-                        tokens[key] += _as_int(step_tokens.get(key))
-                    step_cost = parsed.get("cost")
-                    if step_cost is not None:
-                        vendor_cost += step_cost
-                        vendor_cost_steps += 1
-                    saw_usage = True
+                    # Tokens/cost were already accumulated above (before
+                    # the live callback); report progress only here.
                     if progress_cb:
                         progress_cb("%s: step finished (%d tokens)" % (
-                            label, _as_int(step_tokens.get("total"))))
+                            label, _as_int(
+                                (parsed.get("tokens") or {}).get("total"))))
                 elif kind == "error":
+                    _err_headers = parsed.get("headers")
+                    if not isinstance(_err_headers, dict):
+                        _err_headers = None
                     errors.append((parsed.get("message") or "unknown mimo error",
-                                   parsed.get("status_code")))
+                                   parsed.get("status_code"),
+                                   _err_headers,
+                                   parsed.get("limit_source")))
                 elif kind == "session":
                     if parsed.get("id") and not session_from_events:
                         session_from_events = parsed.get("id")
@@ -915,14 +1555,17 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
 
     outputs = _scan_outputs(workspace, started)
     final_text = "\n\n".join(text_parts) if text_parts else None
+    classification = None
     if errors:
-        message, status_code = errors[0]
+        message, status_code, err_headers, err_source = errors[0]
         combined = "; ".join(item[0] for item in errors)
-        classification = classify_error(message, status_code)
+        classification = classify_error(message, status_code,
+                                        err_headers, err_source,
+                                        model=model)
         error_text = "%s. %s" % (combined, classification["remedy"])
         if stop_reason is None:
             stop_reason = classification["class"]
-            if stop_reason not in ("auth", "limit", "network"):
+            if stop_reason not in ("auth", "limit", "network", "quota"):
                 stop_reason = "error"
         status = "stopped" if cancelled else "error"
     elif cancelled:
@@ -936,8 +1579,22 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
         status = "ok"
     else:
         status = "error"
-        error_text = (stderr_tail[-1500:] if exit_code else None) or (
+        # Real mimo 0.1.17 prints the permission auto-reject on stderr and
+        # still exits 0, so read stderr whenever it carries a permission
+        # marker, not only on a non-zero exit.
+        _tail_low = (stderr_tail or "").lower()
+        _has_perm = any(mark in _tail_low for mark in _PERMISSION_MARKERS)
+        raw_error = (stderr_tail[-1500:] if (exit_code or _has_perm) else None) or (
             "mimo exited with code %s" % exit_code)
+        # The real permission auto-reject arrives on stderr with no JSON
+        # error event; classify this path like the errors path so the run
+        # gets the precise remedy instead of "Unclassified".
+        classification = classify_error(raw_error, model=model)
+        error_text = "%s. %s" % (raw_error, classification["remedy"])
+        if stop_reason is None:
+            stop_reason = classification["class"]
+            if stop_reason not in ("auth", "limit", "network", "quota"):
+                stop_reason = "error"
     if stop_reason is None:
         stop_reason = "ok" if status == "ok" else "error"
     stalled = bool(timed_out and events_count == 0)
@@ -953,7 +1610,18 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
         subagent_spawns=subagent_spawns, model=model, cfg=cfg,
         preset=preset, stalled=stalled, timed_out=timed_out,
         stop_reason=stop_reason,
-        transport_session_id=session_from_events or session_id)
+        # Structured quota classification for the harness probe: the
+        # class/reset/source/billing of the model that actually ran, so
+        # the probe never re-sniffs the rendered remedy prose.
+        quota=classification,
+        # Record only a lead session id: the new session's own id from the
+        # events, or the `-s` value when it was verified and resumed --
+        # never a fallback-rejected id (it is not resumable).
+        transport_session_id=(session_from_events
+                              or (session_id
+                                  if session_resume == "resumed" else None)),
+        os_sandbox=record_sandbox_meta, session_resume=session_resume,
+        owned_files=owned_files)
 
 
 def _is_subagent_spawn(name, tool_input):
@@ -969,13 +1637,20 @@ def _is_subagent_spawn(name, tool_input):
 def _result(status, answer, exit_code, error, tools, events_count, outputs,
             started, stderr_tail, tokens, saw_usage, vendor_cost,
             vendor_cost_steps, subagent_spawns, model, cfg, preset,
-            stalled, timed_out, stop_reason, transport_session_id):
+            stalled, timed_out, stop_reason, transport_session_id,
+            os_sandbox=None, session_resume="none", quota=None,
+            owned_files=None):
     """Assemble the harness-compatible execution dict.
 
     Cost resolution order: the CLI-reported ``part.cost`` sum
     (``cost_source: "vendor"``), then price-table pricing
     (``cost_source: "price_table"``), else unknown -- ``cost_known``
     False and ``estimated_cost_usd`` None, never 0.0 with known True.
+
+    ``session_resume`` records how a requested resume was handled:
+    ``"resumed"`` (verified lead session, ``-s`` passed), ``"fallback"``
+    (unknown/unverifiable session: fresh session plus the continuation
+    prompt) or ``"none"`` (no session requested).
     """
     if not saw_usage:
         cost, cost_known = None, False
@@ -1020,6 +1695,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         "seconds": round(time.time() - started, 1),
         "stderr_tail": stderr_tail,
         "session_logs": [],
+        "owned_files": list(owned_files or []),
         "tokens_in": tokens_out["input"],
         "cache_read_tokens": tokens_out["cache_read"],
         "cache_write_tokens": tokens_out["cache_write"],
@@ -1036,8 +1712,20 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         "stop_reason": stop_reason,
         "transport": "mimo",
         "transport_session_id": transport_session_id,
+        "session_resume": session_resume,
         "sandbox": preset,
-        "os_sandbox": {"wrapped": False},
+        "os_sandbox": (os_sandbox if os_sandbox is not None
+                       else {"wrapped": False, "kind": "none"}),
+        "error_class": ((quota or {}).get("class")
+                        if isinstance(quota, dict) else None),
+        "remedy": ((quota or {}).get("remedy")
+                   if isinstance(quota, dict) else None),
+        "quota_reset": ((quota or {}).get("reset")
+                        if isinstance(quota, dict) else None),
+        "limit_source": ((quota or {}).get("limit_source")
+                         if isinstance(quota, dict) else None),
+        "billing_family": ((quota or {}).get("billing_family")
+                           if isinstance(quota, dict) else None),
     }
 
 
@@ -1077,18 +1765,68 @@ class MimoServer:
         self.workspace = workspace
         self.preset = _normalize_preset(sandbox)
         self.password = None
+        # Honest OS-boundary record for the serve process (it executes the
+        # tools of every attached run); set by start(), None before that.
+        self.os_sandbox = None
         self._proc = None
         self._url = None
         self._ready_url = None
         self._stderr_path = None
 
     def start(self):
-        """Spawn ``mimo serve`` and return the attach url; raises on failure."""
+        """Spawn ``mimo serve`` and return the attach url; raises on failure.
+
+        The tools of every attached run execute inside THIS process, so the
+        server child gets the same OS-boundary treatment as a ``mimo run``
+        child (BRIEF 3.15.1 C.5/H.3): ``mimo_os_sandbox`` governs the wrap
+        independently of ``os_sandbox``, the delete auto-approve variable
+        reaches the child only when the wrap is really enforced, and
+        ``mimo_os_sandbox=require`` raises instead of starting an
+        unsandboxed tool-executing server.  The enforced record is kept on
+        :attr:`os_sandbox` so attached executions can report it honestly.
+        """
         if self._proc is not None:
             raise RuntimeError("MimoServer already started")
         self.password = secrets.token_urlsafe(24)
         argv = [str(self.mimo_bin), "serve", "--hostname", self.host,
                 "--port", str(self.port)]
+        # Mirror execute(): an explicitly disabled boundary never wraps and
+        # can never inherit the delete auto-approve; an unset legacy config
+        # keeps the old unwrapped behaviour; otherwise wrap where the OS
+        # provides a boundary and record UNSANDBOXED honestly.
+        mode = _mimo_os_sandbox_mode(self.cfg)
+        os_sandbox_meta = {"wrapped": False, "kind": "none",
+                           "enforcement": "none", "reason": "not_configured"}
+        configured = (_cfg_get(self.cfg, "os_sandbox", None) is not None
+                      or _cfg_get(self.cfg, "os_sandbox_mode", None) is not None
+                      or mode is not None)
+        if mode == "off":
+            configured = False
+            os_sandbox_meta["reason"] = "mimo_os_sandbox_off"
+        if configured:
+            try:
+                from . import safety as _safety
+                policy = dict(_safety.sandbox_policy(
+                    _mimo_sandbox_cfg(self.cfg, mode)) or {})
+                # The OS boundary must match this server's own sandbox
+                # preset, not the read-only default.
+                policy["sandbox"] = self.preset
+                argv, os_sandbox_meta = _safety.wrap_command(
+                    argv, policy, self.workspace,
+                    extra_writes=_mimo_state_dirs(self.mimo_bin))
+            except Exception:
+                os_sandbox_meta = {"wrapped": False, "kind": "none",
+                                   "enforcement": "none",
+                                   "reason": "wrap_failed"}
+        if mode == "require" and not os_sandbox_meta.get("wrapped"):
+            os_sandbox_meta["blocked"] = True
+            self.os_sandbox = os_sandbox_meta
+            raise RuntimeError(
+                "sandbox_unavailable: mimo_os_sandbox=require but no OS "
+                "boundary could be enforced for `mimo serve` (%s); refusing "
+                "to start an unsandboxed tool-executing server" % (
+                    os_sandbox_meta.get("reason") or "unsupported platform"))
+        self.os_sandbox = os_sandbox_meta
         env = os.environ.copy()
         env["MIMOCODE_SERVER_PASSWORD"] = self.password
         if self.workspace:
@@ -1096,14 +1834,33 @@ class MimoServer:
             # permission map must live in the SERVER env.
             env["MIMOCODE_CONFIG_CONTENT"] = _render_config(
                 self.preset, self.workspace)
+        # BRIEF 3.15.1 H item 1: MIMOCODE_AUTO_APPROVE_DELETE silences
+        # MiMo's delete prompt but also approves deletes OUTSIDE the
+        # workspace, so it reaches the server child ONLY inside an enforced
+        # OS sandbox -- and an inherited parent value is stripped otherwise.
+        if os_sandbox_meta.get("wrapped") is True:
+            env[AUTO_APPROVE_DELETE_ENV] = "1"
+        else:
+            env.pop(AUTO_APPROVE_DELETE_ENV, None)
         self._stderr_path = _stderr_path()
         stderr_handle = open(self._stderr_path, "w", encoding="utf-8")
         try:
             self._proc = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=stderr_handle, env=env,
                 text=True, bufsize=1, **_popen_kwargs())
-        finally:
+        except Exception as exc:
+            self._proc = None
+            try:
+                stderr_handle.close()
+            except Exception:
+                pass
+            self.cleanup()
+            raise RuntimeError(
+                "mimo serve could not be started: %s" % exc) from exc
+        try:
             stderr_handle.close()
+        except Exception:
+            pass
         self._ready_url = None
         thread = threading.Thread(
             target=self._pump_stdout, args=(self._proc.stdout,), daemon=True)
@@ -1186,26 +1943,51 @@ class MimoServer:
         return 0
 
     def stop(self, timeout=5.0):
-        """SIGTERM the process group, SIGKILL after ``timeout`` seconds."""
+        """SIGTERM the process group + all descendants, SIGKILL after timeout."""
         proc = self._proc
         if proc is None:
             return
-        if proc.poll() is None:
-            try:
-                if os.name == "nt":
-                    proc.terminate()
-                else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except Exception:
+        # ``returncode`` None means the child is alive or an unreaped zombie:
+        # its pid is still ours and safe to walk/signal.  Once reaped the pid
+        # may be reused, so never touch it.
+        if getattr(proc, "returncode", None) is None:
+            if os.name == "nt":
                 try:
                     proc.terminate()
                 except Exception:
                     pass
-            deadline = time.time() + float(timeout)
-            while proc.poll() is None and time.time() < deadline:
-                time.sleep(0.05)
-            if proc.poll() is None:
-                _kill_process(proc)
+                deadline = time.time() + float(timeout)
+                while proc.poll() is None and time.time() < deadline:
+                    time.sleep(0.05)
+                if proc.poll() is None:
+                    _kill_process(proc)
+            else:
+                # Snapshot BEFORE signalling: the vendor binary may have done
+                # setsid()/setpgid() (invisible to killpg) and reparents to
+                # launchd once the wrapper dies, hiding the ppid trail.
+                descendants = []
+                if _platforms is not None:
+                    try:
+                        descendants = _platforms.descendant_pids(proc.pid)
+                    except Exception:
+                        descendants = []
+                    _platforms.kill_tree(
+                        proc.pid, grace=float(timeout),
+                        alive=(lambda _pid: proc.poll() is None),
+                        descendants=descendants)
+                else:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    except Exception:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                    deadline = time.time() + float(timeout)
+                    while proc.poll() is None and time.time() < deadline:
+                        time.sleep(0.05)
+                    if proc.poll() is None:
+                        _kill_process(proc)
         try:
             proc.wait(timeout=5)
         except Exception:

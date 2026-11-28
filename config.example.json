@@ -13,6 +13,8 @@
   "default_subagents": 16,
   "subagent_soft_cap": 32,
   "max_concurrent_children": null,
+  "dsh_max_concurrent_agents": 0,
+  "mimo_max_concurrent_agents": 0,
   "stall_seconds": 480,
   "stall_max_seconds": 1800,
   "stall_cap_hard_max_seconds": 7200,

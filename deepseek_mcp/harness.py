@@ -8,8 +8,10 @@ and otherwise reports cost as unknown (never guesses when nothing is readable).
 """
 
 import datetime as dt
+import hashlib
 import json
 import os
+import posixpath
 import queue
 import re
 import shutil
@@ -29,6 +31,7 @@ from . import budget as budget_mod
 from . import checkpoints
 from . import credentials
 from . import health
+from . import jobs
 from . import concurrency
 from . import events as events_mod
 from . import failure_notes as failure_notes_mod
@@ -205,6 +208,18 @@ FINISHER_FLOOR_SECONDS = 60.0
 
 # --------------------------------------------------------------------- cwd/logs
 
+def _as_cost(value):
+    """Numeric cost for arithmetic.
+
+    Codex (ChatGPT subscription) reports ``estimated_cost_usd`` as the
+    literal ``"subscription"``: no dollars are metered, so it adds 0 to
+    sums and ceilings instead of crashing ``float()``.
+    """
+    if isinstance(value, str) and value.strip().lower() == "subscription":
+        return 0.0
+    return float(value)
+
+
 def encode_workspace(workspace):
     """Encoded session directory for a cwd; one shared Harness-parity helper."""
     return progress.encode_workspace(workspace)
@@ -329,13 +344,21 @@ def decompress_log(path, cfg):
 # ------------------------------------------------------------------- cost parse
 
 def _num(container, names):
+    # Sum every spelling present: one vendor event can split one quantity
+    # across two keys (Codex reports cache reads as ``cached_input_tokens``
+    # AND cache writes as ``cache_write_input_tokens``).  Adapters emit a
+    # single spelling per quantity, so summing never double-counts one
+    # vendor's tokens the way first-hit silently dropped the second half.
+    total = 0
     for name in names:
-        value = container.get(name)
+        value = (container or {}).get(name)
+        if isinstance(value, bool):
+            continue
         if isinstance(value, (int, float)):
-            return int(value)
-        if isinstance(value, str) and value.strip().isdigit():
-            return int(value.strip())
-    return 0
+            total += int(value)
+        elif isinstance(value, str) and value.strip().isdigit():
+            total += int(value.strip())
+    return total
 
 
 def _model_from_event(obj):
@@ -353,7 +376,46 @@ def _model_from_event(obj):
     return None
 
 
+def _usage_from_pair(event, parsed):
+    """Normalized usage from a raw event, else its parsed form."""
+    for src in (event, parsed):
+        if not isinstance(src, dict):
+            continue
+        try:
+            usage = _usage_from_event(src)
+        except Exception:
+            usage = None
+        if usage:
+            return usage
+    return None
+
+
+def _model_from_pair(event, parsed):
+    """Worker model from a raw event, else its parsed form."""
+    for src in (event, parsed):
+        if not isinstance(src, dict):
+            continue
+        try:
+            model = _model_from_event(src)
+        except Exception:
+            model = None
+        if model:
+            return model
+        rows = src.get("models")
+        if not isinstance(rows, list):
+            payload = src.get("payload")
+            rows = payload.get("models") if isinstance(
+                payload, dict) else None
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and row.get("model"):
+                    return str(row.get("model"))
+    return None
+
+
 def _usage_from_event(obj):
+    if not isinstance(obj, dict):
+        return None
     data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
     message = data.get("message") if isinstance(data.get("message"), dict) else {}
     for candidate in (data.get("usage"), message.get("usage"), obj.get("usage")):
@@ -362,6 +424,62 @@ def _usage_from_event(obj):
                     "inputTokens", "input_tokens", "prompt_tokens", "cacheReadTokens",
                     "outputTokens", "output_tokens", "completion_tokens")):
                 return candidate
+    # Muse vendor shapes: the raw ``run.usage`` envelope carries
+    # ``payload.models`` and the parsed event carries ``models``; each
+    # row names per-model tokens.  Aggregate into the standard token
+    # dict the live guard prices so Muse spend meters against the
+    # same whole-job ceiling as every other vendor.
+    models = None
+    if isinstance(obj.get("models"), list):
+        models = obj.get("models")
+    else:
+        payload = obj.get("payload")
+        if isinstance(payload, dict) and isinstance(
+                payload.get("models"), list):
+            models = payload.get("models")
+    if models:
+        total_in = total_cached = total_out = 0
+
+        def _add(value):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return 0
+            if number != number or number in (float("inf"), float("-inf")):
+                return 0
+            return int(number) if number > 0 else 0
+
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            for key in ("input_tokens", "inputTokens", "prompt_tokens",
+                        "uncachedInputTokens", "input"):
+                if item.get(key) is not None:
+                    total_in += _add(item.get(key))
+                    break
+            for key in ("cached_tokens", "cached", "cache_read_tokens",
+                        "cacheReadTokens", "prompt_cache_hit_tokens",
+                        "cached_input_tokens", "cache_write_input_tokens"):
+                if item.get(key) is not None:
+                    total_cached += _add(item.get(key))
+                    break
+            for key in ("output_tokens", "outputTokens",
+                        "completion_tokens", "output"):
+                if item.get(key) is not None:
+                    total_out += _add(item.get(key))
+                    break
+        # A models list marks a usage event even when every row prices
+        # at zero tokens (a finished call with no metered tokens):
+        # return the aggregate so vendors stay metered, and let the
+        # guard ignore the zero-price observation.
+        usage = {"input_tokens": total_in,
+                 "cache_read_tokens": total_cached,
+                 "output_tokens": total_out}
+        for item in models:
+            if isinstance(item, dict) and item.get("model"):
+                usage["model"] = str(item.get("model"))
+                break
+        return usage
     return None
 
 
@@ -370,7 +488,8 @@ def _normalise_prices(entry):
     if not isinstance(entry, dict):
         return None
     miss = entry.get("input", entry.get("miss"))
-    hit = entry.get("cache_read", entry.get("hit"))
+    hit = entry.get("cache_read",
+                    entry.get("cache_hit", entry.get("hit")))
     out = entry.get("output", entry.get("out"))
     # All three rates are required: turning a partial row into zero would
     # fabricate a low cost and claim cost_known=true.
@@ -492,7 +611,8 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
             continue
         seen.add(key)
         inp = _num(usage, ("inputTokens", "input_tokens", "prompt_tokens", "uncachedInputTokens"))
-        cache = _num(usage, ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens"))
+        cache = _num(usage, ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens",
+                             "cached_input_tokens", "cache_write_input_tokens"))
         out = _num(usage, ("outputTokens", "output_tokens", "completion_tokens"))
         input_tokens += inp
         cache_read += cache
@@ -647,7 +767,7 @@ def _reviewer_usage_aggregate(entries):
             for field in ("input", "cache_read", "output"):
                 target[field] += int(bucket.get(field) or 0)
         if entry.get("cost_known") and isinstance(entry.get("cost"), (int, float)):
-            cost += float(entry["cost"])
+            cost += _as_cost(entry["cost"])
         else:
             known = False
     known = bool(known and seen)
@@ -697,7 +817,15 @@ def parse_event(event):
     if typ in ("session", "session/start"):
         session_id = (event.get("id") or event.get("sessionId")
                       or data.get("id") or data.get("sessionId"))
-        return {"kind": "session", "id": str(session_id) if session_id else None}
+        # Normalise every adapter's live session event to the key set the
+        # live-session capture checks (session_id / session /
+        # transport_session_id): a real dsh ``{"type": "session", "id": ...}``
+        # event previously carried only ``id`` and never tripped the
+        # immediate session persist -- the handle reached the record only
+        # post-return, so a mid-run kill lost resumability.
+        return {"kind": "session",
+                "id": str(session_id) if session_id else None,
+                "session_id": str(session_id) if session_id else None}
     if typ in FINAL_TYPES:
         text = (event.get("text") or event.get("answer") or event.get("content")
                 or event.get("result") or data.get("text") or data.get("answer")
@@ -916,7 +1044,7 @@ def _merge_preflight_usage(record, preflight, cfg):
             and merged.get("cost") is not None
             and usage.get("cost") is not None):
         merged["cost"] = round(
-            float(merged["cost"]) + float(usage["cost"]), 6)
+            _as_cost(merged["cost"]) + _as_cost(usage["cost"]), 6)
         merged["cost_known"] = True
     else:
         # Let _review_round_usage try to reprice the combined model buckets;
@@ -1212,6 +1340,94 @@ def _collect_team_artifacts(run, workspace, state_dir=None):
     return metrics
 
 
+# W1-B: vendor-neutral result headers (brief J). dsh keeps historical wording.
+_W1_VENDOR_CANONICAL = {"mimo": "mimo", "xiaomi": "mimo",
+                          "muse": "muse", "muse_code": "muse", "meta": "muse",
+                          "codex": "codex",
+                          "deepseek": "deepseek", "deepseek-official": "deepseek",
+                          "dsh": "deepseek", "harness": "deepseek", "": "deepseek"}
+
+
+def _w1_canonical(provider):
+    text = str(provider or "").strip().lower()
+    return _W1_VENDOR_CANONICAL.get(text, text)
+
+
+def _w1_run_model(run):
+    bm = (run or {}).get("builder_model")
+    if isinstance(bm, dict):
+        found = str(bm.get("model") or "").strip()
+        if found:
+            return found
+    elif isinstance(bm, str) and bm.strip():
+        return bm.strip()
+    builder = (run or {}).get("builder")
+    if isinstance(builder, dict):
+        found = str(builder.get("model") or "").strip()
+        if found:
+            return found
+    return ""
+
+
+def _w1_run_worker_model(run):
+    run = run or {}
+    providers = []
+    workers = run.get("workers")
+    if isinstance(workers, list):
+        for entry in workers:
+            if isinstance(entry, dict):
+                raw = entry.get("provider")
+                if raw is None:
+                    raw = entry.get("vendor")
+                if raw is not None:
+                    providers.append(str(raw).strip().lower())
+    if providers:
+        canonical = sorted({_w1_canonical(p) for p in providers})
+        environment = "+".join(canonical)
+        is_dsh = all(c == "deepseek" for c in canonical)
+        model = _w1_run_model(run)
+        if not model:
+            model = "mixed" if len(canonical) > 1 else "unknown"
+        return environment, model, is_dsh
+    provider = ""
+    bm = run.get("builder_model")
+    if isinstance(bm, dict):
+        provider = str(bm.get("provider") or bm.get("vendor") or "").strip().lower()
+    if not provider:
+        builder = run.get("builder")
+        if isinstance(builder, dict):
+            provider = str(builder.get("provider") or builder.get("vendor") or "").strip().lower()
+    if not provider:
+        transport = str(run.get("builder_transport") or "").strip().lower()
+        if transport in ("muse", "muse_code"):
+            provider = "muse"
+        elif transport in ("mimo", "codex"):
+            provider = transport
+    canonical = _w1_canonical(provider)
+    return (canonical or "dsh"), (_w1_run_model(run) or "unknown"), (canonical == "deepseek")
+
+
+def _w1_rewrite_harness(text, run):
+    if not isinstance(text, str):
+        return text
+    if "DeepSeek job" not in text and "DeepSeek Harness run" not in text:
+        return text
+    environment, model, is_dsh = _w1_run_worker_model(run)
+    if is_dsh:
+        return text
+    import re
+    text = text.replace("DeepSeek Harness run", "CrewForeman job").replace("DeepSeek job", "CrewForeman job")
+    suffix = " (worker: %s, model: %s)" % (environment, model)
+    if suffix in text:
+        return text
+    def _tag(segment):
+        match = segment.group(0)
+        if "CrewForeman job" in match and "worker:" not in match:
+            return match[:-1] + suffix + "]"
+        return match
+    return re.compile(r"\[[^\[\]]*\]").sub(_tag, text)
+
+
 def _result_text(run, path):
     tools = run.get("tools_used") or {}
     tool_text = ", ".join("%s x%d" % (name, count)
@@ -1293,13 +1509,7 @@ def _result_text(run, path):
                 conflict.get("patch_id") or "patch",
                 ", ".join(conflict.get("files") or [])[:160] or "see run record")
     head += " | tools: %s" % tool_text
-    if run.get("cost_source") == "session_logs":
-        cost_text = ("$%s" % api.fmt_cost(run.get("estimated_cost_usd"))
-                     if run.get("estimated_cost_usd") is not None else "unknown")
-        head += " | tokens: in %s uncached + cache %s / out %s | est. cost %s" % (
-            run.get("tokens_in"), run.get("cache_read_tokens"), run.get("tokens_out"), cost_text)
-    else:
-        head += " | cost: unknown (%s)" % (run.get("usage_unknown_reason") or "no session log")
+    head += _result_cost_header(run)
     head += " | saved: %s]" % path
     auto_summary = (run.get("skill_auto") or {}).get("summary")
     if auto_summary:
@@ -1327,7 +1537,9 @@ def _result_text(run, path):
                 entry.get("tokens_out", "?"), entry.get("total_tokens", "?"))
             if entry.get("preflight_usage"):
                 bit += " (incl. pre-flight)"
-            if entry.get("cost") is not None:
+            if entry.get("cost") == "subscription":
+                bit += ", subscription"
+            elif entry.get("cost") is not None:
                 bit += ", $%s" % api.fmt_cost(entry["cost"])
             else:
                 bit += ", cost unknown (no configured model price)"
@@ -1365,7 +1577,7 @@ def _result_text(run, path):
     warning = _log_fallback_warning(run)
     if warning:
         text = "[WARNING] " + warning + "\n" + text
-    return text
+    return _w1_rewrite_harness(text, run)
 
 
 def _bool_value(value):
@@ -1751,12 +1963,18 @@ def _sum_executions(executions):
         if execution.get("estimated_cost_usd") is None:
             cost_known = False
         else:
-            total_cost += float(execution["estimated_cost_usd"])
+            total_cost += _as_cost(execution["estimated_cost_usd"])
         tokens_in += execution.get("tokens_in") or 0
         cache_read += execution.get("cache_read_tokens") or 0
         tokens_out += execution.get("tokens_out") or 0
         total_tokens += execution.get("total_tokens") or 0
-        for model, bucket in (execution.get("models") or {}).items():
+        # R4A5 B1: some adapters report models as a bare name list
+        # (muse error paths); only per-model token dicts can be summed,
+        # anything else is skipped rather than crashing the totals.
+        _models = execution.get("models") or {}
+        if not isinstance(_models, dict):
+            continue
+        for model, bucket in _models.items():
             target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
             for key in ("input", "cache_read", "output"):
                 target[key] += bucket.get(key, 0)
@@ -1869,7 +2087,8 @@ def _reprompt_record(executions, method, session_id, error=None,
 def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                            policy=None, transport_name=None, limit=None,
                            cancel_check=None, budget=None, used_logs=None,
-                           dsh_bin=None, model_spec=None):
+                           dsh_bin=None, model_spec=None,
+                           contributor_ok=None):
     """One score re-prompt for one reviewer report.
 
     Resume the same reviewer session when it has an id; only a non-ok/dead
@@ -1915,6 +2134,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
             exclude_logs=logs, policy=policy, session_id=session_id,
             transport_name=transport_name, cancel_check=cancel_check,
             dsh_bin=dsh_bin, model_spec=model_spec,
+            contributor_ok=contributor_ok,
             whole_job_limit=whole_job_limit)
         executions.append(first)
         logs.update(first.get("session_logs") or [])
@@ -1945,6 +2165,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                     transport_name=transport_name,
                     cancel_check=cancel_check, dsh_bin=dsh_bin,
                     model_spec=model_spec,
+            contributor_ok=contributor_ok,
                     whole_job_limit=whole_job_limit)
                 executions.append(second)
                 logs.update(second.get("session_logs") or [])
@@ -1965,6 +2186,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
         exclude_logs=logs, policy=policy, session_id=None,
         transport_name=transport_name, cancel_check=cancel_check,
         dsh_bin=dsh_bin, model_spec=model_spec,
+        contributor_ok=contributor_ok,
         whole_job_limit=whole_job_limit)
     executions.append(fresh)
     logs.update(fresh.get("session_logs") or [])
@@ -2168,6 +2390,58 @@ def _apply_execution(run, execution, include_outputs=True):
     )
     if include_outputs:
         run["output_files"] = execution.get("output_files") or []
+
+
+def _fold_early_execution_totals(run, executions):
+    """Fold builder-phase execution totals into the run on early exits.
+
+    The normal path sums every execution into the run record at the end
+    (tokens/cost/models plus ``usage_unknown_reason``).  A terminal early
+    exit (budget/deadline/loop/health/model-plan) must report no less
+    than was observed, so the same totals are folded over the executions
+    so far, plus the latest execution's ``usage`` dict when the run has
+    none yet.  A worker-supplied ``usage_unknown_reason`` (a specific
+    cause from the execution itself) is copied onto the run when the
+    run has none, and never overwritten by the generic text.  Never
+    raises: a fold failure keeps the status quo, never breaks the
+    terminal save.
+    """
+    try:
+        items = [entry for entry in (executions or [])
+                 if isinstance(entry, dict)]
+        if not items:
+            # Nothing ran yet: summing an empty list would fabricate a
+            # $0-known cost.  Leave the run's unknown state untouched.
+            return
+        totals = _sum_executions(items)
+    except Exception:
+        return
+    try:
+        run.update(totals)
+        if totals.get("models"):
+            run["models"] = totals["models"]
+        if run.get("usage") is None:
+            # Latest execution wins, like _apply_execution on the normal
+            # path; never overwrite a usage dict already recorded.
+            for entry in reversed(items):
+                if isinstance(entry.get("usage"), dict):
+                    run["usage"] = entry["usage"]
+                    break
+        if not run.get("usage_unknown_reason"):
+            # A worker-supplied reason (e.g. why a muse run has no
+            # usage) beats the generic text below; latest wins.
+            for entry in reversed(items):
+                _why = entry.get("usage_unknown_reason")
+                if _why:
+                    run["usage_unknown_reason"] = _why
+                    break
+        if not totals.get("cost_known") and not run.get(
+                "usage_unknown_reason"):
+            run["usage_unknown_reason"] = (
+                "one or more builder/reviewer/revision processes had "
+                "missing or unreadable session logs")
+    except Exception:
+        pass
 
 
 def _positive_float(value):
@@ -2727,7 +3001,7 @@ def _sandbox_blocked_execution(policy, sandbox_meta, started,
 def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
                    session_id, started, output_slack, cancel_check=None,
                    live_usage_cb=None, dsh_bin=None, model_spec=None,
-                   patch=None):
+                   patch=None, proc_cb=None):
     """Run one task through the documented SDK JSON-RPC transport.
 
     Returns an execution dict on success/failure, or ``{"_sdk_unavailable": ...}``
@@ -2789,7 +3063,8 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
             str(dsh), str(workspace), env=env, command=command,
             timeout=float(limit) if limit else float(cfg.timeout),
             usage_observer=(_observe_sdk_usage
-                            if live_usage_cb is not None else None))
+                            if live_usage_cb is not None else None),
+            on_spawn=proc_cb)
         result = client.run(
             task, timeout=float(limit) if limit else float(cfg.timeout),
             session_id=session_id, resume=bool(session_id),
@@ -3244,7 +3519,7 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
                        policy=None, session_id=None, cancel_check=None,
                        transport_name=None, add_dirs=None, live_usage_cb=None,
                        dsh_bin=None, model_spec=None, patch=None,
-                       whole_job_limit=_WHOLE_JOB_LIMIT_UNSET):
+                       whole_job_limit=_WHOLE_JOB_LIMIT_UNSET, proc_cb=None):
     """Run one Harness process and return its parsed result.
 
     ``limit`` is a per-process wall-clock limit. ``clock`` is injectable for the
@@ -3259,13 +3534,23 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
     transport_name = (transport_name or cfg.get("dsh_transport") or "headless").strip().lower()
     started = time.time()
     sdk_fallback = None
+    # NOTE (R4A5 detached-cancel fix): ``proc_cb`` IS forwarded on the SDK
+    # transport via SdkClient(on_spawn=proc_cb), so SDK trees register
+    # through the one durable vendor mechanism.  Original R4A3 claim below
+    # is SUPERSEDED; kept for context:
+    # ``proc_cb`` is intentionally NOT
+    # invoked on the SDK transport -- the SDK client runs in-process, so
+    # there is no vendor Popen to register.  Detached cancel reaches an
+    # in-process SDK run through the job's own pid (group signal +
+    # ``cancel_check``/transport.Cancelled), exactly like every other
+    # in-process phase; only headless Popen transports register trees.
     if transport_name in ("sdk", "auto"):
         sdk_result = _sdk_execution(cfg, workspace, task, limit, progress_cb,
                                     label, policy, session_id, started,
                                     output_slack, cancel_check=cancel_check,
                                     live_usage_cb=live_usage_cb,
                                     dsh_bin=dsh_bin, model_spec=model_spec,
-                                    patch=patch)
+                                    patch=patch, proc_cb=proc_cb)
         if "_sdk_unavailable" not in sdk_result:
             sdk_result["sandbox"] = policy
             return sdk_result
@@ -3351,6 +3636,13 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
             jobs.set_child_pid(proc.pid)
         except Exception:
             pass
+        if proc_cb is not None:
+            # I.4: hand the live Popen to the caller (VendorProcessRegistry)
+            # so cancel_all can tree-kill it.
+            try:
+                proc_cb(proc)
+            except Exception:
+                pass
     except Exception as exc:
         try:
             errfile.close()
@@ -3927,7 +4219,7 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
         "sandbox": policy,
         "os_sandbox": sandbox_meta,
         "os_sandbox_wrapped": bool(sandbox_meta.get("wrapped")),
-        "transport": "headless",
+        "transport": _record_transport(locals()),
         "transport_fallback_reason": sdk_fallback,
         "transport_session_id": main_session_id.get("value"),
     }
@@ -3999,10 +4291,120 @@ def _is_mimo_bin(value):
     return stem == "mimo"
 
 
+def _muse_module():
+    """Return the Muse worker adapter (3.15.1 L), or None when absent.
+
+    Imported lazily so the dsh path stays byte-identical and the harness
+    stays importable while the parallel 3.15 modules land.
+    """
+    try:
+        from . import muse_worker
+        return muse_worker
+    except Exception:
+        return None
+
+
+def _is_muse_bin(value):
+    """True for a ``muse``-named binary/wrapper (any platform suffix)."""
+    name = os.path.basename(str(value or "").strip()).lower()
+    if not name:
+        return False
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    return stem == "muse"
+
+
+def _codex_module():
+    """Return the Codex worker adapter (3.15.1 M), or None when absent.
+
+    Imported lazily so the dsh path stays byte-identical and the harness
+    stays importable while the parallel 3.15 modules land.
+    """
+    try:
+        from . import codex_worker
+        return codex_worker
+    except Exception:
+        return None
+
+
+def _is_codex_bin(value):
+    """True for a ``codex``-named binary/wrapper (any platform suffix)."""
+    name = os.path.basename(str(value or "").strip()).lower()
+    if not name:
+        return False
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    return stem == "codex"
+
+
+def _cfg_value(cfg, key, default=""):
+    """Read one config value from a dict-like cfg or an attribute object."""
+    if cfg is None:
+        return default
+    try:
+        if hasattr(cfg, "get"):
+            try:
+                value = cfg.get(key, default)
+            except TypeError:
+                value = cfg.get(key)
+        else:
+            value = getattr(cfg, key, default)
+    except Exception:
+        return default
+    return default if value is None else value
+
+
 def _spec_field(target, name):
     if isinstance(target, dict):
         return str(target.get(name) or "")
     return str(getattr(target, name, "") or "")
+
+
+def _target_names_other_executor(target, self_name):
+    """True when *target* explicitly selects dsh or another worker vendor.
+
+    An explicit dsh target names the ``deepseek``/``dsh``/``harness``
+    provider, vendor or model family; an explicit worker target matches
+    that worker's ``is_*_target`` predicate.  Anything else (None
+    fields, unclaimed names) returns False so the legacy binary-name
+    fallback still applies to target-less reviewer candidates.
+    Never raises.
+    """
+    try:
+        provider = _spec_field(target, "provider")
+        model = _spec_field(target, "model")
+        vendor = _spec_field(target, "vendor")
+    except Exception:
+        return False
+    if str(self_name or "").lower() != "mimo":
+        try:
+            if _mimo_module().is_mimo_target(
+                    provider=provider, model=model, vendor=vendor):
+                return True
+        except Exception:
+            pass
+    if str(self_name or "").lower() != "muse":
+        try:
+            if _muse_module().is_muse_target(
+                    provider=provider, model=model, vendor=vendor):
+                return True
+        except Exception:
+            pass
+    if str(self_name or "").lower() != "codex":
+        try:
+            if _codex_module().is_codex_target(
+                    provider=provider, model=model, vendor=vendor):
+                return True
+        except Exception:
+            pass
+    for value in (provider, model, vendor):
+        low = str(value or "").strip().lower()
+        if not low:
+            continue
+        if low in ("dsh", "harness", "deepseek", "deepseek-official",
+                   "deepseek-chat", "deepseek-reasoner"):
+            return True
+        if "deepseek" in low and "muse" not in low and "mimo" not in low:
+            return True
+    return False
 
 
 def _is_mimo_execution(cfg, target=None, dsh_bin=None):
@@ -4026,6 +4428,16 @@ def _is_mimo_execution(cfg, target=None, dsh_bin=None):
                 return True
         except Exception:
             pass
+        # An explicit target naming another executor decides: a
+        # worker-named binary (a dsh wrapper, a probe default) must not
+        # reroute an entry the caller already pinned to dsh or to a
+        # different worker.  The basename fallback below only applies
+        # when no explicit target selects an executor.
+        try:
+            if _target_names_other_executor(target, "mimo"):
+                return False
+        except Exception:
+            pass
     effective = str(dsh_bin or "").strip()
     if not effective:
         try:
@@ -4035,12 +4447,92 @@ def _is_mimo_execution(cfg, target=None, dsh_bin=None):
     return _is_mimo_bin(effective)
 
 
+def _is_muse_execution(cfg, target=None, dsh_bin=None):
+    """True when this phase must run through the Muse worker adapter.
+
+    A phase is Muse when the effective target resolves to the Muse vendor
+    via ``muse_worker.is_muse_target`` (provider/model/vendor aliases, so an
+    explicit provider ``muse`` counts), or when the effective ``dsh_bin`` is
+    a ``muse``-named wrapper that reviewer/backup candidates use to carry
+    their own binary.
+    """
+    worker = _muse_module()
+    if worker is None:
+        return False
+    if target is not None:
+        try:
+            if worker.is_muse_target(
+                    provider=_spec_field(target, "provider"),
+                    model=_spec_field(target, "model"),
+                    vendor=_spec_field(target, "vendor")):
+                return True
+        except Exception:
+            pass
+        # An explicit target naming another executor decides: a
+        # worker-named binary (a dsh wrapper, a probe default) must not
+        # reroute an entry the caller already pinned to dsh or to a
+        # different worker.  The basename fallback below only applies
+        # when no explicit target selects an executor.
+        try:
+            if _target_names_other_executor(target, "muse"):
+                return False
+        except Exception:
+            pass
+    effective = str(dsh_bin or "").strip()
+    if not effective:
+        try:
+            effective = str(cfg.get("dsh_bin") or "").strip()
+        except Exception:
+            effective = str(getattr(cfg, "dsh_bin", "") or "").strip()
+    return _is_muse_bin(effective)
+
+
+def _is_codex_execution(cfg, target=None, dsh_bin=None):
+    """True when this phase must run through the Codex worker adapter.
+
+    A phase is Codex when the effective target resolves to the Codex vendor
+    via ``codex_worker.is_codex_target`` (provider/model/vendor aliases, so an
+    explicit provider ``codex`` counts), or when the effective ``dsh_bin`` is
+    a ``codex``-named wrapper that reviewer/backup candidates use to carry
+    their own binary.
+    """
+    worker = _codex_module()
+    if worker is None:
+        return False
+    if target is not None:
+        try:
+            if worker.is_codex_target(
+                    provider=_spec_field(target, "provider"),
+                    model=_spec_field(target, "model"),
+                    vendor=_spec_field(target, "vendor")):
+                return True
+        except Exception:
+            pass
+        # An explicit target naming another executor decides: a
+        # worker-named binary (a dsh wrapper, a probe default) must not
+        # reroute an entry the caller already pinned to dsh or to a
+        # different worker.  The basename fallback below only applies
+        # when no explicit target selects an executor.
+        try:
+            if _target_names_other_executor(target, "codex"):
+                return False
+        except Exception:
+            pass
+    effective = str(dsh_bin or "").strip()
+    if not effective:
+        try:
+            effective = str(cfg.get("dsh_bin") or "").strip()
+        except Exception:
+            effective = str(getattr(cfg, "dsh_bin", "") or "").strip()
+    return _is_codex_bin(effective)
+
+
 def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
                          progress_cb=None, label="builder", policy=None,
                          session_id=None, cancel_check=None,
                          live_usage_cb=None, dsh_bin=None, role=None,
                          whole_job_limit=_WHOLE_JOB_LIMIT_UNSET,
-                         mimo_variant=None):
+                         mimo_variant=None, proc_cb=None):
     """Run one phase through ``mimo_worker.execute`` (no model overlay).
 
     The result is post-processed exactly like the dsh path (role,
@@ -4048,6 +4540,8 @@ def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
     error-dict shape ``_execute_once`` already returns.
     """
     started = time.time()
+    if proc_cb is None:
+        proc_cb = jobs.register_child_process
     try:
         worker = _mimo_module()
         if worker is None:
@@ -4068,6 +4562,11 @@ def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
         # MiMo reviewer candidate carries its own).  A mimo-named cfg.dsh_bin
         # is the MiMo wrapper itself; otherwise cfg.mimo_bin (MIMO_BIN).
         mimo_bin = str(dsh_bin or "").strip() or None
+        if mimo_bin is not None and not _is_mimo_bin(mimo_bin):
+            # A dsh binary can never be a MiMo worker binary (reviewer
+            # candidates carry cfg.dsh_bin by default): ignore it and
+            # fall through to cfg.mimo_bin.
+            mimo_bin = None
         if mimo_bin is None:
             wrapper = ""
             try:
@@ -4081,13 +4580,23 @@ def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
                     mimo_bin = str(cfg.get("mimo_bin") or "").strip() or None
                 except Exception:
                     mimo_bin = None
+        # proc_cb (I.4 registry hook) is forwarded only when the adapter
+        # accepts it; mimo_worker.execute grows the parameter independently.
+        exec_extra = {}
+        if proc_cb is not None:
+            try:
+                import inspect as _inspect
+                if "proc_cb" in _inspect.signature(worker.execute).parameters:
+                    exec_extra["proc_cb"] = proc_cb
+            except Exception:
+                pass
         result = worker.execute(
             cfg, workspace, task,
             model=model, variant=mimo_variant or None, session_id=session_id,
             label=str(label), progress_cb=progress_cb,
             sandbox=sandbox or "workspace-write",
             cancel_check=cancel_check, timeout=timeout,
-            mimo_bin=mimo_bin, live_usage_cb=live_usage_cb)
+            mimo_bin=mimo_bin, live_usage_cb=live_usage_cb, **exec_extra)
         if isinstance(result, dict):
             result["role"] = str(role or label)
             # The dsh path reports ``models`` as a per-model token dict;
@@ -4136,13 +4645,254 @@ def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
         }
 
 
+def _execute_muse_target(cfg, workspace, task, target=None, limit=None,
+                         progress_cb=None, label="builder", policy=None,
+                         session_id=None, cancel_check=None,
+                         live_usage_cb=None, dsh_bin=None, role=None,
+                         whole_job_limit=_WHOLE_JOB_LIMIT_UNSET,
+                         proc_cb=None, contributor_ok=None):
+    """Run one phase through ``muse_worker.execute`` (no model overlay).
+
+    The result is post-processed exactly like the dsh path (role,
+    model_spec/provider/vendor); an adapter exception returns the same
+    error-dict shape ``_execute_once`` already returns.
+
+    The connector-resolved sandbox *policy* is enforced, not discarded:
+    a read-only policy pins ``disable_write``/``disable_shell`` and drops
+    ``--trust-workspace`` (the narrowest wins; the worker treats them as
+    floors the builder role cannot lift).  ``contributor_ok`` carries the
+    once-per-job consent for ``-contributor`` models (``None`` means the
+    worker falls back to config); every Muse execution — builder, crew,
+    reviewer, rescue, revision, probes — refuses contributor models
+    without it.
+    """
+    started = time.time()
+    if proc_cb is None:
+        proc_cb = jobs.register_child_process
+    try:
+        worker = _muse_module()
+        if worker is None:
+            raise RuntimeError("muse_worker adapter is unavailable")
+        if policy is None:
+            policy = safety.resolve(
+                {}, cfg, reviewer=str(label).startswith("reviewer"))
+        sandbox = (policy.get("sandbox") if isinstance(policy, dict)
+                   else policy if isinstance(policy, str) else None)
+        read_only = str(sandbox or "").strip().lower() == "read-only"
+        timeout = limit
+        if timeout is None and whole_job_limit is not _WHOLE_JOB_LIMIT_UNSET:
+            timeout = whole_job_limit
+        # The caller's dsh_bin, when set, is this phase's worker binary (a
+        # Muse reviewer candidate carries its own).  A muse-named cfg.dsh_bin
+        # is the Muse wrapper itself; otherwise cfg.muse_bin (MUSE_BIN).
+        muse_bin = str(dsh_bin or "").strip() or None
+        if muse_bin is not None and not _is_muse_bin(muse_bin):
+            # A dsh binary can never be a Muse worker binary (reviewer
+            # candidates carry cfg.dsh_bin by default): ignore it and
+            # fall through to cfg.muse_bin.
+            muse_bin = None
+        if muse_bin is None:
+            wrapper = ""
+            try:
+                wrapper = str(cfg.get("dsh_bin") or "").strip()
+            except Exception:
+                wrapper = str(getattr(cfg, "dsh_bin", "") or "").strip()
+            if _is_muse_bin(wrapper):
+                muse_bin = wrapper
+            else:
+                try:
+                    muse_bin = str(cfg.get("muse_bin") or "").strip() or None
+                except Exception:
+                    muse_bin = None
+        exec_extra = {}
+        if proc_cb is not None:
+            try:
+                import inspect as _inspect
+                if "proc_cb" in _inspect.signature(worker.execute).parameters:
+                    exec_extra["proc_cb"] = proc_cb
+            except Exception:
+                pass
+        muse_exec_extra = {}
+        if read_only:
+            muse_exec_extra["disable_write"] = True
+            muse_exec_extra["disable_shell"] = True
+            muse_exec_extra["trust_workspace"] = False
+        if contributor_ok is not None:
+            muse_exec_extra["contributor_ok"] = contributor_ok
+        result = worker.execute(
+            cfg, workspace, task,
+            model=_spec_field(target, "model") or None,
+            role=str(role or label), session_id=session_id,
+            progress_cb=progress_cb, cancel_check=cancel_check,
+            timeout=timeout, muse_bin=muse_bin,
+            live_usage_cb=live_usage_cb, **muse_exec_extra,
+            **exec_extra)
+        if isinstance(result, dict):
+            result["role"] = str(role or label)
+            # The dsh path reports ``models`` as a per-model token dict;
+            # muse_worker names models in a list.  Normalise to the dsh shape
+            # so _sum_executions/_review_round_usage/model_usage consume both
+            # transports identically.
+            for holder in (result, result.get("usage") or {}):
+                names = holder.get("models")
+                if isinstance(names, str):
+                    names = [names]
+                if isinstance(names, (list, tuple)):
+                    entries = {}
+                    for name in names:
+                        if not name:
+                            continue
+                        first = not entries
+                        entries[str(name)] = {
+                            "input": (result.get("tokens_in") or 0)
+                            if first else 0,
+                            "cache_read": (result.get("cache_read_tokens") or 0)
+                            if first else 0,
+                            "output": (result.get("tokens_out") or 0)
+                            if first else 0}
+                    holder["models"] = entries
+            if target is not None:
+                try:
+                    result["model_spec"] = target.as_dict()
+                    result["provider"] = target.provider
+                    result["vendor"] = target.vendor
+                except Exception:
+                    pass
+        return result
+    except Exception as exc:
+        return {
+            "status": "error", "answer": None, "exit_code": None,
+            "error": api.redact_secrets("muse execution failed: %s" % (exc,)),
+            "tools_used": {}, "events": 0, "output_files": [],
+            "seconds": round(time.time() - started, 1),
+            "stderr_tail": "", "session_logs": [],
+            "tokens_in": None, "cache_read_tokens": None, "tokens_out": None,
+            "total_tokens": None, "estimated_cost_usd": None,
+            "cost_source": "unknown", "cost_known": False,
+            "models": [getattr(target, "model", None)] if target else None,
+            "stalled": False, "timed_out": False, "stop_reason": "error",
+            "transport": "muse", "role": str(role or label),
+        }
+
+
+def _execute_codex_target(cfg, workspace, task, target=None, limit=None,
+                          progress_cb=None, label="builder", policy=None,
+                          session_id=None, cancel_check=None,
+                          live_usage_cb=None, dsh_bin=None, role=None,
+                          whole_job_limit=_WHOLE_JOB_LIMIT_UNSET,
+                          proc_cb=None):
+    """Run one phase through ``codex_worker.execute`` (no model overlay).
+
+    The result is post-processed exactly like the dsh path (role,
+    model_spec/provider/vendor); an adapter exception returns the same
+    error-dict shape ``_execute_once`` already returns.
+    """
+    started = time.time()
+    if proc_cb is None:
+        proc_cb = jobs.register_child_process
+    try:
+        worker = _codex_module()
+        if worker is None:
+            raise RuntimeError("codex_worker adapter is unavailable")
+        if policy is None:
+            policy = safety.resolve(
+                {}, cfg, reviewer=str(label).startswith("reviewer"))
+        timeout = limit
+        if timeout is None and whole_job_limit is not _WHOLE_JOB_LIMIT_UNSET:
+            timeout = whole_job_limit
+        # The caller's dsh_bin, when set, is this phase's worker binary (a
+        # Codex reviewer candidate carries its own).  A codex-named cfg.dsh_bin
+        # is the Codex wrapper itself; otherwise cfg.codex_bin (CODEX_BIN).
+        codex_bin = str(dsh_bin or "").strip() or None
+        if codex_bin is not None and not _is_codex_bin(codex_bin):
+            # A dsh binary can never be a Codex worker binary (reviewer
+            # candidates carry cfg.dsh_bin by default): ignore it and
+            # fall through to cfg.codex_bin.
+            codex_bin = None
+        if codex_bin is None:
+            wrapper = ""
+            try:
+                wrapper = str(cfg.get("dsh_bin") or "").strip()
+            except Exception:
+                wrapper = str(getattr(cfg, "dsh_bin", "") or "").strip()
+            if _is_codex_bin(wrapper):
+                codex_bin = wrapper
+            else:
+                try:
+                    codex_bin = str(cfg.get("codex_bin") or "").strip() or None
+                except Exception:
+                    codex_bin = None
+        exec_extra = {}
+        if proc_cb is not None:
+            try:
+                import inspect as _inspect
+                if "proc_cb" in _inspect.signature(worker.execute).parameters:
+                    exec_extra["proc_cb"] = proc_cb
+            except Exception:
+                pass
+        result = worker.execute(
+            cfg, workspace, task,
+            model=_spec_field(target, "model") or None,
+            role=str(role or label), session_id=session_id,
+            progress_cb=progress_cb, cancel_check=cancel_check,
+            timeout=timeout, codex_bin=codex_bin,
+            live_usage_cb=live_usage_cb, **exec_extra)
+        if isinstance(result, dict):
+            result["role"] = str(role or label)
+            # The dsh path reports ``models`` as a per-model token dict;
+            # codex_worker names models in a list.  Normalise to the dsh shape
+            # so _sum_executions/_review_round_usage/model_usage consume both
+            # transports identically.
+            for holder in (result, result.get("usage") or {}):
+                names = holder.get("models")
+                if isinstance(names, str):
+                    names = [names]
+                if isinstance(names, (list, tuple)):
+                    entries = {}
+                    for name in names:
+                        if not name:
+                            continue
+                        first = not entries
+                        entries[str(name)] = {
+                            "input": (result.get("tokens_in") or 0)
+                            if first else 0,
+                            "cache_read": (result.get("cache_read_tokens") or 0)
+                            if first else 0,
+                            "output": (result.get("tokens_out") or 0)
+                            if first else 0}
+                    holder["models"] = entries
+            if target is not None:
+                try:
+                    result["model_spec"] = target.as_dict()
+                    result["provider"] = target.provider
+                    result["vendor"] = target.vendor
+                except Exception:
+                    pass
+        return result
+    except Exception as exc:
+        return {
+            "status": "error", "answer": None, "exit_code": None,
+            "error": api.redact_secrets("codex execution failed: %s" % (exc,)),
+            "tools_used": {}, "events": 0, "output_files": [],
+            "seconds": round(time.time() - started, 1),
+            "stderr_tail": "", "session_logs": [],
+            "tokens_in": None, "cache_read_tokens": None, "tokens_out": None,
+            "total_tokens": None, "estimated_cost_usd": None,
+            "cost_source": "unknown", "cost_known": False,
+            "models": [getattr(target, "model", None)] if target else None,
+            "stalled": False, "timed_out": False, "stop_reason": "error",
+            "transport": "codex", "role": str(role or label),
+        }
+
+
 def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="builder",
                   exclude_logs=None, clock=None, output_slack=2.0,
                   policy=None, session_id=None, cancel_check=None,
                   transport_name=None, add_dirs=None, live_usage_cb=None,
                   dsh_bin=None, model_spec=None, patch=None, role=None,
                   mimo_variant=None,
-                  whole_job_limit=_WHOLE_JOB_LIMIT_UNSET):
+                  whole_job_limit=_WHOLE_JOB_LIMIT_UNSET, proc_cb=None,
+                  contributor_ok=None, force_dsh=False):
     """Execute one phase, creating and removing a model overlay when needed.
 
     The default target is explicitly allowed to stay byte-identical to 3.11.0:
@@ -4158,13 +4908,58 @@ def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="bui
             target = model_policy.resolve_target(cfg)
         except Exception:
             target = None
-    if _is_mimo_execution(cfg, target=target, dsh_bin=dsh_bin):
+    if force_dsh:
+        # Mixed-dsh entry pin (verified target + validated executable):
+        # force_dsh is authoritative -- skip EVERY worker-adapter gate so
+        # a worker-named dsh wrapper can never re-route this entry
+        # through a basename fallback.  A CONFIGURED but unusable
+        # executable is a hard error here, at selection time, never a
+        # silent reroute to another vendor's adapter; an ABSENT binary
+        # (nothing configured anywhere) proceeds to the default dsh
+        # resolution downstream, which fails loudly on its own when the
+        # binary is really missing.  Only the mixed dispatcher sets
+        # this flag.
+        try:
+            _bin = str(dsh_bin or "").strip()
+            if not _bin:
+                try:
+                    _bin = str(cfg.get("dsh_bin") or "").strip()
+                except Exception:
+                    _bin = str(getattr(cfg, "dsh_bin", "") or "").strip()
+            if _bin and not _is_executable_file(_bin):
+                raise MixedJobUnsplittable(
+                    "refused: force_dsh entry has no usable dsh "
+                    "executable: %r" % (dsh_bin or _bin,))
+        except MixedJobUnsplittable:
+            raise
+        except Exception as exc:
+            raise MixedJobUnsplittable(
+                "refused: cannot validate dsh executable %r: %s"
+                % (dsh_bin, exc))
+    elif _is_mimo_execution(cfg, target=target, dsh_bin=dsh_bin):
         return _execute_mimo_target(
             cfg, workspace, task, target=target, limit=limit,
             progress_cb=progress_cb, label=label, policy=policy,
             session_id=session_id, cancel_check=cancel_check,
             live_usage_cb=live_usage_cb, dsh_bin=dsh_bin, role=role,
-            whole_job_limit=whole_job_limit, mimo_variant=mimo_variant)
+            whole_job_limit=whole_job_limit, mimo_variant=mimo_variant,
+            proc_cb=proc_cb)
+    elif _is_muse_execution(cfg, target=target, dsh_bin=dsh_bin):
+        return _execute_muse_target(
+            cfg, workspace, task, target=target, limit=limit,
+            progress_cb=progress_cb, label=label, policy=policy,
+            session_id=session_id, cancel_check=cancel_check,
+            live_usage_cb=live_usage_cb, dsh_bin=dsh_bin, role=role,
+            whole_job_limit=whole_job_limit,
+            proc_cb=proc_cb, contributor_ok=contributor_ok)
+    elif _is_codex_execution(cfg, target=target, dsh_bin=dsh_bin):
+        return _execute_codex_target(
+            cfg, workspace, task, target=target, limit=limit,
+            progress_cb=progress_cb, label=label, policy=policy,
+            session_id=session_id, cancel_check=cancel_check,
+            live_usage_cb=live_usage_cb, dsh_bin=dsh_bin, role=role,
+            whole_job_limit=whole_job_limit,
+            proc_cb=proc_cb)
     overlay = None
     effective_patch = patch
     try:
@@ -4179,7 +4974,7 @@ def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="bui
             cancel_check=cancel_check, transport_name=transport_name,
             add_dirs=add_dirs, live_usage_cb=live_usage_cb, dsh_bin=dsh_bin,
             model_spec=target, patch=effective_patch,
-            whole_job_limit=whole_job_limit)
+            whole_job_limit=whole_job_limit, proc_cb=proc_cb)
         if isinstance(result, dict):
             result["role"] = str(role or label)
             if target is not None:
@@ -4208,7 +5003,7 @@ def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="bui
             "cost_source": "unknown", "cost_known": False,
             "models": [getattr(target, "model", None)] if target else None,
             "stalled": False, "timed_out": False, "stop_reason": "error",
-            "transport": "headless", "role": str(role or label),
+            "transport": _record_transport(locals()), "role": str(role or label),
         }
     finally:
         if overlay is not None:
@@ -4221,8 +5016,10 @@ def _is_no_balance(*executions):
     text = " ".join(str(item.get("error") or "") + " " + str(item.get("stderr_tail") or "")
                     for item in executions if item)
     return bool(_re.search(
-        r"Insufficient Balance|exceeded_current_quota_error|insufficient_quota|"
-        r"quota_exceeded|\bQUOTA\b|HTTP\s*402|\b402 Payment",
+        r"Insufficient Balance|insufficient[\s_]+(?:account[\s_]+)?balance|"
+        r"exceeded_current_quota_error|insufficient_quota|"
+        r"quota_exceeded|\bQUOTA\b|HTTP\s*402|\b402 Payment|billing_error|"
+        r"billing verification failed",
         text, _re.IGNORECASE))
 
 
@@ -4231,6 +5028,8 @@ def _is_network_failure(execution):
     if (not isinstance(execution, dict) or execution.get("status") == "ok"
             or _is_no_balance(execution)):
         return False
+    if _is_quota_failure(execution):
+        return False
     text = (str(execution.get("error") or "") + " " +
             str(execution.get("stderr_tail") or ""))
     return bool(_TRANSIENT_ERROR_RE.search(text))
@@ -4238,11 +5037,59 @@ def _is_network_failure(execution):
 
 _KIMI_RE = re.compile(r"kimi|moonshot", re.IGNORECASE)
 _DEEPSEEK_RE = re.compile(r"deepseek", re.IGNORECASE)
-_OPENAI_RE = re.compile(r"\bopenai\b|\bgpt[-_ ]?[0-9a-z]", re.IGNORECASE)
+_MIMO_RE = re.compile(r"mimo|xiaomi", re.IGNORECASE)
+_META_RE = re.compile(r"\bmuse\b|\bmeta\b(?![-/]llama)", re.IGNORECASE)
+_GOOGLE_RE = re.compile(r"\bgoogle\b|gemini|googleapis", re.IGNORECASE)
+_OPENROUTER_RE = re.compile(r"\bopenrouter\b", re.IGNORECASE)
+_BILLING_RE = re.compile(
+    r"\b402\b|payment required|billing_error|billing verification failed",
+    re.IGNORECASE)
+MIMO_BALANCE_MESSAGE = (
+    "MiMo account balance is empty: top up at "
+    "https://platform.xiaomimimo.com (Account Balance), then resume")
+_OPENAI_RE = re.compile(r"\bopenai\b|\bgpt[-_ ]?[0-9a-z]",
+                        re.IGNORECASE)
+_CODEX_RE = re.compile(r"\bcodex\b", re.IGNORECASE)
 _ANTHROPIC_RE = re.compile(r"anthropic|\bclaude\b", re.IGNORECASE)
 _QUOTA_RE = re.compile(
-    r"exceeded_current_quota_error|insufficient\s+balance|\bQUOTA\b|"
-    r"HTTP\s*402|\b402\b|payment required", re.IGNORECASE)
+    r"exceeded_current_quota_error|insufficient[\s_]+(?:account[\s_]+)?"
+    r"balance|insufficient_quota|quota_exceeded|\bQUOTA\b|"
+    r"you've\s+hit\s+your\s+usage\s+limit|hit\s+your\s+usage\s+limit|"
+    r"usage\s+limit|"
+    r"HTTP\s*402|\b402\b|payment required|billing_error|"
+    r"billing verification failed|free-models-per-day|"
+    r"free_models_per_day|free_tier_daily|limit_source|daily cap",
+    re.IGNORECASE)
+_FREE_TIER_RE = re.compile(
+    r"free-models-per-day|free_models_per_day|free_tier_daily|"
+    r"openrouter_free_tier|limit_source", re.IGNORECASE)
+_RESET_RE = re.compile(r"x-rate-?limit-reset\s*[:=]\s*([^\s,;]+)",
+                       re.IGNORECASE)
+_TRY_AGAIN_RE = re.compile(
+    r"try\s+again\s+(?:at|after|in)\s+([^.\n;]+)", re.IGNORECASE)
+
+
+def _sniff_reset(text):
+    """Return an ``X-RateLimit-Reset`` or ``try again at <time>`` value from *text*, else ``""``."""
+    raw = str(text or "")
+    match = _RESET_RE.search(raw)
+    if match:
+        return match.group(1).rstrip(".,:)\"'")
+    match = _TRY_AGAIN_RE.search(raw)
+    if match:
+        return match.group(1).strip().rstrip(".,:)\"'")
+    return ""
+
+
+def _is_quota_failure(execution):
+    """True when an execution failed on a quota/daily-cap error (I.6/K)."""
+    if not isinstance(execution, dict):
+        return False
+    if str(execution.get("stop_reason") or "").strip().lower() == "quota":
+        return True
+    text = (str(execution.get("error") or "") + " " +
+            str(execution.get("stderr_tail") or ""))
+    return bool(_QUOTA_RE.search(text) or _FREE_TIER_RE.search(text))
 _RATE_LIMIT_RE = re.compile(
     r"rate[\s_-]*limit|HTTP\s*429|\b429\b|too many requests", re.IGNORECASE)
 _AUTH_RE = re.compile(
@@ -4263,28 +5110,33 @@ def _provider_tokens(value):
 
 
 def provider_family(text=None, cfg=None, execution=None):
-    """Classify the paid endpoint as deepseek/kimi/openai/anthropic/provider.
-
-    Hints are read in strict precedence order: the execution's endpoint/model
-    fields first, then the configured ``dsh_provider``/``dsh_model``/
-    ``providers``, then ``base_url``/``model`` defaults, and only then the free
-    error text. A config value must never override what the failed process
-    actually ran on; otherwise a DeepSeek execution with a stale Kimi setting
-    is reported as a Kimi quota problem (and vice versa). Within one tier Kimi
-    still wins over DeepSeek because a Kimi 429 must never be reported as a
-    DeepSeek balance problem.
-    """
+    """Identify the account that billed the failed execution."""
     execution = execution or {}
 
     def first_match(haystack):
+        if _OPENROUTER_RE.search(haystack):
+            return "openrouter"
+        if _META_RE.search(haystack):
+            return "meta"
         if _KIMI_RE.search(haystack):
             return "kimi"
         if _DEEPSEEK_RE.search(haystack):
             return "deepseek"
+        # I.7: MiMo/Xiaomi executions must attribute to Xiaomi (MiMo) — never
+        # fall through to an unrelated configured vendor.  Checked AFTER
+        # DeepSeek so a MiMo run of a DeepSeek model bills DeepSeek.
+        if _MIMO_RE.search(haystack):
+            return "mimo"
         if _ANTHROPIC_RE.search(haystack):
             return "anthropic"
+        if _CODEX_RE.search(haystack):
+            return "codex"
         if _OPENAI_RE.search(haystack):
             return "openai"
+        if _GOOGLE_RE.search(haystack):
+            return "google"
+        if haystack.strip().lower() == "dsh":
+            return "deepseek"
         return None
 
     def cfg_value(key):
@@ -4297,43 +5149,38 @@ def provider_family(text=None, cfg=None, execution=None):
     # identify the endpoint; base_url is included in the same tier because a
     # proxy URL still belongs to the process that failed.
     if isinstance(execution, dict):
-        parts = []
-        for key in ("provider", "model", "models", "base_url",
-                    "dsh_provider", "dsh_model"):
-            if execution.get(key) is not None:
-                parts.append(_provider_tokens(execution.get(key)))
+        fields = ("provider", "model", "models", "vendor", "base_url",
+                  "dsh_provider", "dsh_model")
+        spec = execution.get("model_spec")
+        spec = spec if isinstance(spec, dict) else {}
+        parts = [_provider_tokens(execution.get(key) or spec.get(key))
+                 for key in fields]
+        models = execution.get("models")
+        if isinstance(models, dict):
+            parts.extend(str(model) for model in models)
         family = first_match(" ".join(parts))
         if family:
             return family
-    # Tier 2: explicit configuration hints, used only when the execution did
-    # not name a vendor.
-    if cfg is not None:
-        parts = []
-        for key in ("dsh_provider", "dsh_model", "providers"):
-            value = cfg_value(key)
-            if value:
-                parts.append(_provider_tokens(value))
-        family = first_match(" ".join(parts))
-        if family:
-            return family
-        # Tier 3: config defaults such as the built-in DeepSeek base_url.
-        parts = []
-        for key in ("base_url", "model"):
-            value = cfg_value(key)
-            if value:
-                parts.append(_provider_tokens(value))
-        family = first_match(" ".join(parts))
-        if family:
-            return family
-    # Tier 4: free error text, the weakest signal.
+        transport = execution.get("transport")
+        if transport in ("muse", "mimo", "codex"):
+            return first_match(transport)
     family = first_match(_provider_tokens(text))
     if family:
         return family
+    if cfg is not None:
+        for keys in (("dsh_provider", "dsh_model"), ("base_url", "model")):
+            family = first_match(" ".join(
+                _provider_tokens(cfg_value(key)) for key in keys))
+            if family:
+                return family
     return "provider"
 
 
 def _provider_label(family):
     return {"kimi": "Kimi (Moonshot)", "deepseek": "DeepSeek",
+            "mimo": "Xiaomi (MiMo)", "meta": "Meta/Muse",
+            "openrouter": "OpenRouter", "google": "Google",
+            "codex": "OpenAI (Codex)",
             "openai": "OpenAI", "anthropic": "Anthropic"}.get(
                 family, "the configured provider")
 
@@ -4356,14 +5203,40 @@ def provider_error_message(execution=None, cfg=None, role="reviewer"):
     if _QUOTA_RE.search(text) or (
             _RATE_LIMIT_RE.search(text) and re.search(r"quota|balance", text,
                                                       re.IGNORECASE)):
-        if family == "kimi":
-            return ("Kimi (Moonshot) %s quota is exhausted: top up or raise "
-                    "the limit at platform.moonshot.cn (platform.moonshot.ai "
-                    "outside mainland China), then retry." % role)
-        if family == "deepseek":
-            return NO_BALANCE_MESSAGE
-        return ("%s %s quota is exhausted: check the provider plan and billing "
-                "in its console, then retry." % (label, role))
+        reset = _sniff_reset(text)
+        if family == "meta":
+            if _BILLING_RE.search(text):
+                message = ("Meta/Muse %s billing verification failed: check "
+                           "billing at https://dev.meta.ai/, then retry." % role)
+            else:
+                message = ("Meta/Muse %s quota is exhausted: check usage and "
+                           "billing at https://dev.meta.ai/, then retry." % role)
+        elif family == "openrouter":
+            message = ("OpenRouter %s quota or billing limit reached: check "
+                       "usage and billing at https://openrouter.ai/, then retry."
+                       % role)
+        elif family == "kimi":
+            message = ("Kimi (Moonshot) %s quota is exhausted: top up or raise "
+                       "the limit at platform.moonshot.cn (platform.moonshot.ai "
+                       "outside mainland China), then retry." % role)
+        elif family == "deepseek":
+            message = NO_BALANCE_MESSAGE
+        elif family == "mimo":
+            if (_BILLING_RE.search(text)
+                    or _is_no_balance({"error": text, "stderr_tail": ""})):
+                message = MIMO_BALANCE_MESSAGE
+            else:
+                # A daily/free-tier cap is not an empty balance: keep the
+                # vendor-correct label and the reset time.
+                message = ("%s %s quota is exhausted: check the provider "
+                           "plan and billing in its console, then retry."
+                           % (label, role))
+        else:
+            message = ("%s %s quota is exhausted: check the provider plan and "
+                       "billing in its console, then retry." % (label, role))
+        if reset:
+            message += " Reset at %s." % reset
+        return message
 
     if _RATE_LIMIT_RE.search(text):
         if family == "provider":
@@ -4563,6 +5436,8 @@ def _transient_failure_reason(execution):
     text = (str(execution.get("error") or "") + " " +
             str(execution.get("stderr_tail") or ""))
     if _is_no_balance(execution) or _PERMANENT_ERROR_RE.search(text):
+        return None
+    if _is_quota_failure(execution):
         return None
     matches = [match.group(0) for match in _TRANSIENT_ERROR_RE.finditer(text)]
     if not matches:
@@ -5070,7 +5945,7 @@ def _running_cost(executions):
             known = False
         else:
             try:
-                total += float(cost)
+                total += _as_cost(cost)
             except (TypeError, ValueError):
                 known = False
     return round(total, 6), known
@@ -5279,19 +6154,285 @@ def _guard_prior(admission, prior, known):
     return prior, known
 
 
-def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget):
+def _worker_price_table(cfg, vendor, model):
+    """``(guard_model, guard_prices)`` for one worker's live/cost accounting.
+
+    The dsh worker keeps the builtin Harness table; MiMo/Muse workers use
+    their own vendor tables (config overrides win, builtins fill the gaps)
+    so a MiMo phase is never priced -- or admitted -- with the dsh model.
+    Codex is subscription-billed: its dollar spend is a known zero for
+    ceiling purposes (reported as the ``"subscription"`` label, never as
+    priced usage).  An unpriced model returns ``(model, {})`` so the
+    caller fails closed instead of inventing $0.
+    """
+    vendor = str(vendor or "").lower()
+    # Vendor tables are keyed by bare model id (``mimo-v2.6-flash``) while
+    # targets carry provider prefixes (``xiaomi/mimo-v2.6-flash``): match
+    # the full name first, then the bare id, so a prefixed default model
+    # still resolves to its price row instead of pricing unknown.
+    candidates = [str(model or "")]
+    for sep in ("/", ":"):
+        short = str(model or "").split(sep)[-1].strip()
+        if short and short not in candidates:
+            candidates.append(short)
+    if vendor == "mimo":
+        table = {}
+        try:
+            table.update({str(k): dict(v) for k, v in api.MIMO_PRICES.items()
+                          if isinstance(v, dict)})
+        except Exception:
+            pass
+        try:
+            override = None
+            try:
+                override = cfg.get("mimo_prices")
+            except Exception:
+                override = getattr(cfg, "mimo_prices", None)
+            if isinstance(override, str):
+                try:
+                    override = json.loads(override)
+                except Exception:
+                    override = None
+            if isinstance(override, dict):
+                for key, value in override.items():
+                    if isinstance(value, dict):
+                        table[str(key)] = dict(value)
+        except Exception:
+            pass
+        for cand in candidates:
+            resolved, known = _prices_for(cand, table)
+            if resolved is not None:
+                break
+        else:
+            resolved, known = None, None
+        if resolved is None:
+            return str(model or "unknown"), {}
+        return str(known or model), {str(known or model): resolved}
+    if vendor == "muse":
+        table = {}
+        try:
+            from . import muse_worker as _muse_mod
+            table.update(_muse_mod._price_table(cfg))
+        except Exception:
+            pass
+        for cand in candidates:
+            resolved, known = _prices_for(cand, table)
+            if resolved is not None:
+                break
+        else:
+            resolved, known = None, None
+        if resolved is None:
+            return str(model or "unknown"), {}
+        return str(known or model), {str(known or model): resolved}
+    if vendor == "codex":
+        return "codex-subscription", {"codex-subscription": {
+            "miss": 0.0, "hit": 0.0, "out": 0.0}}
+    for cand in candidates:
+        resolved, known = _prices_for(cand, None)
+        if resolved is not None:
+            break
+    else:
+        resolved, known = None, None
+    if resolved is None:
+        return str(model or "unknown"), {}
+    return str(known or model), {str(known or model): resolved}
+
+
+def _mixed_builder_estimate(cfg, workers, agents, seconds):
+    """Summed builder estimate across mixed workers (each its own pricing).
+
+    Every worker runs, so the reservation is the SUM of the per-worker
+    estimates -- never the dsh-only figure.  ``cost_known`` is false when
+    any worker's model has no price (the caller then refuses a paid phase
+    under a ceiling instead of under-reserving).  Returns an
+    ``estimate_phase_cost``-shaped dict.
+    """
+    total = 0.0
+    known = True
+    parts = []
+    for w in workers or []:
+        vendor = _mixed_worker_vendor(w)
+        try:
+            wagents = max(1, int(w.get("agents") or agents or 1))
+        except (TypeError, ValueError):
+            wagents = 1
+        if vendor == "mimo":
+            model = (_cfg_value(cfg, "mimo_default_model", "")
+                     or model_policy.DEFAULT_MIMO_MODEL)
+        elif vendor == "muse":
+            model = (_cfg_value(cfg, "muse_default_model", "")
+                     or model_policy.DEFAULT_MUSE_MODEL)
+        elif vendor == "codex":
+            model = "codex-subscription"
+        else:
+            model = (_cfg_value(cfg, "dsh_model", "")
+                     or _cfg_value(cfg, "model", "")
+                     or model_policy.DEFAULT_MODEL)
+        _gmodel, table = _worker_price_table(cfg, vendor, model)
+        prices = None
+        for row in table.values():
+            prices = row
+            break
+        if vendor == "codex":
+            part = {"cost_usd": 0.0, "cost_known": True, "model": model,
+                    "phase": "builder", "agents": wagents,
+                    "basis": {"subscription": True}}
+        else:
+            part = budget_mod.estimate_phase_cost(
+                model, "builder", wagents, seconds,
+                prices={model: prices} if prices else {})
+        parts.append({"vendor": vendor, "model": part.get("model"),
+                      "agents": wagents, "cost_usd": part.get("cost_usd"),
+                      "cost_known": part.get("cost_known")})
+        if not part.get("cost_known") or part.get("cost_usd") is None:
+            known = False
+        else:
+            try:
+                total += _as_cost(part.get("cost_usd"))
+            except (TypeError, ValueError):
+                known = False
+    return {"cost_usd": round(total, 6) if known else None,
+            "cost_known": known and bool(workers),
+            "basis": {"mixed_workers": parts},
+            "model": "mixed:%s" % ",".join(
+                str(p.get("model")) for p in parts),
+            "phase": "builder",
+            "agents": sum(int(p.get("agents") or 1) for p in parts)}
+
+
+def _single_worker_for_target(target, agents):
+    """Single-worker estimate input for a resolved builder-side target.
+
+    Standalone (non-mixed) jobs carry no ``workers`` list; their paid
+    phases must still be admitted with the ACTUAL worker's pricing, not
+    the dsh fallback.  Returns ``None`` when no target is known (the
+    caller keeps the legacy ``None`` estimate path).  Never raises.
+    ``target`` may be a ModelTarget object, a dict spec, or a plain
+    provider string.
+    """
+    try:
+        if isinstance(target, str):
+            provider = target.strip()
+            model = ""
+        else:
+            # _spec_field covers dict specs and ModelTarget objects.
+            provider = str(_spec_field(target, "provider") or "").strip()
+            model = str(_spec_field(target, "model") or "").strip()
+    except Exception:
+        return None
+    if not provider and not model:
+        return None
+    try:
+        wagents = max(1, int(agents or 1))
+    except (TypeError, ValueError):
+        wagents = 1
+    worker = {"provider": provider or "deepseek", "agents": wagents}
+    if model:
+        worker["model"] = model
+    return worker
+
+
+def _worker_phase_estimate(cfg, workers, agents, seconds, phase):
+    """Vendor-priced phase estimate for the workers that will actually run.
+
+    R4A5 (R4A3 MiMo phase pricing): every paid phase -- builder, rescue,
+    gate-revision -- is admitted (and reserved) with the SUM of the
+    per-worker vendor-priced estimates, so a standalone MiMo builder no
+    longer falls back to ``cfg.dsh_model``.  Single-worker jobs take the
+    same path as mixed ones; an unpriced worker model yields
+    ``cost_known`` False so the caller fails closed under a ceiling.
+    An explicit per-worker ``model`` wins over the vendor default so
+    the estimate prices the target that will actually run (codex stays
+    subscription-billed regardless).
+    """
+    total = 0.0
+    known = True
+    parts = []
+    for w in workers or []:
+        vendor = _mixed_worker_vendor(w)
+        try:
+            wagents = max(1, int(w.get("agents") or agents or 1))
+        except (TypeError, ValueError):
+            wagents = 1
+        explicit = ""
+        try:
+            explicit = str((w or {}).get("model") or "").strip()
+        except Exception:
+            explicit = ""
+        if vendor == "codex":
+            model = "codex-subscription"
+        elif explicit:
+            model = explicit
+        elif vendor == "mimo":
+            model = (_cfg_value(cfg, "mimo_default_model", "")
+                     or model_policy.DEFAULT_MIMO_MODEL)
+        elif vendor == "muse":
+            model = (_cfg_value(cfg, "muse_default_model", "")
+                     or model_policy.DEFAULT_MUSE_MODEL)
+        else:
+            model = (_cfg_value(cfg, "dsh_model", "")
+                     or _cfg_value(cfg, "model", "")
+                     or model_policy.DEFAULT_MODEL)
+        _gmodel, table = _worker_price_table(cfg, vendor, model)
+        prices = None
+        for row in table.values():
+            prices = row
+            break
+        if vendor == "codex":
+            part = {"cost_usd": 0.0, "cost_known": True, "model": model,
+                    "phase": phase, "agents": wagents,
+                    "basis": {"subscription": True}}
+        else:
+            part = budget_mod.estimate_phase_cost(
+                model, phase, wagents, seconds,
+                prices={model: prices} if prices else {})
+        parts.append({"vendor": vendor, "model": part.get("model"),
+                      "agents": wagents, "cost_usd": part.get("cost_usd"),
+                      "cost_known": part.get("cost_known")})
+        if not part.get("cost_known") or part.get("cost_usd") is None:
+            known = False
+        else:
+            try:
+                total += _as_cost(part.get("cost_usd"))
+            except (TypeError, ValueError):
+                known = False
+    if len(parts) == 1:
+        model_name = str(parts[0].get("model"))
+    else:
+        model_name = "mixed:%s" % ",".join(
+            str(p.get("model")) for p in parts)
+    return {"cost_usd": round(total, 6) if known else None,
+            "cost_known": known and bool(workers),
+            "basis": {"mixed_workers": parts},
+            "model": model_name,
+            "phase": phase,
+            "agents": sum(int(p.get("agents") or 1) for p in parts)}
+
+
+def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
+                model=None, prices=None, estimate=None):
     """Reserve a conservative phase estimate; return an error dict on refusal.
 
     A ledger that cannot be opened or read is fail-closed whenever *either* a
     whole-job or a daily ceiling exists; a transient lock error must not turn
     a daily-only run into an unbounded one.
+
+    *estimate* (or *model*/*prices*) overrides the default dsh-model
+    estimate: mixed builders pass :func:`_mixed_builder_estimate` so a
+    MiMo/Muse phase is admitted -- and reserved -- with its own vendor
+    pricing, never the configured dsh model.
     """
     daily_limit = getattr(cfg, "daily_limit_usd", None)
     has_ceiling = (job_budget.max_cost_usd is not None
                    or daily_limit is not None)
-    estimate = budget_mod.estimate_phase_cost(
-        getattr(cfg, "dsh_model", None) or getattr(cfg, "model", None),
-        phase, agents, seconds)
+    if estimate is None:
+        estimate = budget_mod.estimate_phase_cost(
+            model if model is not None else (
+                getattr(cfg, "dsh_model", None)
+                or getattr(cfg, "model", None)),
+            phase, agents, seconds,
+            prices=({model: prices} if (
+                model is not None and prices is not None) else None))
     if ledger is None:
         if has_ceiling:
             return {"error": "cost ledger unavailable; refusing a paid phase "
@@ -5352,9 +6493,45 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget):
         "phase": phase, "event": "reserved",
         "estimate": estimate.get("cost_usd"),
         "cost_known": estimate.get("cost_known"),
+        "model": estimate.get("model"),
         "reservation": reservation.get("id")})
     return {"reservation": reservation, "estimate": estimate,
             "prior_committed": prior_committed, "prior_known": prior_known}
+
+
+def _settle_or_release_retry(run, ledger, phase, admission, execution,
+                             job_budget, operation_id=None):
+    """Settle or release one mixed retry reservation explicitly.
+
+    Every admitted retry holds a ledger reservation; it is settled
+    when the retry produced a finished execution and released
+    otherwise (refused admission, failed spawn, error result).
+    Never raises.
+    """
+    try:
+        if ledger is None or job_budget is None:
+            return None
+        if isinstance(admission, dict) and admission.get("error"):
+            return _cost_release(run, ledger, phase, job_budget)
+        if isinstance(execution, dict) and execution.get(
+                "status") != "error":
+            try:
+                return _cost_settle(run, ledger, phase, execution,
+                                    job_budget,
+                                    operation_id=operation_id)
+            except Exception:
+                return _cost_release(run, ledger, phase, job_budget)
+        return _cost_release(run, ledger, phase, job_budget)
+    except Exception as _exc:
+        # R4A5 wave-2 F9: a failed settle/release must be observable
+        # (store outage while settling).  Still never raises.
+        try:
+            print("[deepseek-mcp] warning: retry settle-or-release "
+                  "failed for %r: %s" % (phase, _exc),
+                  file=sys.stderr)
+        except Exception:
+            pass
+        return None
 
 
 def _cost_settle(run, ledger, phase, execution, job_budget,
@@ -5520,6 +6697,10 @@ def _preflight_probe_spec(cfg, target, dsh_bin=None):
     via ``reviewer_backup.probe_model``; every other vendor keeps its
     existing preflight model, so the dsh path stays byte-identical.
     """
+    if _is_codex_execution(cfg, target=target, dsh_bin=dsh_bin):
+        # Codex preflights reuse the candidate model: subscription billing
+        # (ChatGPT) meters no per-model dollars, so no probe-model swap.
+        return None
     if not _is_mimo_execution(cfg, target=target, dsh_bin=dsh_bin):
         return None
     try:
@@ -5547,13 +6728,302 @@ def _is_crosscheck_crew_conflict(exc):
     return type(exc).__name__ == "CrosscheckCrewVendorConflict"
 
 
-def _select_crosscheck_crew(run, cfg, args, builder_target):
-    """Resolve the crosscheck crew target (W6) and record it on the run.
+def _resolve_target(cfg, provider="", model="", source="config",
+                    allow_legacy=False):
+    """``model_policy.resolve_target`` with provider-alias normalization.
 
-    Returns the crew :class:`~model_policy.ModelTarget`, or ``None`` when the
-    selector is unavailable.  A crew-vendor conflict fails the run here --
-    before any paid execution -- with ``crosscheck_crew_vendor_conflict``.
+    Brief P: ``"meta"`` (``muse_worker.MUSE_PROVIDER_ID``) is an alias of the
+    Muse provider, so ``builder_provider "meta"`` resolves exactly like
+    ``"muse"`` instead of failing ``builder_model_provider_unknown``.
     """
+    try:
+        from . import config as _cfg_mod
+    except Exception:
+        _cfg_mod = None
+    if _cfg_mod is not None:
+        try:
+            provider = _cfg_mod.canonical_provider(provider)
+        except Exception:
+            pass
+    return model_policy.resolve_target(
+        cfg, provider, model, source=source, allow_legacy=allow_legacy)
+
+
+def _contributor_ok(cfg, args=None):
+    """True when `-contributor` Muse models are explicitly allowed."""
+    try:
+        if isinstance(args, dict) and args.get("muse_contributor_ok") is not None:
+            return bool(args.get("muse_contributor_ok"))
+    except Exception:
+        pass
+    try:
+        if hasattr(cfg, "get"):
+            return bool(cfg.get("muse_contributor_ok", False))
+        return bool(getattr(cfg, "muse_contributor_ok", False))
+    except Exception:
+        return False
+
+
+def _refuse_contributor_without_optin(cfg, args, builder_target):
+    """Refuse a `-contributor` Muse builder without explicit opt-in.
+
+    Raises :class:`~model_policy.BuilderModelError` with a clear message
+    naming the model, the privacy reason, and the opt-in.  Non-contributor
+    models and non-Muse targets pass silently; the default stays refused.
+    """
+    try:
+        model = _spec_field(builder_target, "model") or ""
+    except Exception:
+        return
+    if not str(model).lower().endswith("-contributor"):
+        return
+    try:
+        is_muse = _is_muse_execution(cfg, target=builder_target)
+    except Exception:
+        is_muse = False
+    if not is_muse:
+        return
+    if _contributor_ok(cfg, args):
+        return
+    raise model_policy.BuilderModelError(
+        "muse_contributor_refused",
+        "model %s is a contributor model: contributor mode may share "
+        "prompts with Meta. Set muse_contributor_ok=true (per job or "
+        "config) to approve, or pick a non-contributor model." % model)
+
+
+def _builder_component(cfg, builder_target):
+    """Health-board component for the builder phase, per vendor (brief P).
+
+    A DeepSeek ``no_balance`` quarantine must not block Muse jobs (and vice
+    versa), so worker builders quarantine under their own component while
+    the dsh default keeps the historical ``"builder"`` name.
+    """
+    try:
+        if builder_target is not None and _is_muse_execution(
+                cfg, target=builder_target):
+            return "builder:muse"
+        if builder_target is not None and _is_mimo_execution(
+                cfg, target=builder_target):
+            return "builder:mimo"
+        if builder_target is not None and _is_codex_execution(
+                cfg, target=builder_target):
+            return "builder:codex"
+    except Exception:
+        pass
+    return "builder"
+
+
+def _ensure_muse_probe(run, cfg, cancel_check=None):
+    """Run the Muse real sub-agent concurrency probe once per job and record it on *run*."""
+    from . import muse_worker as _mw
+    if isinstance(run, dict) and isinstance(
+            run.get("muse_concurrency_probe"), dict):
+        return run["muse_concurrency_probe"]
+    try:
+        probed = _mw.probe_muse_limit(
+            cfg, cancel_check=cancel_check)
+    except Exception as exc:
+        fallback = _mw.read_muse_limit(cfg)
+        probed = {
+            "limit": int(fallback.get("limit")
+                         or concurrency.FALLBACK_CONCURRENCY),
+            "source": str(fallback.get("source") or "default"),
+            "vendor": "muse",
+            "probe_ok": False,
+            "probe_failed": True,
+            "probe_error": str(exc),
+            "estimated_cost_usd": 0.0,
+            "cost_known": True,
+            "tokens_in": 0,
+            "tokens_out": 0,
+        }
+    if isinstance(run, dict):
+        run["muse_concurrency_probe"] = probed
+        if probed.get("probe_failed"):
+            run["muse_concurrency_probe_failed"] = True
+            run["muse_concurrency_probe_error"] = probed.get("probe_error")
+    return probed
+
+
+def _detect_worker_concurrency(cfg, target=None, *, run=None,
+                               workspace=None, cancel_check=None,
+                               allow_probe=True, vendor_override=None):
+    """Detect the sub-agent concurrency limit for the actual worker vendor (Section O)."""
+    vendor = (str(vendor_override).strip().lower()
+              if vendor_override
+              else _prompt_vendor_for_target(cfg, target))
+    if vendor in ("mimo", "xiaomi"):
+        try:
+            from . import mimo_concurrency
+            info = mimo_concurrency.read_mimo_limit(
+                cfg, project_dir=str(workspace) if workspace else None)
+            return {
+                "limit": int(info.get("limit")
+                             or concurrency.FALLBACK_CONCURRENCY),
+                "source": str(info.get("source") or "default"),
+                "vendor": "mimo",
+                "path": info.get("path"),
+            }
+        except Exception as exc:
+            return {
+                "limit": concurrency.FALLBACK_CONCURRENCY,
+                "source": "fallback",
+                "vendor": "mimo",
+                "probe_error": str(exc),
+            }
+    if vendor in ("muse", "meta"):
+        if allow_probe:
+            probed = _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
+            return dict(probed)
+        try:
+            from . import muse_worker as _mw
+            info = _mw.read_muse_limit(cfg)
+            return {
+                "limit": int(info.get("limit")
+                             or concurrency.FALLBACK_CONCURRENCY),
+                "source": str(info.get("source") or "default"),
+                "vendor": "muse",
+                "path": info.get("path"),
+            }
+        except Exception as exc:
+            return {
+                "limit": concurrency.FALLBACK_CONCURRENCY,
+                "source": "fallback",
+                "vendor": "muse",
+                "probe_error": str(exc),
+            }
+    if vendor in ("codex", "openai"):
+        try:
+            from . import codex_worker as _cw
+            info = _cw.read_codex_limit(cfg)
+            return {
+                "limit": int(info.get("limit")
+                             or concurrency.FALLBACK_CONCURRENCY),
+                "source": str(info.get("source") or "default"),
+                "vendor": "codex",
+                "path": info.get("path"),
+            }
+        except Exception as exc:
+            return {
+                "limit": concurrency.FALLBACK_CONCURRENCY,
+                "source": "fallback",
+                "vendor": "codex",
+                "probe_error": str(exc),
+            }
+    try:
+        detected = concurrency.detect(cfg, allow_probe=allow_probe)
+        if isinstance(detected, dict) and "vendor" not in detected:
+            detected = dict(detected, vendor="dsh")
+        return detected
+    except Exception as exc:
+        return {
+            "limit": concurrency.FALLBACK_CONCURRENCY,
+            "source": "fallback",
+            "vendor": "dsh",
+            "probe_error": str(exc),
+        }
+
+
+def _phase_component(phase, target=None, cfg=None):
+    """Health-board component for a builder-side phase, per vendor (P).
+
+    ``rescue``/``revision`` (and any future builder-side phase)
+    quarantine under the ACTUAL worker's component so a dsh
+    ``no_balance`` quarantine never blocks a later Muse phase (and
+    vice versa).  The dsh default keeps the historical bare phase
+    name.  ``target`` may be a builder target spec or a plain
+    provider string.
+
+    String targets resolve through ``concurrency.normalise_vendor``
+    (exact, alias-aware: "Meta" unifies with "muse"; unknown
+    non-empty names keep their OWN bucket and never collapse into
+    the shared dsh bucket).  Dict/object specs get the same rule via
+    their ``provider``/``vendor`` keys once the known-vendor arms
+    miss, so an unknown (or future) provider never shares the dsh
+    bucket either.
+    """
+    phase = str(phase or "builder")
+    vendor = ""
+    try:
+        from . import concurrency as _w2_conc
+        _norm = _w2_conc.normalise_vendor
+    except Exception:
+        _norm = None
+    try:
+        if isinstance(target, str):
+            normed = target.strip().lower()
+            if _norm is not None:
+                normed = _norm(target) or normed
+            if normed == "dsh":
+                vendor = ""
+            elif normed:
+                vendor = normed
+        elif target is not None and cfg is not None:
+            if _is_muse_execution(cfg, target=target):
+                vendor = "muse"
+            elif _is_mimo_execution(cfg, target=target):
+                vendor = "mimo"
+            elif _is_codex_execution(cfg, target=target):
+                vendor = "codex"
+        if not vendor and target is not None and not isinstance(
+                target, str):
+            # R4A5 wave-2: a spec/object target naming an unknown (or
+            # future) provider keeps its OWN bucket -- it must never
+            # collapse into the shared dsh bucket (same defect class
+            # as the P quarantine fix).  Needs no cfg: pure key
+            # extraction, so it also covers cfg=None callers.
+            try:
+                _raw = (_spec_field(target, "provider")
+                        or _spec_field(target, "vendor"))
+            except Exception:
+                _raw = ""
+            _normed = (_norm(_raw) if _norm is not None else None)
+            _normed = _normed or str(_raw or "").strip().lower()
+            if _normed and _normed != "dsh":
+                vendor = _normed
+    except Exception:
+        pass
+    if not vendor:
+        return phase
+    return "%s:%s" % (phase, vendor)
+
+
+def _select_crosscheck_crew(run, cfg, args, builder_target):
+    """Resolve the crosscheck crew target and record it on the run.
+
+    Brief A.17 (replaces the 3.15.0 auto-different-vendor rule): same-vendor
+    crosscheck inside one environment is the default and allowed — the
+    crosscheck crews run on the BUILDER's own target unless an explicit
+    cross-vendor crew (``crosscheck_crew_provider``/``crosscheck_crew_model``)
+    is configured.  Returns the crew target, or ``None`` when unavailable.
+
+    An explicit crew-vendor conflict still fails the run here -- before any
+    paid execution -- with ``crosscheck_crew_vendor_conflict``.
+    """
+    def _cfg_text(name):
+        try:
+            if hasattr(cfg, "get"):
+                return str(cfg.get(name) or "").strip()
+            return str(getattr(cfg, name, "") or "").strip()
+        except Exception:
+            return ""
+    explicit_crew = bool(
+        str(args.get("crosscheck_crew_provider") or "").strip()
+        or str(args.get("crosscheck_crew_model") or "").strip()
+        or _cfg_text("crosscheck_crew_provider")
+        or _cfg_text("crosscheck_crew_model"))
+    if not explicit_crew and builder_target is not None:
+        record = {
+            "provider": _spec_field(builder_target, "provider"),
+            "model": _spec_field(builder_target, "model"),
+            "vendor": _spec_field(builder_target, "vendor"),
+            "builder_vendor": _spec_field(builder_target, "vendor"),
+            "different_vendor": False,
+            "default": "builder",
+        }
+        run["crosscheck_crew"] = record
+        return builder_target
     select = getattr(crosscheck_mod, "select_crew_target", None)
     if select is None:
         return None
@@ -5591,7 +7061,7 @@ def _select_crosscheck_crew(run, cfg, args, builder_target):
     if not provider and not model:
         return None
     try:
-        return model_policy.resolve_target(
+        return _resolve_target(
             cfg, provider, model, source="crew", allow_legacy=True)
     except Exception:
         return model_policy.ModelTarget(
@@ -5599,6 +7069,4239 @@ def _select_crosscheck_crew(run, cfg, args, builder_target):
             vendor=str(record.get("vendor") or ""),
             base_url="", api="",
             api_key_env="DEEPSEEK_API_KEY", source="crew")
+
+
+
+
+# ---- 3.15.1 W1-S5: mixed-team dispatch (A.2) + dual-vendor lifecycle (A.3)
+# + result header cost (C.3) + honest transport (C.4) -------------------------
+
+
+def _result_cost_header(run):
+    """Format the cost segment of the result header (3.15.1 C.3).
+
+    Uses the record's cost fields whenever they exist (cost + source) instead
+    of claiming ``unknown (no session log)``; only falls back to ``unknown``
+    when the record truly has no cost.  Subscription-billed vendors
+    (Codex) render as ``subscription``, never 0 and never unknown.
+    """
+    if run.get("cost_source") == "subscription":
+        return (" | cost: subscription (tokens recorded, "
+                "no metered dollars)")
+    if run.get("cost_source") == "session_logs":
+        cost_text = ("$%s" % api.fmt_cost(run.get("estimated_cost_usd"))
+                     if run.get("estimated_cost_usd") is not None else "unknown")
+        return (" | tokens: in %s uncached + cache %s / out %s | est. cost %s"
+                % (run.get("tokens_in"), run.get("cache_read_tokens"),
+                   run.get("tokens_out"), cost_text))
+    if run.get("estimated_cost_usd") is not None:
+        source = str(run.get("cost_source") or "record")
+        return " | cost: %s (%s)" % (api.fmt_cost(run["estimated_cost_usd"]),
+                                     source)
+    return " | cost: unknown (%s)" % (run.get("usage_unknown_reason")
+                                      or "no session log")
+
+
+def _record_transport(localns):
+    """Honest transport/vendor label for a run record (3.15.1 C.4).
+
+    Detects a MiMo/Muse/Codex worker from
+    ``transport_name``/``target``/``model_spec`` and returns ``"mimo"`` /
+    ``"muse"`` / ``"codex"`` for those; otherwise the effective dsh
+    transport (``"headless"`` or ``"sdk"``).
+    """
+    name = str(localns.get("transport_name") or "").strip().lower()
+    if name in ("mimo", "mimo-code", "mimo_code", "mimo_code_cli"):
+        return "mimo"
+    if name in ("muse", "muse_code", "meta"):
+        return "muse"
+    if name in ("codex", "codex_cli"):
+        return "codex"
+    target = localns.get("target")
+    if target is not None:
+        prov = str(getattr(target, "provider", "")
+                   or _spec_field(target, "provider") or "").strip().lower()
+        vend = str(getattr(target, "vendor", "") or "").strip().lower()
+        if "mimo" in prov or "mimo" in vend:
+            return "mimo"
+        if "muse" in prov or "muse" in vend or "meta" in prov:
+            return "muse"
+        if "codex" in prov or "codex" in vend:
+            return "codex"
+    model_spec = localns.get("model_spec")
+    if model_spec is not None:
+        prov = str(getattr(model_spec, "provider", "") or "").strip().lower()
+        if "mimo" in prov:
+            return "mimo"
+        if "muse" in prov or "meta" in prov:
+            return "muse"
+        if "codex" in prov:
+            return "codex"
+    if name in ("sdk", "auto"):
+        return "sdk"
+    return "headless"
+
+
+def parse_workers(args, cfg=None):
+    """Parse the ``workers`` job field (3.15.1 A.2).
+
+    ``workers: [{"provider": "mimo", "agents": 8}, {"provider": "deepseek",
+    "agents": 8}]``.  Returns a list of dicts with ``provider``, ``agents``,
+    ``vendor`` (``"mimo"``, ``"muse"``, ``"codex"`` or ``"dsh"``) and an
+    empty ``slices`` list.  Jobs without ``workers`` return ``[]`` and
+    behave exactly as today.
+    """
+    raw = (args or {}).get("workers")
+    if raw is None and cfg is not None:
+        raw = cfg.get("workers")
+    if not raw:
+        return []
+    try:
+        from . import config as _cfg_mod
+    except Exception:
+        _cfg_mod = None
+    workers = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        provider = str(entry.get("provider") or "").strip().lower()
+        if not provider:
+            continue
+        if _cfg_mod is not None:
+            try:
+                provider = _cfg_mod.canonical_provider(provider)
+            except Exception:
+                pass
+        if "mimo" in provider:
+            vendor = "mimo"
+        elif "muse" in provider or "meta" in provider:
+            vendor = "muse"
+        elif "codex" in provider:
+            vendor = "codex"
+        else:
+            vendor = "dsh"
+        try:
+            agents = int(entry.get("agents") or 1)
+        except (TypeError, ValueError):
+            agents = 1
+        workers.append({
+            "provider": provider,
+            "agents": max(1, agents),
+            "vendor": vendor,
+            "slices": list(entry.get("slices") or []),
+        })
+    return workers
+
+
+def split_slices_for_workers(workers, slices):
+    """Distribute slices disjointly across vendor workers (round-robin).
+
+    Each vendor process receives a disjoint subset of PLAN.json/SLICES so both
+    vendor groups can run at the same time without write-set collisions.
+    """
+    if not workers:
+        return workers
+    for idx, sl in enumerate(slices or []):
+        workers[idx % len(workers)]["slices"].append(sl)
+    return workers
+
+
+def merge_vendor_results(results):
+    """Merge per-vendor execution results into one combined result (A.2).
+
+    One vendor failing does NOT kill the other: the combined status is
+    ``"partial"`` when at least one vendor succeeded, ``"error"`` only when
+    every vendor failed.  Per-vendor cost/usage is preserved in
+    ``per_vendor`` and summed into the top-level totals.
+    """
+    merged = {
+        "status": "ok", "answers": [], "errors": [],
+        "tokens_in": 0, "tokens_out": 0, "total_tokens": 0,
+        "estimated_cost_usd": 0.0, "cost_known": True,
+        "per_vendor": [], "transport": "mixed",
+    }
+    for res in results or []:
+        if not isinstance(res, dict):
+            continue
+        vendor = (res.get("vendor") or res.get("transport") or "unknown")
+        merged["per_vendor"].append({
+            "vendor": vendor,
+            "status": res.get("status"),
+            "estimated_cost_usd": res.get("estimated_cost_usd"),
+            "cost_source": res.get("cost_source"),
+            "tokens_in": res.get("tokens_in"),
+            "tokens_out": res.get("tokens_out"),
+            "error": res.get("error"),
+        })
+        if res.get("status") == "error":
+            merged["errors"].append({"vendor": vendor,
+                                     "error": res.get("error")})
+        if res.get("answer"):
+            merged["answers"].append({"vendor": vendor,
+                                      "answer": res.get("answer")})
+        for key in ("tokens_in", "tokens_out", "total_tokens"):
+            val = res.get(key)
+            if isinstance(val, (int, float)):
+                merged[key] += val
+        cost = res.get("estimated_cost_usd")
+        if cost is None:
+            merged["cost_known"] = False
+        else:
+            try:
+                merged["estimated_cost_usd"] += _as_cost(cost)
+            except (TypeError, ValueError):
+                # Subscription-billed vendors (Codex) report a non-numeric
+                # cost label instead of dollars: never crash the merge and
+                # never invent a number — the raw label is preserved in
+                # per_vendor.  The dollar sum covers metered vendors only.
+                pass
+    # R7-F3/F4: only dict results count.  An empty (or all-skipped)
+    # input is an error, never a vacuous ok; skipped non-dict entries
+    # must not dilute an all-failed merge into partial.  R11 c2-F1:
+    # counted dicts whose status is all "skipped" carry no answers and
+    # no errors either, so they error too instead of a vacuous ok.
+    _counted = [res for res in (results or []) if isinstance(res, dict)]
+    if not _counted:
+        merged["status"] = "error"
+        merged["errors"].append({"vendor": "none",
+                                 "error": "no vendor results to merge"})
+    elif merged["errors"] and len(merged["errors"]) == len(_counted):
+        merged["status"] = "error"
+    elif merged["errors"]:
+        merged["status"] = "partial"
+    elif all(res.get("status") == "skipped" for res in _counted):
+        merged["status"] = "error"
+        merged["errors"].append({"vendor": "none",
+                                 "error": "all vendor results skipped"})
+    merged["estimated_cost_usd"] = round(merged["estimated_cost_usd"], 6)
+    return merged
+
+
+def real_vendor_of(res):
+    """Vendor that ACTUALLY executed, from execution evidence on *res*.
+
+    ``res["transport"]`` is hard evidence of what ran (``sdk``/``headless``/
+    ``dsh`` mean the dsh process ran; ``mimo`` means the mimo binary ran);
+    ``res["vendor"]`` is the vendor of the effective model target.  Transport
+    evidence wins over the (possibly forced) model label.  Returns
+    ``"mimo"``, ``"muse"``, ``"codex"``, ``"dsh"``, the raw lowercased
+    vendor, or ``"unknown"`` when the result carries no execution
+    evidence at all (the caller must not invent one).
+    """
+    if not isinstance(res, dict):
+        return "unknown"
+    transport = str(res.get("transport") or "").strip().lower()
+    vendor = str(res.get("vendor") or "").strip().lower()
+    if transport in ("sdk", "headless", "dsh", "deepseek"):
+        return "dsh"
+    if transport in ("muse", "muse_code"):
+        return "muse"
+    if transport in ("codex", "codex_cli"):
+        return "codex"
+    if "mimo" in transport:
+        return "mimo"
+    if "muse" in transport:
+        return "muse"
+    if "codex" in transport:
+        return "codex"
+    if "mimo" in vendor or "xiaomi" in vendor:
+        return "mimo"
+    if "muse" in vendor or "meta" in vendor:
+        return "muse"
+    if "codex" in vendor:
+        return "codex"
+    if vendor in ("dsh", "deepseek") or "deepseek" in vendor:
+        return "dsh"
+    if vendor:
+        return vendor
+    return "unknown"
+
+
+class MixedJobUnsplittable(RuntimeError):
+    """Mixed job refused: no split with disjoint write sets is possible."""
+
+
+def _normalise_slice_path(value):
+    v = str(value or "").strip().strip("`'\"").replace("\\", "/")
+    while v.startswith("./"):
+        v = v[2:]
+    v = v.rstrip(",;:").strip()
+    if v and v != "/":
+        v = v.rstrip("/")
+    if not v:
+        return ""
+    # Canonicalize so `src/a.py` and `src/../src/a.py` compare equal:
+    # collapse `.`, `..` and duplicate separators (posix-style, since
+    # write sets are repo-relative with `/` separators).
+    try:
+        v = posixpath.normpath(v)
+    except Exception:
+        pass
+    if v in (".", ""):
+        return ""
+    return v
+
+
+def slice_write_set(sl):
+    """Write set of one slice (PLAN.json dict, or a name-only string slice)."""
+    if isinstance(sl, dict):
+        raw = (sl.get("write_set") or sl.get("files") or sl.get("writes") or [])
+    elif sl is None:
+        raw = []
+    else:
+        raw = [sl]
+    out = []
+    for p in raw:
+        p = _normalise_slice_path(p)
+        if p and p not in out:
+            out.append(p)
+    return sorted(out)
+
+
+def _paths_overlap(first, second):
+    """True when two canonical write-set paths overlap.
+
+    Equal paths overlap, and a directory path covers everything under it,
+    so ``src`` overlaps ``src/a.py`` (a slice writing the directory would
+    collide with a slice writing a file inside it).
+    """
+    if not first or not second:
+        return False
+    if first == second:
+        return True
+    return (second.startswith(first + "/")
+            or first.startswith(second + "/"))
+
+
+def write_sets_disjoint(slices):
+    """True iff no file is claimed by two slices (dirs cover contents)."""
+    seen = []
+    for sl in slices or []:
+        for path in slice_write_set(sl):
+            for other in seen:
+                if _paths_overlap(path, other):
+                    return False
+            seen.append(path)
+    return True
+
+
+def worker_partitions_disjoint(workers):
+    """True iff every worker's union write set is disjoint from the others.
+
+    Slices are disjoint by construction after ``_validate_partition``, but a
+    worker-level check protects the merge against slices assigned twice or
+    to no worker.  Directory entries cover their contents (``src`` overlaps
+    ``src/a.py``).
+    """
+    seen = []
+    for w in workers or []:
+        owned = []
+        for sl in w.get("slices") or []:
+            owned.extend(slice_write_set(sl))
+        for path in owned:
+            for other in seen:
+                if _paths_overlap(path, other):
+                    return False
+            seen.append(path)
+    return True
+
+
+def _snapshot_workspace_files(workspace):
+    """Map every file under *workspace* to ``(size, mtime_ns)``.
+
+    Taken once BEFORE the mixed worker threads start, so the per-worker
+    diff below can tell files the worker actually produced apart from
+    files that pre-date dispatch.  Never raises (an empty snapshot only
+    makes every file look new).
+    """
+    snap = {}
+    try:
+        base = Path(workspace or ".")
+    except Exception:
+        return snap
+    try:
+        root = base.resolve()
+    except Exception:
+        try:
+            root = Path(os.path.abspath(str(base)))
+        except Exception:
+            return snap
+    try:
+        for path in root.rglob("*"):
+            try:
+                if not path.is_file():
+                    continue
+                try:
+                    rel = path.relative_to(root).as_posix()
+                except Exception:
+                    continue
+                stat = path.stat()
+                snap[rel] = (stat.st_size, stat.st_mtime_ns)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return snap
+
+
+def _realpath_str(path):
+    """Resolved absolute string for *path*; "" when unresolvable."""
+    try:
+        return os.path.realpath(os.path.abspath(str(path or "")))
+    except Exception:
+        return ""
+
+
+def _resolved_within(path, root):
+    """True when *path* resolves inside *root* (no symlink escape).
+
+    Both sides are resolved with :func:`os.path.realpath`, so a
+    repo-relative entry that is (or passes through) a symlink pointing
+    outside the tree is rejected even though it looks contained
+    lexically.  Never raises.
+    """
+    try:
+        real = os.path.realpath(os.path.abspath(str(path or "")))
+        base = os.path.realpath(os.path.abspath(str(root or "")))
+    except Exception:
+        return False
+    if not real or not base:
+        return False
+    return real == base or real.startswith(base + os.sep)
+
+
+def _is_noise_rel(rel):
+    """True for worker-root files that are never evidence of work.
+
+    Adapter session logs, caches and editor trash live under dot-dirs
+    or carry tooling suffixes; they must neither satisfy a worker's
+    assignment nor count as foreign writes.
+    Noise rels are excluded from fresh/foreign-write evidence
+    only: deletions are always verified, so removing a baseline
+    noise file fails exactly like any other deletion.
+    """
+    low = str(rel or "").replace("\\", "/").lower()
+    if not low or low.startswith((".", "/")):
+        return True
+    parts = low.split("/")
+    if any(part.startswith(".") for part in parts):
+        return True
+    base = parts[-1]
+    if base in (".ds_store",):
+        return True
+    return base.endswith((".pyc", ".pyo", ".tmp", ".log"))
+
+
+def _hash_worker_file(path):
+    """Hex sha256 of a worker-tree file; None when unreadable. Never raises."""
+    try:
+        digest = hashlib.sha256()
+        with open(str(path), "rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except Exception:
+        return None
+
+
+def _snapshot_worker_files(root):
+    """Like :func:`_snapshot_workspace_files` but content-hashed.
+
+    Each file maps to ``(size, mtime_ns, sha256)`` so a rewrite that
+    preserves size and mtime is still detected, and a baseline entry
+    missing from a later snapshot is a deletion (see
+    :func:`_verify_worker_writes`).  Link and special entries are
+    recorded (never resolved, never skipped) so the verifier sees
+    every file-type change; a worker must not satisfy its assignment
+    -- or smuggle a merge -- through a link, wherever it points.
+    Regular files whose resolved path escapes *root* are skipped.
+    Never raises.
+    """
+    snap = {}
+    try:
+        base = _realpath_str(root) or os.path.abspath(str(root or "."))
+    except Exception:
+        return snap
+    try:
+        iterator = Path(base).rglob("*")
+    except Exception:
+        return snap
+    try:
+        for path in iterator:
+            try:
+                try:
+                    _is_link = path.is_symlink()
+                except Exception:
+                    continue
+                try:
+                    rel = path.relative_to(base).as_posix()
+                except Exception:
+                    continue
+                if _is_link:
+                    # A link entry is recorded, never resolved and never
+                    # skipped: the verifier must see (and refuse) it.
+                    try:
+                        _link_target = os.readlink(path)
+                    except Exception:
+                        _link_target = None
+                    snap[rel] = ("symlink", str(_link_target), None)
+                    continue
+                try:
+                    _is_reg = path.is_file()
+                except Exception:
+                    continue
+                if not _is_reg:
+                    # Directories hold no mergeable content; any other
+                    # non-regular entry (fifo, socket, device) is recorded
+                    # so the verifier sees the file-type change.
+                    try:
+                        _is_dir = path.is_dir()
+                    except Exception:
+                        continue
+                    if _is_dir:
+                        continue
+                    snap[rel] = ("special", None, None)
+                    continue
+                if not _resolved_within(str(path), base):
+                    continue
+                try:
+                    stat = path.stat()
+                except Exception:
+                    continue
+                snap[rel] = (stat.st_size, stat.st_mtime_ns,
+                             _hash_worker_file(path))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return snap
+
+
+def _is_reparse(path):
+    """True for a symlink or any OS reparse point (never follows)."""
+    try:
+        return bool(platforms.reparse_point(str(path)))
+    except Exception:
+        try:
+            return bool(os.path.islink(str(path)))
+        except Exception:
+            return False
+
+
+def _workspace_outside_link(workspace):
+    """Repo-relative path of a link resolving outside *workspace*, else None.
+
+    Pre-dispatch scan: any entry of the shared workspace that is (or
+    passes through) a symlink resolving outside the tree would copy
+    out-of-workspace content into a vendor's private tree, so the
+    dispatch is refused before any worker tree is seeded.  Never raises.
+    """
+    try:
+        base = _realpath_str(workspace) or os.path.abspath(
+            str(workspace or "."))
+    except Exception:
+        return None
+    if not base or not os.path.isdir(base):
+        return None
+    try:
+        for current, dirs, files in os.walk(base, followlinks=False):
+            for name in list(dirs) + list(files):
+                if name == ".git":
+                    continue
+                full = os.path.join(current, name)
+                try:
+                    if not _is_reparse(full):
+                        continue
+                    if not os.path.islink(full) or not _resolved_within(
+                            full, base):
+                        try:
+                            return os.path.relpath(full, base).replace(
+                                os.sep, "/")
+                        except Exception:
+                            return str(full)
+                except Exception:
+                    continue
+    except Exception:
+        return None
+    return None
+
+
+def _copy_tree_checked(base, dest):
+    """Copy *base* to *dest*, preserving Git and safe in-tree symlinks.
+
+    Single pass: every entry is examined with lstat-style calls and acted
+    on immediately, so a path swapped to a link mid-copy is not
+    followed through the copy path (links are recreated, never
+    followed; regular files are opened with O_NOFOLLOW where the OS
+    offers it, and on platforms without it a swap between the check
+    and the open can still race).  Escaping links and
+    non-symlink reparse points refuse the whole copy at the point of
+    copying.  Any failure raises: a partial tree must never satisfy a
+    worker.
+    """
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot create isolated worker tree %r: %s"
+            % (dest, exc))
+    try:
+        real_base = os.path.realpath(base)
+        real_dest = os.path.realpath(dest)
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot resolve an isolated worker tree: %s" % exc)
+    _no_follow = getattr(os, "O_NOFOLLOW", 0)
+    stack = [(base, dest)]
+    while stack:
+        src_dir, out_dir = stack.pop()
+        try:
+            entries = list(os.scandir(src_dir))
+        except Exception as exc:
+            raise MixedJobUnsplittable(
+                "refused: cannot read the shared workspace: %s" % exc)
+        for entry in entries:
+            try:
+                src = entry.path
+                out = os.path.join(out_dir, entry.name)
+                if entry.is_symlink():
+                    try:
+                        target_text = os.readlink(src)
+                    except OSError as exc:
+                        raise MixedJobUnsplittable(
+                            "refused: cannot read link %r: %s"
+                            % (entry.name, exc))
+                    if not _resolved_within(src, real_base):
+                        raise MixedJobUnsplittable(
+                            "refused: workspace link %r resolves outside "
+                            "the workspace" % (entry.name,))
+                    if os.path.isabs(target_text):
+                        rel = os.path.relpath(os.path.realpath(src),
+                                              real_base)
+                        if rel == ".." or rel.startswith(".." + os.sep):
+                            raise MixedJobUnsplittable(
+                                "refused: workspace link %r resolves "
+                                "outside the workspace" % (entry.name,))
+                        target_text = os.path.join(real_dest, rel)
+                    try:
+                        os.symlink(target_text, out)
+                    except (OSError, ValueError) as exc:
+                        raise MixedJobUnsplittable(
+                            "refused: cannot recreate link %r: %s"
+                            % (entry.name, exc))
+                elif _is_reparse(src):
+                    raise MixedJobUnsplittable(
+                        "refused: workspace entry %r is a reparse point "
+                        "that cannot be recreated safely" % (entry.name,))
+                elif entry.is_dir(follow_symlinks=False):
+                    try:
+                        os.makedirs(out, exist_ok=True)
+                    except OSError as exc:
+                        raise MixedJobUnsplittable(
+                            "refused: cannot create directory %r: %s"
+                            % (entry.name, exc))
+                    stack.append((src, out))
+                elif entry.is_file(follow_symlinks=False):
+                    try:
+                        fd = os.open(src, os.O_RDONLY | _no_follow)
+                    except OSError as exc:
+                        raise MixedJobUnsplittable(
+                            "refused: cannot open %r for copy: %s"
+                            % (entry.name, exc))
+                    try:
+                        try:
+                            mode = 0o777 & os.fstat(fd).st_mode
+                        except OSError:
+                            mode = 0
+                        with os.fdopen(fd, "rb") as fin:
+                            fd = None
+                            with open(out, "wb") as fout:
+                                shutil.copyfileobj(fin, fout, 1024 * 256)
+                        if mode:
+                            try:
+                                os.chmod(out, mode)
+                            except OSError:
+                                pass
+                    finally:
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+                else:
+                    raise MixedJobUnsplittable(
+                        "refused: workspace entry %r has an unsupported "
+                        "file type" % (entry.name,))
+            except MixedJobUnsplittable:
+                raise
+            except OSError as exc:
+                raise MixedJobUnsplittable(
+                    "refused: cannot copy workspace entry %r: %s"
+                    % (entry.name, exc))
+
+
+def _copy_workspace_isolated(workspace, dest):
+    """Seed one private worker tree; in-tree links are preserved.
+
+    ``.git`` and symlinks resolving inside the workspace are copied
+    (links are recreated, never dereferenced).  Escaping links and
+    other reparse points refuse the copy at the point of copying.
+    Any copy error raises: a partial tree must never satisfy a
+    worker.  The caller removes the fresh root on failure.
+    """
+    try:
+        base = _realpath_str(workspace) or os.path.abspath(
+            str(workspace or "."))
+    except Exception:
+        raise MixedJobUnsplittable(
+            "refused: cannot resolve the shared workspace")
+    if not base or not os.path.isdir(base):
+        raise MixedJobUnsplittable(
+            "refused: shared workspace is not a directory")
+
+    # Link policy lives in _copy_tree_checked (single pass, checked at
+    # the point of copying); nothing is silently stripped here.
+
+    # The destination is a fresh connector-owned temp root: refuse to
+    # seed into a tree that already holds content.
+    try:
+        if os.path.islink(dest):
+            raise MixedJobUnsplittable(
+                "refused: isolated worker root %r is a link" % (dest,))
+        if os.path.isdir(dest) and os.listdir(dest):
+            raise MixedJobUnsplittable(
+                "refused: isolated worker root %r is not empty" % (dest,))
+    except MixedJobUnsplittable:
+        raise
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot inspect isolated worker root %r: %s"
+            % (dest, exc))
+    try:
+        _copy_tree_checked(base, dest)
+    except MixedJobUnsplittable:
+        raise
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot copy the shared workspace into an "
+            "isolated worker tree: %s" % exc)
+    # Verify the seed: only symlinks resolving inside the new root may
+    # be present (a racing writer could have swapped an entry
+    # mid-copy) and every entry must resolve inside the new root.
+    try:
+        for current, dirs, files in os.walk(dest, followlinks=False):
+            for name in list(dirs) + list(files):
+                full = os.path.join(current, name)
+                try:
+                    if _is_reparse(full):
+                        if not os.path.islink(full) or not _resolved_within(
+                                full, dest):
+                            raise MixedJobUnsplittable(
+                                "refused: isolated worker tree seed "
+                                "contains a link or escape at %r" % (name,))
+                    elif not _resolved_within(full, dest):
+                        raise MixedJobUnsplittable(
+                            "refused: isolated worker tree seed contains "
+                            "an escape at %r" % (name,))
+                except MixedJobUnsplittable:
+                    raise
+                except Exception:
+                    raise MixedJobUnsplittable(
+                        "refused: cannot verify isolated worker tree "
+                        "seed at %r" % (name,))
+    except MixedJobUnsplittable:
+        raise
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot verify isolated worker tree seed: %s" % exc)
+
+
+def _session_log_rels(entries, root):
+    """Root-relative rels for adapter-reported session log paths."""
+    rels = set()
+    try:
+        base = _realpath_str(root)
+    except Exception:
+        return rels
+    for entry in entries or []:
+        try:
+            text = str(entry or "")
+            if not text or os.path.isabs(text):
+                candidate = os.path.realpath(text) if os.path.isabs(
+                    text) else os.path.realpath(
+                        os.path.join(str(root or "."), text))
+            else:
+                candidate = os.path.realpath(
+                    os.path.join(str(root or "."), text))
+            if base and (candidate == base
+                         or candidate.startswith(base + os.sep)):
+                rels.add(os.path.relpath(candidate, base).replace(
+                    os.sep, "/"))
+        except Exception:
+            continue
+    return rels
+
+
+def _merge_worker_files(worker_root, rels, workspace):
+    """Copy a worker's APPROVED files into the shared workspace.
+
+    Only *rels* (the worker's verified own-assignment fresh files) are
+    copied; everything else the worker produced stays in its private
+    tree.  Every source and destination resolves inside its own tree
+    (no symlink escape, no absolute paths).  The final destination
+    itself -- not just its nearest existing ancestor -- must resolve
+    inside the workspace: a pre-existing destination symlink pointing
+    outside is refused instead of followed.  Returns ``(copied,
+    failed)``: sorted rels actually copied, and sorted approved rels
+    that could not be applied (a restore that itself fails appends a
+    ``rollback-failed:<rel>`` entry next to the original failure).
+    A non-empty *failed* list fails the
+    worker (see ``_dispatch_mixed_workers``): approved changes must
+    either land completely or not at all.
+    """
+    copied = []
+    failed = []
+    try:
+        root_real = _realpath_str(worker_root)
+        main_real = _realpath_str(workspace)
+    except Exception:
+        return sorted(copied), sorted(str(r or "") for r in (rels or []))
+    if not root_real or not main_real:
+        return sorted(copied), sorted(str(r or "") for r in (rels or []))
+    # Atomicity journal: every applied copy records its pre-merge
+    # original (staged under a temp backup dir) so a failed merge
+    # rolls back instead of leaving earlier copies behind.
+    _applied = []
+    try:
+        import tempfile as _tempfile_mod
+        _backup_dir = _tempfile_mod.mkdtemp(prefix="cfm-merge-")
+    except Exception:
+        _backup_dir = None
+    for rel in rels or []:
+        text = str(rel or "").replace("\\", "/")
+        if not text or os.path.isabs(text) or text.startswith(
+                ("../", "./", "/")):
+            failed.append(text or str(rel or ""))
+            continue
+        try:
+            src = os.path.join(root_real, *text.split("/"))
+            if os.path.islink(src) or not _resolved_within(src, root_real):
+                failed.append(text)
+                continue
+            if not os.path.isfile(src):
+                failed.append(text)
+                continue
+            dst = os.path.join(main_real, *text.split("/"))
+            parent = os.path.dirname(dst) or main_real
+            probe = parent
+            while probe and not os.path.lexists(probe):
+                probe = os.path.dirname(probe)
+            if not _resolved_within(probe or main_real, main_real):
+                failed.append(text)
+                continue
+            _new_parents = []
+            _probe_parent = parent
+            while (_probe_parent and _probe_parent != main_real
+                    and not os.path.lexists(_probe_parent)):
+                _new_parents.append(_probe_parent)
+                _probe_parent = os.path.dirname(_probe_parent)
+            try:
+                os.makedirs(parent, exist_ok=True)
+            except Exception:
+                failed.append(text)
+                continue
+            if not _resolved_within(parent, main_real):
+                failed.append(text)
+                continue
+            # The destination itself must resolve inside the workspace:
+            # a pre-existing symlink at *dst* (or a symlink component
+            # swapped in by a racing writer) would otherwise make copy2
+            # follow it outside the tree.
+            if os.path.lexists(dst) and (
+                    os.path.islink(dst)
+                    or not _resolved_within(dst, main_real)):
+                failed.append(text)
+                continue
+            # Stage the pre-merge original (if any) before overwriting.
+            _dst_backup = None
+            _dst_created = None
+            try:
+                if (os.path.lexists(dst) and not os.path.islink(dst)
+                        and not os.path.isdir(dst)):
+                    _dst_backup = os.path.join(
+                        _backup_dir, *text.split("/"))
+                    os.makedirs(os.path.dirname(_dst_backup),
+                                exist_ok=True)
+                    shutil.copy2(dst, _dst_backup)
+                elif not os.path.lexists(dst):
+                    _dst_created = dst
+                elif os.path.isdir(dst) and not os.path.islink(dst):
+                    # A file rel colliding with a pre-existing directory
+                    # is refused: copying *into* the directory would
+                    # create dst/basename -- possibly overwriting an
+                    # unrelated file that rollback would then delete
+                    # instead of restore.  Fail closed.
+                    failed.append(text)
+                    continue
+            except Exception:
+                failed.append(text)
+                continue
+            try:
+                shutil.copy2(src, dst)
+            except Exception:
+                # A truncating copy that raises must not destroy the
+                # staged original: restore it now (or drop the partial
+                # new file), mirroring the resolve-failure path below.
+                # The rel stays out of _applied: nothing net landed.
+                try:
+                    if _dst_backup is not None:
+                        try:
+                            os.makedirs(
+                                os.path.dirname(dst) or main_real,
+                                exist_ok=True)
+                        except Exception:
+                            pass
+                        shutil.copy2(_dst_backup, dst)
+                    elif (_dst_created is not None and os.path.lexists(
+                            _dst_created)):
+                        os.unlink(_dst_created)
+                except Exception as _exc:
+                    try:
+                        import sys as _sys_mod
+                        print("[deepseek-mcp] warning: merge rollback "
+                              "incomplete for %r: %s" % (dst, _exc),
+                              file=_sys_mod.stderr)
+                    except Exception:
+                        pass
+                    failed.append("rollback-failed:" + text)
+                for _created_parent in _new_parents:
+                    try:
+                        os.rmdir(_created_parent)
+                    except Exception:
+                        pass
+                failed.append(text)
+                continue
+            if not _resolved_within(dst, main_real):
+                try:
+                    if _dst_backup is not None:
+                        try:
+                            os.makedirs(
+                                os.path.dirname(dst) or main_real,
+                                exist_ok=True)
+                        except Exception:
+                            pass
+                        shutil.copy2(_dst_backup, dst)
+                    elif (_dst_created is not None and os.path.lexists(
+                            _dst_created)):
+                        os.unlink(_dst_created)
+                except Exception as _exc:
+                    try:
+                        import sys as _sys_mod
+                        print("[deepseek-mcp] warning: merge rollback "
+                              "incomplete for %r: %s" % (dst, _exc),
+                              file=_sys_mod.stderr)
+                    except Exception:
+                        pass
+                    failed.append("rollback-failed:" + text)
+                for _created_parent in _new_parents:
+                    try:
+                        os.rmdir(_created_parent)
+                    except Exception:
+                        pass
+                failed.append(text)
+                continue
+            _applied.append((dst, _dst_created, _dst_backup,
+                               _new_parents))
+            copied.append(text)
+        except Exception:
+            failed.append(text)
+            continue
+    if failed:
+        # Atomic merge: roll every applied copy back (staged originals
+        # restored, created files removed) so a failed merge leaves
+        # nothing behind in the shared workspace.
+        for _dst, _dst_created, _dst_backup, _new_parents in reversed(
+                _applied):
+            try:
+                if _dst_backup is not None:
+                    # Never restore through a link: a symlink swapped in
+                    # at _dst after the copy would make copy2 write
+                    # through it (possibly outside the workspace).  An
+                    # unlink failure skips the restore and warns below
+                    # instead of writing through the link.
+                    if os.path.islink(_dst):
+                        os.unlink(_dst)
+                    try:
+                        os.makedirs(os.path.dirname(_dst) or main_real,
+                                    exist_ok=True)
+                    except Exception:
+                        pass
+                    shutil.copy2(_dst_backup, _dst)
+                elif (_dst_created is not None and os.path.lexists(
+                        _dst_created)):
+                    os.unlink(_dst_created)
+            except Exception as _exc:
+                try:
+                    import sys as _sys_mod
+                    print("[deepseek-mcp] warning: merge rollback "
+                          "incomplete for %r: %s" % (_dst, _exc),
+                          file=_sys_mod.stderr)
+                except Exception:
+                    pass
+                try:
+                    _rel = os.path.relpath(_dst, main_real)
+                except Exception:
+                    _rel = "unknown"
+                failed.append(
+                    "rollback-failed:" + str(_rel).replace("\\", "/"))
+            for _created_parent in _new_parents:
+                try:
+                    os.rmdir(_created_parent)
+                except Exception:
+                    pass
+        copied = []
+    try:
+        if _backup_dir is not None:
+            shutil.rmtree(_backup_dir, ignore_errors=True)
+    except Exception:
+        pass
+    return sorted(copied), sorted(set(failed))
+
+
+def _worker_evidence_rels(worker):
+    """Per-vendor crosscheck evidence rels for *worker* (usually one).
+
+    A mixed-team worker is contracted to write its evidence to its own
+    ``CROSSCHECK.<vendor>.json`` (never the shared file): that file is
+    part of its assignment cover -- it satisfies verification, never
+    counts as foreign, and merges -- without excusing missing slices
+    (the missing-slice check below still uses the slice write set).
+    Never raises.
+    """
+    try:
+        vendor = _mixed_worker_vendor(worker)
+    except Exception:
+        return []
+    try:
+        name = crosscheck_mod.vendor_artifact_name(vendor)
+    except Exception:
+        return []
+    try:
+        text = str(name or "").replace("\\", "/")
+        if not text or os.path.isabs(text):
+            return []
+        return [text]
+    except Exception:
+        return []
+
+
+def _worker_own_fresh(worker, workspace=None, baseline=None):
+    """Fresh rels in *workspace* covered by the worker's OWN assignment.
+
+    Shared by verification and the approved-files merge so both judge
+    the same per-worker diff.  The cover set is the slice write set
+    plus the worker's own per-vendor evidence file (see
+    :func:`_worker_evidence_rels`).
+    """
+    own = []
+    for sl in (worker or {}).get("slices") or []:
+        own.extend(slice_write_set(sl))
+    try:
+        cover = list(own) + _worker_evidence_rels(worker)
+    except Exception:
+        cover = list(own)
+    try:
+        current = _snapshot_worker_files(workspace)
+    except Exception:
+        return [], own
+    base_map = baseline if isinstance(baseline, dict) else {}
+    fresh = sorted(
+        rel for rel, sig in current.items()
+        if base_map.get(rel) != sig)
+    return (sorted(
+        rel for rel in fresh
+        if any(not os.path.isabs(str(path))
+               and _paths_overlap(path, rel) for path in cover)), own)
+
+
+def _verify_worker_writes(worker, result, workspace=None, baseline=None):
+    """Problems with the worker's OWN assignment; [] when it produced.
+
+    The check runs per worker against that worker's PRIVATE tree (see
+    ``_dispatch_mixed_workers``) and its dispatch-time *baseline*
+    snapshot.  A worker fails when (a) an assigned path is still missing
+    from its own tree, (b) none of its assigned paths is fresh since
+    dispatch, or (c) it produced fresh files OUTSIDE its assignment
+    (another slice's files, unassigned files, or a symlink escape):
+    pre-existing files count for nothing, and a sibling's output is
+    invisible from inside a private tree.  Freshness is attributed
+    through the worker's OWN assignment (a directory entry covers the
+    fresh files under it).  Absolute or workspace-escaping entries
+    cannot survive ``_validate_partition``; they are still skipped
+    defensively here.  Adapter session logs and tooling noise never
+    count as foreign writes.  Returns human-readable problem strings
+    (empty means verified).
+    """
+    problems = []
+    try:
+        base = Path(workspace or ".")
+    except Exception:
+        return []
+    try:
+        own_fresh, own = _worker_own_fresh(
+            worker, workspace=workspace, baseline=baseline)
+    except Exception:
+        own_fresh, own = [], []
+    if not own_fresh:
+        assigned = ", ".join(own[:8]) or "(none)"
+        problems.append("worker wrote nothing new in its assignment "
+                        "during dispatch (assigned: %s)" % assigned)
+    for path in own:
+        if os.path.isabs(str(path)):
+            continue
+        try:
+            if not (base / path).exists():
+                problems.append("assigned file missing: %s" % path)
+        except Exception:
+            continue
+    # Deletions are invisible to the freshness check above (a removed
+    # file is simply absent from the current snapshot): any baseline
+    # file covered by the worker's OWN assignment that no longer
+    # exists fails verification.  A same-size/same-mtime rewrite is
+    # caught by the content hash in the snapshot signature.
+    try:
+        base_map = baseline if isinstance(baseline, dict) else {}
+        current_rels = set(
+            _snapshot_worker_files(workspace).keys())
+        for rel, sig in base_map.items():
+            if rel in current_rels:
+                continue
+            if any(not os.path.isabs(str(path))
+                   and _paths_overlap(path, rel) for path in own):
+                problems.append("assigned file deleted: %s" % rel)
+            else:
+                # A baseline file the worker deleted outside its own
+                # assignment is a foreign deletion, not a non-event.
+                problems.append(
+                    "worker deleted file outside its assignment: %s" % rel)
+    except Exception:
+        pass
+    reported_logs = []
+    try:
+        if isinstance(result, dict):
+            reported_logs = list(result.get("session_logs") or [])
+            # Adapter-owned files the worker did not author (long-prompt
+            # files the adapters write into the workspace): never
+            # foreign, never satisfying, never merged.
+            reported_logs.extend(result.get("owned_files") or [])
+    except Exception:
+        reported_logs = []
+    try:
+        log_rels = _session_log_rels(reported_logs, workspace)
+    except Exception:
+        log_rels = set()
+    try:
+        current = _snapshot_worker_files(workspace)
+    except Exception:
+        current = {}
+    try:
+        base_map = baseline if isinstance(baseline, dict) else {}
+        fresh = sorted(
+            rel for rel, sig in current.items()
+            if base_map.get(rel) != sig)
+    except Exception:
+        fresh = []
+    # The foreign-write cover matches verification and merge: slices
+    # plus the worker's own per-vendor evidence file (a neighbouring
+    # vendor's evidence file stays foreign -- each vendor writes only
+    # its own).
+    try:
+        cover = list(own) + _worker_evidence_rels(worker)
+    except Exception:
+        cover = list(own)
+    # File types are verified, not skipped: any fresh link or special
+    # entry is refused even when it sits inside the assignment (a link
+    # must never satisfy an assignment or smuggle a merge).  No noise
+    # or session-log exemption applies here: adapters never author
+    # links or special files, so a dotfile link is an attack, not
+    # trash (R4A5 R3 B3).
+    for rel in fresh:
+        try:
+            kind = (current.get(rel) or (None,))[0]
+        except Exception:
+            continue
+        if kind not in ("symlink", "special"):
+            continue
+        if kind == "symlink":
+            problems.append("worker created symlink: %s" % rel)
+        else:
+            problems.append("worker created special file: %s" % rel)
+    foreign = sorted(
+        rel for rel in fresh
+        if rel not in log_rels and not _is_noise_rel(rel) and not any(
+            not os.path.isabs(str(path)) and _paths_overlap(path, rel)
+            for path in cover))
+    for rel in foreign[:8]:
+        problems.append("worker wrote outside its assignment: %s" % rel)
+    return sorted(set(problems))
+
+
+def _slice_path_escapes_workspace(path, workspace):
+    """True when a repo-relative write-set *path* escapes *workspace*.
+
+    Lexical check only (no filesystem access): the joined absolute path is
+    normalised and must stay inside the workspace root.  Absolute entries
+    are handled by the caller (they are never repo-relative); ``..``
+    entries that climb above the root escape.
+    """
+    try:
+        root = os.path.abspath(str(workspace or "."))
+    except Exception:
+        return False
+    joined = os.path.normpath(os.path.join(root, str(path or "")))
+    return joined != root and not joined.startswith(root + os.sep)
+
+
+def _validate_partition(slices, workspace=None):
+    """Error string when *slices* cannot partition the work, else None.
+
+    Write sets are repo-relative by contract: an absolute entry, or a
+    relative entry that escapes *workspace* (``..`` climbing above the
+    root), fails the partition with ``MixedJobUnsplittable`` at the
+    caller instead of verifying vacuously after dispatch.
+    """
+    if not slices:
+        return "no slices"
+    names = [str(s.get("name")) if isinstance(s, dict) else str(s)
+             for s in slices]
+    if len(set(names)) != len(names):
+        return "duplicate slice names %s" % names
+    missing = [n for n, sl in zip(names, slices)
+               if isinstance(sl, dict) and not slice_write_set(sl)]
+    if missing:
+        return ("slice(s) %s have no write set; disjointness cannot be "
+                "proven" % missing)
+    for name, sl in zip(names, slices):
+        for path in slice_write_set(sl):
+            if os.path.isabs(str(path)):
+                return ("slice %s has an absolute write-set path %r: write "
+                        "sets are repo-relative and must stay inside the "
+                        "workspace" % (name, path))
+            if workspace is not None and _slice_path_escapes_workspace(
+                    path, workspace):
+                return ("slice %s has a write-set path %r that escapes the "
+                        "workspace: refusing to dispatch" % (name, path))
+            # A lexical pass is not enough: a repo-relative entry that is
+            # (or passes through) a symlink resolving outside the
+            # workspace would verify and merge through the link.  Refuse
+            # it here, before any worker tree is seeded.
+            if workspace is not None:
+                try:
+                    root = os.path.abspath(str(workspace))
+                    target = os.path.join(root, str(path or ""))
+                    # Walk the full path AND every ancestor down to the
+                    # root: a write-set entry passing THROUGH a symlink
+                    # (extlink/evil.txt with extlink -> /outside) must
+                    # refuse even when the leaf itself does not exist
+                    # yet -- lexists on the leaf alone misses it (R7-F2).
+                    # Non-existent plain paths still accept (the worker
+                    # may legitimately create them as directories) and
+                    # in-tree links keep accepting below.
+                    _probe = target
+                    _refuse_escape = False
+                    while (_probe != root
+                            and _probe.startswith(root + os.sep)):
+                        if (os.path.lexists(_probe)
+                                and not _resolved_within(_probe, root)):
+                            _refuse_escape = True
+                            break
+                        _parent = os.path.dirname(_probe)
+                        if _parent == _probe:
+                            break
+                        _probe = _parent
+                    if _refuse_escape:
+                        return ("slice %s has a write-set path %r that "
+                                "resolves outside the workspace (symlink "
+                                "escape): refusing to dispatch"
+                                % (name, path))
+                except Exception:
+                    pass
+    if not write_sets_disjoint(slices):
+        return "write sets overlap between slices %s" % names
+    return None
+
+
+def _parse_plan_slices(text):
+    """Extract a PLAN.json-shaped ``{"slices": [...]}`` from planner output."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    obj = None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+            except ValueError:
+                obj = None
+    if not isinstance(obj, dict):
+        return []
+    slices = obj.get("slices") or obj.get("SLICES") or []
+    return [s for s in slices if isinstance(s, dict)]
+
+
+def _write_plan_json(workspace, slices):
+    """Persist PLAN.json BEFORE dispatch so both workers see one partition."""
+    plan = {"slices": [
+        {"name": (s.get("name") if isinstance(s, dict) else s) or "s%d" % (i + 1),
+         "goal": (s.get("goal") if isinstance(s, dict) else "") or "",
+         "write_set": slice_write_set(s)}
+        for i, s in enumerate(slices or [])]}
+    Path(workspace).joinpath("PLAN.json").write_text(
+        json.dumps(plan, indent=2))
+    return plan
+
+
+def _load_workspace_slices(workspace):
+    """Slices already on disk (PLAN.json or SLICES file), else []."""
+    base = Path(workspace or ".")
+    try:
+        pj = base / "PLAN.json"
+        if pj.exists():
+            data = json.loads(pj.read_text())
+            sl = data.get("slices") or data.get("SLICES") or []
+            if sl and all(isinstance(s, (dict, str)) for s in sl):
+                return list(sl)
+        sf = base / "SLICES"
+        if sf.exists():
+            return [ln.strip() for ln in sf.read_text().splitlines()
+                    if ln.strip()]
+    except Exception:
+        return []
+    return []
+
+
+def _default_slice_planner(cfg, workspace, task, workers, exec_kwargs):
+    """One cheap planning call that returns PLAN.json-shaped text."""
+    prompt = (
+        "You are planning a parallel build with %d vendor workers.\n"
+        "Split the task below into exactly %d slices with DISJOINT write "
+        "sets (no file may appear in two slices).\n"
+        "Respond with ONLY JSON: "
+        '{"slices": [{"name": "s1", "goal": "...", '
+        '"write_set": ["path", ...]}, ...]}\n\nTASK:\n%s'
+        % (len(workers), len(workers), task))
+    res = _execute_once(
+        cfg, workspace, prompt, label="slice-planner",
+        limit=exec_kwargs.get("limit"),
+        add_dirs=exec_kwargs.get("add_dirs"),
+        transport_name=exec_kwargs.get("transport_name"),
+        cancel_check=exec_kwargs.get("cancel_check"),
+        model_spec=exec_kwargs.get("model_spec"),
+        contributor_ok=exec_kwargs.get("contributor_ok"),
+        role="builder")
+    return (res or {}).get("answer") or ""
+
+
+def _resolve_partition(cfg, workspace, task, workers, run, slices, exec_kwargs):
+    """Resolve the disjoint slice partition BEFORE any worker thread starts.
+
+    Order: explicit/lead slices -> workspace PLAN.json/SLICES -> one cheap
+    planning call (``exec_kwargs["slice_planner"]`` or the default) that
+    writes PLAN.json with disjoint write sets.  Raises
+    ``MixedJobUnsplittable`` when no disjoint split exists — the caller must
+    refuse the mixed job instead of handing every worker the whole task.
+    """
+    if slices is None:
+        rs = (run or {}).get("slices")
+        if isinstance(rs, dict):
+            # run["slices"] may be the slices_mod.inspect() dict (harness.py:1141)
+            rs = rs.get("slices")
+        slices = list(rs or [])
+        if not slices:
+            slices = _load_workspace_slices(workspace)
+    slices = [s for s in (slices or []) if s]
+    if _validate_partition(slices, workspace=workspace) is None:
+        return slices
+    planner = (exec_kwargs or {}).pop("slice_planner", None)
+    if planner is None:
+        planner = (lambda: _default_slice_planner(
+            cfg, workspace, task, workers, exec_kwargs or {}))
+    try:
+        planned = _parse_plan_slices(planner())
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: mixed job cannot be split into slices with disjoint "
+            "write sets (slice planning call failed: %s); refusing to "
+            "dispatch duplicate work" % (exc,))
+    err = _validate_partition(planned, workspace=workspace)
+    if err is not None:
+        raise MixedJobUnsplittable(
+            "refused: mixed job cannot be split into slices with disjoint "
+            "write sets (%s); refusing to dispatch duplicate work" % err)
+    try:
+        _write_plan_json(workspace, planned)
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: mixed job cannot be split into slices with disjoint "
+            "write sets (could not write PLAN.json: %s); refusing to "
+            "dispatch duplicate work" % (exc,))
+    return planned
+
+
+class VendorProcessRegistry:
+    """Track per-vendor worker processes for mixed-team jobs (3.15.1 A.3).
+
+    (a) ``status()`` shows each worker (vendor, agents, last tool).
+    (b) ``cancel_all()`` stops BOTH process trees.
+    (c) ``resume_args()`` yields per-worker resume handles (MiMo uses ``-s``).
+    (d) ``record_failure()`` records a failure without killing the survivor.
+    (e) ``usage_totals()`` records per-vendor usage/cost.
+    """
+
+    def __init__(self):
+        self._workers = {}
+
+    def register(self, key, vendor, agents, proc=None, checkpoint=None,
+                 session_id=None, concurrency_limit=None):
+        self._workers[str(key)] = {
+            "vendor": str(vendor or "dsh"), "agents": int(agents or 1),
+            "requested_vendor": str(vendor or "dsh"),
+            "executed_vendor": None,
+            "proc": proc, "last_tool": None, "status": "registered",
+            "checkpoint": checkpoint, "session_id": session_id,
+            "failure": None,
+            "concurrency_limit": concurrency_limit,
+            "usage": {"tokens_in": 0, "tokens_out": 0,
+                      "estimated_cost_usd": 0.0, "cost_known": True},
+        }
+
+    def attach_proc(self, key, proc):
+        """Late-bind the live Popen (mixed workers spawn inside a thread)."""
+        w = self._workers.get(str(key))
+        if w is not None:
+            w["proc"] = proc
+
+    def detach_proc(self, key):
+        """Forget a finished worker's Popen: registrations must not survive
+        exit, or a later cancel would re-verify (and possibly re-signal)
+        a dead entry whose pid the OS may already have reused."""
+        try:
+            w = self._workers.get(str(key))
+            if w is not None:
+                w["proc"] = None
+        except Exception:
+            pass
+
+    def status(self):
+        """(a) Live status: each worker's vendor, agents, last tool."""
+        return [
+            {"key": k, "vendor": w["vendor"], "agents": w["agents"],
+             "last_tool": w["last_tool"], "status": w["status"],
+             "requested_vendor": w.get("requested_vendor"),
+             "executed_vendor": w.get("executed_vendor"),
+             "failure": w["failure"],
+             "concurrency_limit": w.get("concurrency_limit")}
+            for k, w in self._workers.items()
+        ]
+
+    def cancel_all(self):
+        """(b) Cancel stops BOTH process trees."""
+        cancelled = []
+        for key, w in self._workers.items():
+            proc = w.get("proc")
+            if proc is not None:
+                # Snapshot the descendant tree BEFORE any signal: the mimo
+                # node wrapper's vendor binary may live in its own process
+                # group (invisible to killpg) and reparents to launchd/init
+                # once the leader dies.  The shared tree-kill then reaches a
+                # grandchild that escaped into its own group/session; the
+                # group-leadership guard and SIGTERM->SIGKILL grace live in
+                # one place.  Windows has no pgid/killpg; taskkill /T /F
+                # owns the tree there.
+                doomed = []
+                try:
+                    fn = getattr(platforms, "descendant_pids", None)
+                    if fn is not None:
+                        doomed = [p for p in (fn(getattr(proc, "pid", None))
+                                              or [])
+                                  if p and p != os.getpid()]
+                except Exception:
+                    doomed = []
+                try:
+                    if os.name == "nt":
+                        platforms.terminate_tree(
+                            getattr(proc, "pid", None),
+                            timeout=max(1.0, float(STOP_GRACE_SECONDS)))
+                    else:
+                        platforms.kill_tree(
+                            getattr(proc, "pid", None),
+                            grace=STOP_GRACE_SECONDS,
+                            alive=(lambda _pid, _p=proc:
+                                   _p.poll() is None),
+                            descendants=doomed)
+                except Exception:
+                    pass
+                try:
+                    # Belt and suspenders for Popen-like objects (and the
+                    # unit-test fakes): the pid-level tree-kill above does
+                    # not call back into the handle itself.
+                    term = getattr(proc, "terminate", None)
+                    if callable(term):
+                        term()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=STOP_GRACE_SECONDS)
+                except Exception:
+                    pass
+            w["status"] = "cancelled"
+            cancelled.append(key)
+        return cancelled
+
+    def resume_args(self):
+        """(c) Per-worker resume handles; MiMo resumes with ``-s``.
+
+        Every worker exposes its live ``session_id`` (and
+        ``transport_session_id`` when the adapter reports one) so resume
+        restores each worker from its own session, not just MiMo's.
+        """
+        out = []
+        for key, w in self._workers.items():
+            item = {"key": key, "vendor": w["vendor"],
+                    "checkpoint": w.get("checkpoint")}
+            if w["vendor"] == "mimo":
+                item["session_flag"] = "-s"
+            if w.get("session_id"):
+                item["session_id"] = w.get("session_id")
+            if w.get("transport_session_id"):
+                item["transport_session_id"] = w.get("transport_session_id")
+            out.append(item)
+        return out
+
+    def record_failure(self, key, error):
+        """(d) One worker failing does NOT kill the other."""
+        w = self._workers.get(str(key))
+        if w is not None:
+            w["status"] = "failed"
+            w["failure"] = str(error)
+
+    def survivors(self):
+        """Workers still able to run after a sibling failed."""
+        return [k for k, w in self._workers.items()
+                if w["status"] not in ("failed", "cancelled", "done")]
+
+    def record_usage(self, key, tokens_in=0, tokens_out=0, cost=None):
+        """(e) Per-vendor usage/cost and limits recorded.
+
+        A non-numeric cost (a subscription label such as Codex's
+        ``"subscription"``) is kept verbatim instead of crashing the
+        merge; dollar sums skip it downstream.
+        """
+        w = self._workers.get(str(key))
+        if w is None:
+            return
+        w["usage"]["tokens_in"] += int(tokens_in or 0)
+        w["usage"]["tokens_out"] += int(tokens_out or 0)
+        if cost is None:
+            w["usage"]["cost_known"] = False
+            return
+        try:
+            w["usage"]["estimated_cost_usd"] = (
+                float(w["usage"]["estimated_cost_usd"]) + float(cost))
+        except (TypeError, ValueError):
+            # Either side is a subscription label: keep a label (never a
+            # mix of label + dollars), preferring the incoming one.
+            w["usage"]["estimated_cost_usd"] = cost
+            w["usage"]["cost_known"] = True
+
+    def usage_totals(self):
+        """(e) Per-vendor usage/cost + concurrency limits snapshot."""
+        return {
+            key: {"vendor": w["vendor"], "agents": w["agents"],
+                  "usage": dict(w["usage"]),
+                  "requested_vendor": w.get("requested_vendor"),
+                  "executed_vendor": w.get("executed_vendor"),
+                  "executed": w.get("executed_vendor") not in (None, "unknown"),
+                  "concurrency_limit": w.get("concurrency_limit")}
+            for key, w in self._workers.items()
+        }
+
+
+def _mixed_worker_vendor(worker):
+    """Canonical vendor key (``mimo``/``muse``/``codex``/``dsh``) for a worker."""
+    text = str((worker or {}).get("vendor")
+               or (worker or {}).get("provider") or "dsh").strip().lower()
+    if "mimo" in text or "xiaomi" in text:
+        return "mimo"
+    if "muse" in text or "meta" in text:
+        return "muse"
+    if "codex" in text:
+        return "codex"
+    return "dsh"
+
+
+def _is_executable_file(path):
+    """True when *path* names an existing executable file (never raises).
+
+    Windows has no POSIX execute bit: a regular file with an executable
+    suffix counts there.
+    """
+    try:
+        candidate = str(path or "").strip()
+        if not candidate or not os.path.isfile(candidate):
+            return False
+        if os.access(candidate, os.X_OK):
+            return True
+        if os.name == "nt":
+            return os.path.splitext(candidate)[1].lower() in (
+                ".exe", ".cmd", ".bat", ".com", ".ps1")
+        return False
+    except Exception:
+        return False
+
+
+def _mixed_worker_target(cfg, worker, exec_kwargs=None):
+    """Independent ``(target, transport, dsh_bin, force_dsh)`` for one mixed worker.
+
+    Every worker resolves its OWN target from its own provider — never the
+    global builder target: MiMo/Muse/Codex workers build their worker target
+    (own default model), and the dsh entry keeps the default path (the dsh
+    default model is resolved downstream) unless the job level already
+    carries a dsh target.  A job-level worker target is never inherited by
+    the dsh entry.  The dsh entry also resolves the real dsh binary: the
+    first configured ``dsh_bin`` candidate that is an actual executable
+    file is kept (name-based filtering cannot tell a supported wrapper
+    from a foreign binary), a configured-but-unusable ``dsh_bin`` refuses
+    the dispatch with ``MixedJobUnsplittable``, and ``force_dsh`` pins
+    the entry to the dsh executor so ``_execute_once`` never re-routes it
+    through another worker's adapter via the config fallback.
+    """
+    vendor = _mixed_worker_vendor(worker)
+    if vendor == "mimo":
+        return model_policy.build_mimo_target(cfg), "mimo", None, False
+    if vendor == "muse":
+        return model_policy.build_muse_target(cfg), "muse", None, False
+    if vendor == "codex":
+        return model_policy.build_codex_target(cfg), "codex", None, False
+    # dsh entry: resolve the REAL dsh default target explicitly, never
+    # the job-level target.  ``None`` would fall back to
+    # ``resolve_target(cfg)`` inside ``_execute_once``, which honours the
+    # global builder target — with a Muse/Codex/MiMo builder that
+    # misroutes the dsh entry into another worker's binary even when a
+    # dsh binary is supplied.  A carried job-level target is honoured only
+    # when it already names dsh (the target check runs before ``dsh_bin``
+    # in ``_execute_once``, so only an explicit dsh target keeps this
+    # entry on the dsh binary).
+    target = None
+    try:
+        carried = (exec_kwargs or {}).get("model_spec")
+    except Exception:
+        carried = None
+    carried_is_dsh = False
+    if carried is not None:
+        try:
+            carried_vendor = _mixed_worker_vendor(
+                {"vendor": _spec_field(carried, "vendor"),
+                 "provider": _spec_field(carried, "provider")})
+            carried_is_dsh = (carried_vendor == "dsh")
+        except Exception:
+            carried_is_dsh = False
+    if carried_is_dsh:
+        target = carried
+    else:
+        try:
+            dsh_provider = _cfg_value(
+                cfg, "dsh_provider", "") or model_policy.DEFAULT_PROVIDER
+            dsh_model = _cfg_value(
+                cfg, "dsh_model", "") or model_policy.DEFAULT_MODEL
+            target = _resolve_target(
+                cfg, provider=dsh_provider, model=dsh_model,
+                source="mixed-dsh-default")
+        except Exception:
+            target = None
+    dsh_bin = None
+    broken = []
+    try:
+        candidates = []
+        if isinstance(exec_kwargs, dict) and exec_kwargs.get("dsh_bin"):
+            candidates.append(str(exec_kwargs.get("dsh_bin") or ""))
+        for getter in (lambda: cfg.get("dsh_bin"),
+                       lambda: getattr(cfg, "dsh_bin", "")):
+            try:
+                candidates.append(str(getter() or ""))
+            except Exception:
+                continue
+        for cand in candidates:
+            cand = cand.strip()
+            if not cand:
+                continue
+            if _is_executable_file(cand):
+                dsh_bin = cand
+                break
+            broken.append(cand)
+    except Exception:
+        dsh_bin = None
+    if dsh_bin is None and broken:
+        # A dsh binary was explicitly configured but none of the
+        # candidates is usable: refuse instead of silently returning a
+        # None bin that the config fallback would re-route into another
+        # worker's adapter.
+        raise MixedJobUnsplittable(
+            "refused: mixed dsh worker has no usable dsh executable "
+            "(configured dsh_bin %s is not an executable file)"
+            % (broken[0],))
+    transport = None
+    if isinstance(exec_kwargs, dict):
+        transport = (exec_kwargs.get("transport_name") or None)
+    return target, transport, dsh_bin, True
+
+
+def _prompt_vendor_for_target(cfg, target):
+    """Vendor word for prompt building: ``mimo``/``muse``/``codex`` keep native
+    instructions; every other target keeps the dsh wording."""
+    try:
+        if _is_mimo_execution(cfg, target=target):
+            return "mimo"
+    except Exception:
+        pass
+    try:
+        if _is_muse_execution(cfg, target=target):
+            return "muse"
+    except Exception:
+        pass
+    try:
+        if _is_codex_execution(cfg, target=target):
+            return "codex"
+    except Exception:
+        pass
+    return "dsh"
+
+
+def _crosscheck_mixed_vendors(run):
+    """Distinct canonical vendors of a mixed job, else [].
+
+    A mixed job has two or more vendor workers (brief 3.15.1 A.2); a
+    single-vendor run (or a run without a worker list) is not mixed and
+    keeps the single-environment crosscheck path.
+    """
+    vendors = []
+    try:
+        workers = run.get("workers") or []
+    except Exception:
+        return []
+    for w in workers:
+        if not isinstance(w, dict):
+            continue
+        try:
+            vendor = _mixed_worker_vendor(w)
+        except Exception:
+            continue
+        if vendor not in vendors:
+            vendors.append(vendor)
+    return vendors if len(vendors) >= 2 else []
+
+
+def _crosscheck_assignment_cover(run):
+    """Per-vendor write-set unions from persisted mixed assignments.
+
+    Returns ``[(vendor, agents, [paths])]``; workers without persisted
+    slices contribute nothing (legacy records predate assignment
+    persistence and cannot do vendor affinity).
+    """
+    cover = []
+    try:
+        workers = run.get("workers") or []
+    except Exception:
+        return []
+    for w in workers:
+        if not isinstance(w, dict):
+            continue
+        try:
+            vendor = _mixed_worker_vendor(w)
+        except Exception:
+            continue
+        paths = []
+        for sl in w.get("slices") or []:
+            try:
+                paths.extend(slice_write_set(sl))
+            except Exception:
+                continue
+        if paths:
+            try:
+                agents = int(w.get("agents") or 1)
+            except (TypeError, ValueError):
+                agents = 1
+            cover.append((vendor, agents, paths))
+    return cover
+
+
+def _crosscheck_part_paths(part):
+    """Candidate file paths of one crosscheck part row."""
+    files = []
+    try:
+        items = part if isinstance(part, list) else None
+        if items is None:
+            for key in ("write_set", "writes", "files", "files_expected",
+                        "path"):
+                value = (part or {}).get(key)
+                if isinstance(value, str):
+                    files.append(value)
+                elif isinstance(value, (list, tuple)):
+                    files.extend(str(x) for x in value if x)
+    except Exception:
+        pass
+    return [f for f in files if f]
+
+
+def _crosscheck_owner_of_paths(paths, cover, default=None):
+    """First vendor whose assignment covers any of *paths* (else *default*)."""
+    for rel in paths or []:
+        try:
+            probe = _normalise_slice_path(rel)
+        except Exception:
+            continue
+        if not probe or os.path.isabs(str(probe)):
+            continue
+        for vendor, _agents, owned in cover:
+            try:
+                if any(_paths_overlap(path, probe) or
+                       _paths_overlap(probe, path) for path in owned):
+                    return vendor
+            except Exception:
+                continue
+    return default
+
+
+def _xcheck_unpack_exec(entry, run):
+    """Unpack one fix-phase executor entry into its 4-tuple.
+
+    Mixed fix rounds carry the full ``(target, transport, dsh_bin,
+    force_dsh)`` tuple resolved by ``_mixed_worker_target``; legacy
+    single-environment entries carry a bare target.  Returns the 4-tuple
+    in both cases so a fix phase never drops the resolved transport,
+    binary, or ``force_dsh`` pin (a dsh fix must not reselect another
+    vendor's adapter when ``dsh_bin`` is a foreign-named wrapper).
+    """
+    if isinstance(entry, (tuple, list)):
+        if len(entry) != 4:
+            raise MixedJobUnsplittable(
+                "refused: malformed crosscheck fix executor %r "
+                "(need (target, transport, dsh_bin, force_dsh))"
+                % (entry,))
+        target, transport, dsh_bin, force_dsh = entry
+        if target is None:
+            raise MixedJobUnsplittable(
+                "refused: malformed crosscheck fix executor %r "
+                "(target must not be None)" % (entry,))
+        return (target, transport, dsh_bin, bool(force_dsh))
+    if entry is None:
+        raise MixedJobUnsplittable(
+            "refused: malformed crosscheck fix executor %r "
+            "(need (target, transport, dsh_bin, force_dsh))"
+            % (entry,))
+    return (entry, None, None, False)
+
+
+def _xcheck_scoped_checkout(workspace, vendor, round_no):
+    """Copy ``workspace`` into a fresh per-vendor scoped checkout.
+
+    Returns the scoped root path (str).  The caller runs that vendor's
+    fix inside the scoped tree and merges approved files back with
+    ``_xcheck_validate_and_merge``, then deletes the scoped tree.  One
+    separate writable tree per vendor makes a later vendor unable to
+    overwrite a sibling's code or evidence mid-round.  The copy reuses
+    the same checked single-pass copier as worker isolation (Git and
+    safe in-tree links preserved; escaping links and reparse points
+    refused at copy time; any failure raises -- never a partial tree).
+    """
+    import tempfile
+    try:
+        dest = tempfile.mkdtemp(
+            prefix="xcheck-fix-%s-%s-" % (round_no, vendor))
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot create a scoped fix checkout for %r: %s"
+            % (vendor, exc))
+    _copy_tree_checked(str(workspace), dest)
+    return dest
+
+
+def _xcheck_owned_files(vendor_groups, vendor):
+    """Owned write-set paths for *vendor* from its grouped parts.
+
+    Unions ``slice_write_set`` over the vendor's grouped parts so the
+    pre-merge validator can refuse modifications to files the vendor
+    does not own (sibling code).  Returns ``None`` when no path could
+    be derived (attribution unavailable): the validator then refuses
+    every code file and merges only the vendor's own evidence.  Never
+    raises.
+    """
+    owned = []
+    try:
+        for entry in vendor_groups or []:
+            try:
+                _vend, _agents, vparts, _findings = entry
+            except Exception:
+                continue
+            if _vend != vendor:
+                continue
+            for part in vparts or []:
+                try:
+                    for path in slice_write_set(part) or []:
+                        text = str(path)
+                        if text and text not in owned:
+                            owned.append(text)
+                except Exception:
+                    continue
+    except Exception:
+        return None
+    return owned or None
+
+
+def _norm_evidence_name(name):
+    """Canonical evidence filename form (lowercase alphanumerics only).
+
+    Separators carry no meaning: ``crosscheck-muse.json``,
+    ``crosscheck_muse.json`` and ``crosscheck.muse.json`` all normalize
+    alike, so every spelling of a vendor's own artifact matches while
+    dual-token smuggles and sibling names still refuse.
+    """
+    return "".join(
+        ch for ch in str(name or "").lower()
+        if ch in "abcdefghijklmnopqrstuvwxyz0123456789")
+
+
+def _xcheck_preexisting_link(workspace, rel, full):
+    """True when *rel* is the same symlink in *workspace* (not fix-made).
+
+    The scoped checkout preserves safe in-tree links, so without this
+    check a fix round in a link-containing repo would trip the symlink
+    refusal on every pre-existing link.  Only links the fix created
+    (absent in the workspace, or pointing elsewhere) refuse.  Never
+    raises.
+    """
+    try:
+        counterpart = os.path.join(workspace, rel)
+        return (os.path.islink(counterpart)
+                and os.readlink(counterpart) == os.readlink(full))
+    except Exception:
+        return False
+
+
+def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
+                               owned=None):
+    """Validate a scoped fix diff and merge approved files back.
+
+    Refuses (raises) when the scoped run touched a sibling vendor's
+    evidence file, wrote a symlink/special file, produced invalid
+    evidence JSON, or wrote a code file with no owned overlap --
+    modified or brand-new (directory ownership covers nested files,
+    so fixes can still add files under their owned dirs, but cannot
+    plant files where they own nothing).  ``owned=None`` (attribution
+    unavailable) refuses every code file: only the vendor's own
+    evidence merges.  Every other changed file is copied back into
+    ``workspace``.  Returns the list of merged paths.  A failed
+    execution merges nothing and returns ``[]``.
+    """
+    import json as _json
+    import shutil as _shutil
+    if not isinstance(execution, dict) or execution.get("status") != "ok":
+        return []
+    changed = []
+    for root, dirs, files in os.walk(scoped):
+        for name in list(dirs):
+            full = os.path.join(root, name)
+            try:
+                rel = os.path.relpath(full, scoped)
+            except Exception:
+                rel = name
+            if (os.path.islink(full) and not _xcheck_preexisting_link(
+                    workspace, rel, full)):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote symlink %r"
+                    % (vendor, rel))
+        for name in files:
+            full = os.path.join(root, name)
+            try:
+                rel = os.path.relpath(full, scoped)
+            except Exception:
+                continue
+            if os.path.islink(full):
+                if _xcheck_preexisting_link(workspace, rel, full):
+                    # Same link the workspace already has: not fix-made,
+                    # and never merged (copy2 would dereference it).
+                    continue
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote symlink %r"
+                    % (vendor, rel))
+            if not os.path.isfile(full):
+                # Fifo, socket, device: never read (a fifo blocks) and
+                # never merge -- refuse like the worker verifier.
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote special "
+                    "file %r" % (vendor, rel))
+            dest = os.path.join(workspace, rel)
+            _existed = os.path.lexists(dest)
+            try:
+                with open(full, "rb") as handle:
+                    new_bytes = handle.read()
+            except Exception:
+                continue
+            old_bytes = None
+            if _existed:
+                if os.path.islink(dest) or not os.path.isfile(dest):
+                    raise MixedJobUnsplittable(
+                        "refused: crosscheck fix for %r merge target %r "
+                        "is not a regular file" % (vendor, rel))
+                try:
+                    with open(dest, "rb") as handle:
+                        old_bytes = handle.read()
+                except Exception:
+                    old_bytes = None
+            if old_bytes is None or old_bytes != new_bytes:
+                changed.append((rel, full, dest, new_bytes, _existed))
+    vendor_tag = str(vendor or "").strip().lower()
+    try:
+        _expected_evidence = _norm_evidence_name(
+            crosscheck_mod.vendor_artifact_name(vendor))
+    except Exception:
+        _expected_evidence = None
+    allowed = set()
+    for _own in (owned or []):
+        _own_norm = _normalise_slice_path(_own)
+        if _own_norm:
+            allowed.add(_own_norm)
+    for rel, _full, _dest, new_bytes, _existed in changed:
+        base = os.path.basename(rel).lower()
+        is_evidence = "crosscheck" in base and base.endswith(".json")
+        # JF2: the evidence exemption is top-level only.  A nested or
+        # hidden evidence-shaped path is not the vendor's artifact
+        # (downstream collects exact top-level canonical names), so it
+        # falls through to the owned-set gate below: unowned refuses,
+        # owned-dir-nested merges as a regular file.
+        _rel_fwd = rel.replace("\\", "/")
+        # R11 c5-M1: whitespace norm-matches the canonical name
+        # (" CROSSCHECK.mimo.json", "CROSSCHECK .mimo.json"), so the
+        # artifact name must contain none (canonical names never do).
+        _artifact_shape = ("/" not in _rel_fwd
+                           and not base.startswith(".")
+                           and not any(ch.isspace() for ch in base))
+        if is_evidence and _artifact_shape:
+            # Canonical-name rule: only the vendor's own per-vendor
+            # artifact merges.  Dual-token smuggles and sibling names
+            # refuse; an empty tag matches only the shared
+            # CROSSCHECK.json fallback (anything else is at best an
+            # inert stray -- and the validator must not wave it
+            # through).  Downstream collects exact canonical names.
+            if (_expected_evidence is None or _norm_evidence_name(base)
+                    != _expected_evidence):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r touched sibling "
+                    "evidence %r" % (vendor, rel))
+            try:
+                _parsed = _json.loads(new_bytes.decode("utf-8"))
+            except Exception as exc:
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote invalid "
+                    "evidence %r: %s" % (vendor, rel, exc))
+            # R4A5 wave-2 F17: a missing findings key refuses like a
+            # non-list one (the error below already demands a findings
+            # list); an empty list still merges.
+            if (not isinstance(_parsed, dict)
+                    or not isinstance(_parsed.get("findings"), list)):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote malformed "
+                    "evidence %r (need a JSON object with a findings list)"
+                    % (vendor, rel))
+            continue
+        if owned is None:
+            raise MixedJobUnsplittable(
+                "refused: crosscheck fix for %r wrote code file %r "
+                "with no owned set to check it against (attribution "
+                "unavailable)" % (vendor, rel))
+        rel_norm = _normalise_slice_path(rel)
+        # Directory ownership covers nested files (the same
+        # _paths_overlap write-set semantics as grouping and the worker
+        # verifier): an exact match would brick fix rounds for
+        # dir-owned parts, while merging every brand-new path would let
+        # a fix plant files anywhere.  New files under the owned set
+        # merge (fixes legitimately add files there); anything with no
+        # owned overlap refuses, modified or brand-new.
+        if not rel_norm or not any(
+                _paths_overlap(_own, rel_norm) for _own in allowed):
+            raise MixedJobUnsplittable(
+                "refused: crosscheck fix for %r wrote unowned file %r"
+                % (vendor, rel))
+    merged = []
+    try:
+        _workspace_real = _realpath_str(workspace)
+    except Exception:
+        _workspace_real = ""
+    for rel, _full, dest, _new_bytes, _existed in changed:
+        try:
+            if os.path.lexists(dest) and (
+                    os.path.islink(dest) or not os.path.isfile(dest)):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r merge target %r "
+                    "is not a regular file" % (vendor, rel))
+            parent = os.path.dirname(dest)
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            # Realpath containment: a symlinked parent in the workspace
+            # would otherwise make copy2 write through it outside the
+            # tree (same _resolved_within bar as the worker merge).
+            if (not _workspace_real or not _resolved_within(
+                    dest, _workspace_real)):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r merge target %r "
+                    "escapes the workspace" % (vendor, rel))
+            _shutil.copy2(os.path.join(scoped, rel), dest)
+            merged.append(dest)
+        except MixedJobUnsplittable:
+            raise
+        except Exception as exc:
+            raise MixedJobUnsplittable(
+                "refused: crosscheck fix for %r merge failed on %r: %s"
+                % (vendor, rel, exc))
+    return merged
+
+
+def _crosscheck_vendor_groups(record, run):
+    """Group crosscheck parts+findings by owning vendor for mixed jobs.
+
+    Returns ``[(vendor, agents, parts, findings)]`` or ``None`` when the
+    run is not mixed, assignments are unknown (legacy records), or every
+    part maps to one vendor (the single-environment path already covers
+    that case).  Unmapped parts in a multi-vendor round refuse
+    (``MixedJobUnsplittable``) instead of joining any vendor; groups
+    without open items are omitted by the caller.
+    """
+    try:
+        vendors = _crosscheck_mixed_vendors(run)
+    except Exception:
+        return None
+    if not vendors:
+        return None
+    try:
+        cover = _crosscheck_assignment_cover(run)
+    except Exception:
+        return None
+    if not cover:
+        return None
+    parts = [p for p in (record or {}).get("parts") or []
+             if isinstance(p, dict)]
+    if not parts:
+        return None
+    owned = {}
+    for part in parts:
+        pid = str(part.get("id") or "")
+        owner = _crosscheck_owner_of_paths(
+            _crosscheck_part_paths(part), cover)
+        owned[pid] = (owner, part)
+    known = [v for v, _p in owned.values() if v]
+    if not known:
+        return None
+    counts = {}
+    for vendor in known:
+        counts[vendor] = counts.get(vendor, 0) + 1
+    majority = sorted(counts, key=lambda v: (-counts[v], v))[0]
+    if len(set(known)) < 2 and all(
+            (v or majority) == majority for v, _p in owned.values()):
+        # Every part maps to one vendor: today's single path with that
+        # vendor's target already runs inside one environment.
+        single = [p for _v, p in owned.values()]
+        findings = _crosscheck_findings_for(
+            (record or {}).get("findings") or [],
+            (record or {}).get("requirements") or [], owned, majority,
+            cover)
+        return [(majority, _cover_agents(cover, majority), single,
+                 findings)]
+    groups = {}
+    for pid, (owner, part) in owned.items():
+        if not owner:
+            # R4A5 R3 B6: an unmappable part in a multi-vendor round
+            # refuses instead of silently joining the majority vendor
+            # (whose environment must never touch unattributed files).
+            raise MixedJobUnsplittable(
+                "refused: cannot map part ownership for part %r; "
+                "aborting the fix grouping instead of assigning it "
+                "to a vendor" % (pid,))
+        groups.setdefault(owner, []).append(part)
+    out = []
+    for vendor in sorted(groups):
+        findings = _crosscheck_findings_for(
+            (record or {}).get("findings") or [],
+            (record or {}).get("requirements") or [], owned, vendor,
+            cover)
+        out.append((vendor, _cover_agents(cover, vendor),
+                    groups[vendor], findings))
+    return out or None
+
+
+def _xcheck_require_groups(record, run):
+    """Vendor groups for a fix round, refusing unmappable mixed jobs.
+
+    Wraps :func:`_crosscheck_vendor_groups`: a mixed job (two or more
+    vendor workers) whose parts cannot be grouped -- no persisted
+    slice assignments, no parts -- must refuse instead of falling
+    through to the unscoped single-environment path, which would
+    process both vendors' parts in one environment against the
+    per-vendor isolation rule.  Non-mixed runs keep today's single
+    path (returns ``None`` without raising).
+    """
+    groups = _crosscheck_vendor_groups(record, run)
+    if groups is None and _crosscheck_mixed_vendors(run):
+        raise MixedJobUnsplittable(
+            "refused: mixed crosscheck fix needs an ownership "
+            "mapping for its vendors but none could be derived "
+            "(no persisted slice assignments)")
+    return groups
+
+
+def _crosscheck_tag_vendors(record, parts, pairs, run):
+    """Tag crosscheck parts with their owning vendor (mixed jobs only).
+
+    Every part row gains ``vendor``; the record gains ``part_vendors``
+    (part id -> vendor) and ``vendor_pairing`` (vendor -> {part id:
+    pair}), so each part's builder/checker crews are paired inside the
+    same vendor's environment, never across vendors.  Non-mixed runs
+    keep exactly today's shape (no vendor keys).  Never raises.
+    """
+    try:
+        vendor_map = {}
+        if _crosscheck_mixed_vendors(run):
+            cover = _crosscheck_assignment_cover(run)
+            for part in parts or []:
+                if not isinstance(part, dict):
+                    continue
+                owner = _crosscheck_owner_of_paths(
+                    _crosscheck_part_paths(part), cover)
+                if owner:
+                    vendor_map[str(part.get("id"))] = owner
+                    part["vendor"] = owner
+        if vendor_map:
+            try:
+                record["part_vendors"] = dict(vendor_map)
+            except Exception:
+                pass
+            by_vendor = {}
+            for pid, pair in (pairs or {}).items():
+                by_vendor.setdefault(vendor_map.get(str(pid), ""),
+                                     {})[pid] = pair
+            try:
+                record["vendor_pairing"] = by_vendor
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _collect_vendor_evidence(workspace, vendors):
+    """Union of per-vendor ``CROSSCHECK.<vendor>.json`` evidence files.
+
+    Mixed-team workers write their own evidence file (never the shared
+    one), from their isolated trees through the approved-files merge
+    (initial round) or serially (fix rounds).  This loads every
+    vendor's file that parses as an ok artifact and unions them with
+    vendor-namespaced ids, so a local id reused by two vendors (both
+    emit ``F1``) never silently drops the second finding.  The union
+    feeds :func:`crosscheck.merge_artifact` exactly like one shared
+    file.  Returns ``{}`` when no vendor file is present; never raises.
+    """
+    datas = []
+    spaces = []
+    for raw_vendor in vendors or []:
+        # Canonicalize (``deepseek``/``dsh`` -> ``dsh``): the contract
+        # and the per-worker merge both key files by canonical vendor,
+        # while run records may carry the provider spelling.
+        try:
+            probe = raw_vendor if isinstance(raw_vendor, dict) else {
+                "vendor": raw_vendor, "provider": raw_vendor}
+            vendor = _mixed_worker_vendor(probe)
+        except Exception:
+            vendor = raw_vendor
+        try:
+            name = crosscheck_mod.vendor_artifact_name(vendor)
+        except Exception:
+            continue
+        try:
+            if not name or name == crosscheck_mod.CROSSCHECK_FILE:
+                continue
+        except Exception:
+            continue
+        try:
+            artifact = crosscheck_mod.load_artifact(workspace, name)
+        except Exception:
+            continue
+        try:
+            if artifact.get("status") == "ok" and isinstance(
+                    artifact.get("data"), dict):
+                datas.append(artifact["data"])
+                spaces.append(vendor)
+        except Exception:
+            continue
+    if not datas:
+        return {}
+    try:
+        return crosscheck_mod.merge_vendor_artifacts(
+            datas, namespaces=spaces)
+    except TypeError:
+        return crosscheck_mod.merge_vendor_artifacts(datas)
+    except Exception:
+        return {}
+
+
+def _crosscheck_group_has_open(vparts, vfindings):
+    """True when a vendor group owns anything a fix round must process.
+
+    Requirements rows are unchecked by construction (checked ones are
+    never scoped in); a finding counts when it is not closed
+    (fixed/false_alarm/justified/duplicate).
+    """
+    for item in vfindings or []:
+        if not isinstance(item, dict):
+            continue
+        if "checked_by" in item:
+            return True
+        try:
+            from . import crosscheck as _cc_mod
+            status = _cc_mod._finding_status(item)
+        except Exception:
+            status = str(item.get("status") or "")
+        if status not in ("fixed", "false_alarm", "justified",
+                          "duplicate"):
+            return True
+    return False
+
+
+def _crosscheck_vendor_fix_task(cc, record, evaluation, round_no, prompt,
+                                vendor, vparts, vfindings):
+    """Vendor-scoped fix task plus its evidence file name.
+
+    The record's requirements are scoped to the vendor's parts (by
+    ``part_id``; rows without one stay in every vendor's task so no
+    coverage is dropped), so a vendor never receives another vendor's
+    requirement ids.  Each vendor writes its own
+    ``CROSSCHECK.<vendor>.json`` evidence file; the caller merges them
+    before the single independent review.
+    """
+    try:
+        owned = {str(part.get("id")) for part in vparts or []
+                 if isinstance(part, dict) and part.get("id")}
+    except Exception:
+        owned = set()
+    sub_record = dict(record or {})
+    sub_record["parts"] = list(vparts or [])
+    sub_record["findings"] = list(vfindings or [])
+    try:
+        scoped = []
+        for req in (record or {}).get("requirements") or []:
+            if not isinstance(req, dict):
+                continue
+            pid = str(req.get("part_id") or "")
+            if pid and pid not in owned:
+                continue
+            scoped.append(req)
+        sub_record["requirements"] = scoped
+    except Exception:
+        pass
+    artifact = crosscheck_mod.vendor_artifact_name(vendor)
+    task = crosscheck_mod.build_fix_task(
+        cc, sub_record, evaluation, round_no, prompt,
+        artifact_name=artifact)
+    task += ("\n\nScope: this round covers only the "
+             "%s-owned parts listed above; do not "
+             "touch another vendor's files. Write your evidence to `%s`."
+             % (vendor, artifact))
+    return task, artifact
+
+
+def _crosscheck_worker_contract(cc, planned, pair_map, prompt,
+                                planned_parts, worker, vendor, fallback):
+    """Vendor-local crosscheck contract for one mixed worker (or fallback).
+
+    Parts are attributed by write-set overlap between the worker's
+    slices and the planned parts -- never by name -- so a worker's
+    prompt carries only its OWN parts, pairings and evidence file.  The
+    global *fallback* contract is kept only when the worker owns every
+    part (single-vendor effective, no sibling exists) or crosscheck is
+    off; a mapping miss (owns none) or any mapping failure refuses the
+    dispatch instead of using the global contract.
+    """
+    try:
+        if not (cc and planned_parts and isinstance(worker, dict)
+                and worker.get("slices")):
+            return fallback
+        writes = []
+        for sl in worker.get("slices") or []:
+            if isinstance(sl, dict):
+                writes.extend(slice_write_set(sl))
+        owned = []
+        for part in planned_parts or []:
+            if not isinstance(part, dict):
+                continue
+            pid = str(part.get("id") or "")
+            if not pid or pid in owned:
+                continue
+            for cand in slice_write_set(part):
+                hit = False
+                for have in writes:
+                    try:
+                        if _paths_overlap(have, cand) or _paths_overlap(
+                                cand, have):
+                            hit = True
+                            break
+                    except Exception:
+                        continue
+                if hit:
+                    owned.append(pid)
+                    break
+        total = len([p for p in planned_parts or []
+                     if isinstance(p, dict)])
+        if owned and len(owned) < total:
+            return crosscheck_mod.build_vendor_contract(
+                cc, planned, pair_map, prompt, owned, vendor)
+        if not owned:
+            raise MixedJobUnsplittable(
+                "refused: cannot map part ownership for vendor %r; "
+                "aborting dispatch instead of using the global contract"
+                % (vendor,))
+    except MixedJobUnsplittable:
+        raise
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: ownership mapping failed for vendor %r: %s; "
+            "aborting dispatch instead of using the global contract"
+            % (vendor, exc))
+    return fallback
+
+
+def _typed_vendor_entry(proc, run, worker_key):
+    """Typed vendor proc entry for durable cancel registration.
+
+    Captures ``{pid, start_time, pgid, run_id, worker_key}`` while the
+    Popen is provably alive so ``cancel_job`` can verify identity (and
+    job ownership) immediately before signalling instead of trusting a
+    bare reused pid.  Returns ``None`` when nothing usable was captured.
+    Never raises.
+    """
+    try:
+        pid = int(getattr(proc, "pid", 0) or 0)
+    except Exception:
+        return None
+    if not pid or pid == os.getpid():
+        return None
+    try:
+        run_id = str((run or {}).get("id") or "")
+    except Exception:
+        run_id = ""
+    start_time = None
+    try:
+        start_time = platforms.proc_start_time(pid)
+    except Exception:
+        start_time = None
+    pgid = None
+    if os.name != "nt":
+        try:
+            pgid = int(os.getpgid(pid))
+        except (OSError, ValueError, TypeError):
+            pgid = None
+    return {"pid": pid, "start_time": start_time, "pgid": pgid,
+            "run_id": run_id or None, "worker_key": worker_key}
+
+
+def _cover_agents(cover, vendor):
+    """Agent count of the first cover entry for *vendor* (else 1)."""
+    for vend, agents, _paths in cover or []:
+        if vend == vendor:
+            try:
+                return max(1, int(agents or 1))
+            except (TypeError, ValueError):
+                return 1
+    return 1
+
+
+def _crosscheck_findings_for(findings, requirements, owned, vendor,
+                               cover=None):
+    """Findings + unchecked requirements owned by *vendor*.
+
+    Ownership follows the finding's ``part_id`` (else its ``file``
+    coverage, else the caller-supplied fallback vendor): a fix round for
+    one vendor never processes another vendor's parts.
+    """
+    scoped = []
+    for item in findings or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("part_id") or "")
+        owner = None
+        if pid and pid in owned:
+            owner = owned[pid][0]
+        if owner is None:
+            try:
+                from . import crosscheck as _cc_mod
+                status = _cc_mod._finding_status(item)
+            except Exception:
+                status = str(item.get("status") or "")
+            if status in ("fixed", "false_alarm", "justified",
+                          "duplicate"):
+                continue
+            owner = (_crosscheck_owner_of_paths(
+                [str(item.get("file") or "")], cover or [],
+                None) or vendor)
+        if (owner or vendor) == vendor:
+            scoped.append(item)
+    for item in requirements or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("checked_by") or "").strip():
+            continue
+        pid = str(item.get("part_id") or "")
+        owner = (owned.get(pid, (None, None))[0] if pid else None)
+        if (owner or vendor) == vendor:
+            scoped.append(item)
+    return scoped
+
+
+def _sweep_probe_procs(procs):
+    """Best-effort tree-kill of probe processes still alive after a probe."""
+    for proc in procs or []:
+        try:
+            if proc is None or proc.poll() is not None:
+                continue
+            if os.name == "nt":
+                platforms.terminate_tree(
+                    getattr(proc, "pid", None), timeout=2.0)
+            else:
+                try:
+                    doomed = platforms.descendant_pids(
+                        getattr(proc, "pid", None)) or []
+                except Exception:
+                    doomed = []
+                platforms.kill_tree(
+                    getattr(proc, "pid", None), grace=2.0,
+                    alive=(lambda _pid, _p=proc: _p.poll() is None),
+                    descendants=doomed)
+        except Exception:
+            continue
+
+
+def _probe_usage_entry(label, vendor, probed_run):
+    """Per-probe metered usage for the vendor the probe actually ran on."""
+    if not isinstance(probed_run, dict):
+        return None
+    tokens_in = probed_run.get("tokens_in")
+    tokens_out = probed_run.get("tokens_out")
+    cost = probed_run.get("estimated_cost_usd")
+    if tokens_in is None and tokens_out is None and cost is None:
+        return None
+    try:
+        entry = {"label": label, "vendor": vendor,
+                 "tokens_in": int(tokens_in or 0),
+                 "tokens_out": int(tokens_out or 0),
+                 "estimated_cost_usd": (None if cost is None
+                                        else _as_cost(cost))}
+    except (TypeError, ValueError):
+        return None
+    # Session logs the probe wrote: worker scans must exclude them so the
+    # same log is never priced twice (the probe's own entry bills it).
+    try:
+        logs = list(probed_run.get("session_logs") or [])
+    except Exception:
+        logs = []
+    if logs:
+        entry["session_logs"] = logs
+    return entry
+
+
+def _quota_probe_targets(cfg, workspace, targets, timeout=60.0, role="builder",
+                         cancel_check=None, usage_sink=None,
+                         contributor_ok=None):
+    """Probe the EXACT builder model of each target before dispatch.
+
+    Returns ``None`` when every probe passes (or fails only
+    infrastructurally — a killed/stalled/timeout ping says nothing about
+    quota, same rule as the reviewer preflight), else an error string
+    carrying the vendor's remedy and reset time.  A quota failure must
+    prevent the team launch: callers refuse the dispatch when this returns
+    non-None.
+
+    Probes run through the worker adapters' ``execute`` (same cancel and
+    tree-kill semantics as a worker run, with the EXACT model) instead of
+    the bare ``ping`` helpers, so a cancelled dispatch cannot leave a
+    probe's process tree behind.  Metered probe usage is appended to
+    ``usage_sink`` (when given) so the vendor that ran the probe is billed
+    for it exactly like a worker run.
+    """
+    try:
+        from . import mimo_worker as _mimo_worker
+    except Exception:
+        _mimo_worker = None
+    try:
+        from . import muse_worker as _muse_worker
+    except Exception:
+        _muse_worker = None
+    try:
+        from . import codex_worker as _codex_worker
+    except Exception:
+        _codex_worker = None
+    ready_task = "Reply with exactly READY and nothing else."
+    for label, target in (targets or []):
+        if callable(cancel_check):
+            try:
+                if cancel_check():
+                    return None
+            except Exception:
+                pass
+        vendor = _mixed_worker_vendor(
+            {"vendor": _spec_field(target, "vendor"),
+             "provider": _spec_field(target, "provider")})
+        model = _spec_field(target, "model") or ""
+        probe_procs = []
+        try:
+            tmp_root = tempfile.mkdtemp(prefix="builder-probe-")
+        except Exception:
+            tmp_root = None
+        try:
+            if vendor == "mimo" and _mimo_worker is not None:
+                try:
+                    probed_run = _mimo_worker.execute(
+                        cfg, tmp_root or workspace, ready_task,
+                        model=(model or None), label="probe",
+                        sandbox="read-only", timeout=timeout,
+                        cancel_check=cancel_check,
+                        proc_cb=probe_procs.append)
+                except Exception as exc:
+                    probed_run = {"status": "error", "answer": None,
+                                  "error": str(exc),
+                                  "stop_reason": "error"}
+                if usage_sink is not None:
+                    entry = _probe_usage_entry(label, "mimo", probed_run)
+                    if entry is not None:
+                        usage_sink.append(entry)
+                probed = {"ok": (
+                    probed_run.get("status") == "ok"
+                    and "READY" in str(probed_run.get("answer") or "")),
+                    "answer": probed_run.get("answer"),
+                    "error": (probed_run.get("error")
+                              or probed_run.get("stderr_tail"))}
+                if probed.get("ok"):
+                    continue
+                if _preflight_infrastructure_failure(probed_run):
+                    continue
+                text = str(probed.get("error") or probed.get("answer") or "")
+                # Prefer the adapter's structured classification (class /
+                # reset / source attached by execute for the model that
+                # actually ran): re-sniffing the rendered remedy prose
+                # self-confirms the embedded Xiaomi remedy even when the
+                # run was billed by another vendor (brief R3 #8).
+                classified = {}
+                if isinstance(probed_run, dict) and probed_run.get(
+                        "error_class"):
+                    classified = {
+                        "class": probed_run.get("error_class"),
+                        "remedy": (probed_run.get("remedy")
+                                   or probed_run.get("error") or text),
+                        "reset": (probed_run.get("quota_reset") or ""),
+                        "limit_source": (probed_run.get("limit_source")
+                                         or ""),
+                    }
+                else:
+                    try:
+                        classified = _mimo_worker.classify_error(
+                            text, model=model)
+                    except TypeError:
+                        try:
+                            classified = _mimo_worker.classify_error(text)
+                        except Exception:
+                            classified = {}
+                    except Exception:
+                        classified = {}
+                if (classified or {}).get("class") == "quota":
+                    remedy = str(classified.get("remedy") or text).strip()
+                    reset = str(classified.get("reset") or "").strip()
+                    detail = remedy
+                    if reset and reset not in detail:
+                        detail += " Reset at %s." % reset
+                    return ("mixed worker %s: quota probe failed for model "
+                            "%s: %s" % (label, model or "default", detail))
+                continue
+            if vendor == "muse" and _muse_worker is not None:
+                try:
+                    _probe_extra = {}
+                    if contributor_ok is not None:
+                        _probe_extra["contributor_ok"] = contributor_ok
+                    probed_run = _muse_worker.execute(
+                        cfg, tmp_root or workspace, ready_task,
+                        model=(model or None), role="probe",
+                        timeout=timeout, cancel_check=cancel_check,
+                        proc_cb=probe_procs.append, **_probe_extra)
+                except Exception as exc:
+                    probed_run = {"status": "error", "answer": None,
+                                  "error": str(exc),
+                                  "stop_reason": "error"}
+                if usage_sink is not None:
+                    entry = _probe_usage_entry(label, "muse", probed_run)
+                    if entry is not None:
+                        usage_sink.append(entry)
+                probed = {"ok": (
+                    probed_run.get("status") == "ok"
+                    and "READY" in str(probed_run.get("answer") or "")),
+                    "answer": probed_run.get("answer"),
+                    "error": (probed_run.get("error")
+                              or probed_run.get("stderr_tail"))}
+                if probed.get("ok"):
+                    continue
+                if _preflight_infrastructure_failure(probed_run):
+                    continue
+                text = str(probed.get("error") or probed.get("answer") or "")
+                try:
+                    classified = _muse_worker.classify_error(text)
+                except Exception:
+                    classified = {}
+                if (classified or {}).get("class") in ("quota", "auth"):
+                    detail = str(classified.get("remedy") or text).strip()
+                    reset = str((classified or {}).get("reset") or "").strip()
+                    if reset and reset not in detail:
+                        detail += " Reset at %s." % reset
+                    return ("mixed worker %s: quota probe failed for model "
+                            "%s: %s" % (label, model or "default", detail))
+                continue
+            if vendor == "codex" and _codex_worker is not None:
+                try:
+                    probed_run = _codex_worker.execute(
+                        cfg, tmp_root or workspace, ready_task,
+                        model=(model or None), role="probe",
+                        timeout=timeout, cancel_check=cancel_check,
+                        proc_cb=probe_procs.append)
+                except Exception as exc:
+                    probed_run = {"status": "error", "answer": None,
+                                  "error": str(exc),
+                                  "stop_reason": "error"}
+                if usage_sink is not None:
+                    entry = _probe_usage_entry(label, "codex", probed_run)
+                    if entry is not None:
+                        usage_sink.append(entry)
+                probed = {"ok": (
+                    probed_run.get("status") == "ok"
+                    and "READY" in str(probed_run.get("answer") or "")),
+                    "answer": probed_run.get("answer"),
+                    "error": (probed_run.get("error")
+                              or probed_run.get("stderr_tail"))}
+                if probed.get("ok"):
+                    continue
+                if _preflight_infrastructure_failure(probed_run):
+                    continue
+                text = str(probed.get("error") or probed.get("answer") or "")
+                if _is_quota_failure({"error": text}) or _is_no_balance(
+                        {"error": text}):
+                    return ("mixed worker %s: quota probe failed for model "
+                            "%s: %s"
+                            % (label, model or "default",
+                               provider_error_message(
+                                   {"error": text, "provider": "codex",
+                                    "model": model}, cfg, role=role)))
+                continue
+            # dsh/unknown: a near-free READY ping with the EXACT target, like
+            # the reviewer preflight.  Only quota/balance failures block the
+            # launch; anything else (killed/stalled/transient) proceeds.
+            try:
+                probed = _execute_once(
+                    cfg, workspace, ready_task,
+                    limit=min(120.0, float(timeout or 60.0)),
+                    label="builder-probe", policy=safety.resolve(
+                        {}, cfg, reviewer=True),
+                    model_spec=target, role="probe",
+                    cancel_check=cancel_check,
+                    proc_cb=probe_procs.append,
+                    contributor_ok=contributor_ok,
+                    whole_job_limit=_WHOLE_JOB_LIMIT_UNSET)
+            except Exception as exc:
+                continue
+            if not isinstance(probed, dict):
+                continue
+            if usage_sink is not None:
+                launched_vendor = real_vendor_of(probed)
+                if launched_vendor == "unknown":
+                    launched_vendor = _mixed_worker_vendor(
+                        {"vendor": _spec_field(target, "vendor"),
+                         "provider": _spec_field(target, "provider")})
+                entry = _probe_usage_entry(label, launched_vendor, probed)
+                if entry is not None:
+                    usage_sink.append(entry)
+            if probed.get("status") == "ok":
+                continue
+            if _preflight_infrastructure_failure(probed):
+                continue
+            if _is_quota_failure(probed) or _is_no_balance(probed):
+                execution = dict(probed)
+                execution.setdefault("provider",
+                                     _spec_field(target, "provider"))
+                execution.setdefault("model", _spec_field(target, "model"))
+                return ("mixed worker %s: quota probe failed for model %s: %s"
+                        % (label, model or "default",
+                           provider_error_message(execution, cfg, role=role)))
+        finally:
+            _sweep_probe_procs(probe_procs)
+            if tmp_root:
+                try:
+                    shutil.rmtree(tmp_root, ignore_errors=True)
+                except Exception:
+                    pass
+    return None
+
+
+def _persist_mixed_live(run, cfg):
+    """Durably persist mixed-team live state; never raises.
+
+    Writes the run record (no ledger movement: phase totals are settled
+    at phase end) and mirrors ``workers_status`` / ``worker_resume`` /
+    ``vendor_pids`` into the job status file when one exists, so
+    ``crewforeman_status`` and ``crewforeman_cancel`` see per-worker
+    sessions and process trees while workers still run.
+    """
+    try:
+        if not isinstance(run, dict) or not run.get("id"):
+            return
+        save_run(run, cfg, ledger=False)
+    except Exception:
+        pass
+    try:
+        jobs_dir = getattr(cfg, "jobs_dir", None)
+        if hasattr(cfg, "get"):
+            try:
+                jobs_dir = cfg.get("jobs_dir", jobs_dir)
+            except TypeError:
+                pass
+        if not jobs_dir:
+            return
+        status_path = Path(str(jobs_dir)) / (str(run["id"]) + ".status.json")
+        if not status_path.is_file():
+            return
+        try:
+            from . import jobs as _jobs_mod
+        except Exception:
+            return
+        fields = {}
+        for key in ("workers_status", "worker_resume", "vendor_pids",
+                    "unfinished_slices", "checkout_data_loss"):
+            try:
+                value = run.get(key)
+            except Exception:
+                continue
+            if value is not None:
+                fields[key] = value
+        if fields:
+            _jobs_mod.write_status(status_path, **fields)
+    except Exception:
+        pass
+
+
+def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
+    """Stale-takeover half of a resume checkout claim, serialized (JF1).
+
+    Reads the current claim, refuses live holders, and otherwise removes
+    and re-creates the claim file -- all under an inter-process file lock
+    so two overlapping stale-takeover resumes cannot both win (the old
+    unlocked remove-then-create let both return True sharing one
+    checkout).  Returns True when this caller now holds the claim.
+    Any failure (including lock timeout) returns False: the caller
+    treats the checkout as held and reseeds fresh with a data-loss
+    entry (fail closed).
+    """
+    try:
+        with platforms.file_lock(
+                str(claim_path) + ".lock", timeout=30.0):
+            try:
+                with open(claim_path) as _fh:
+                    _cur = json.load(_fh)
+            except Exception:
+                _cur = {}
+            if not isinstance(_cur, dict):
+                _cur = {}
+            try:
+                _hts = float(_cur.get("ts") or 0)
+                _fresh = (time.time() - _hts) < float(ttl_seconds or 0)
+                _alive = False
+                if _fresh:
+                    if _cur.get("pid") == (me or {}).get("pid"):
+                        _ht = _cur.get("thread")
+                        for _t in threading.enumerate():
+                            if _t.ident == _ht and _t.is_alive():
+                                _alive = True
+                                break
+                    else:
+                        # A signal-zero kill is not a liveness probe on
+                        # Windows; platforms.pid_alive is (v3130 gate).
+                        _alive = platforms.pid_alive(_cur.get("pid"))
+                if _alive:
+                    return False
+            except Exception:
+                pass
+            try:
+                os.remove(claim_path)
+            except Exception:
+                pass
+            try:
+                _fd = os.open(claim_path,
+                              os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except Exception:
+                return False
+            try:
+                os.write(_fd, json.dumps(me).encode())
+            except Exception:
+                pass
+            try:
+                os.close(_fd)
+            except Exception:
+                pass
+            return True
+    except Exception:
+        return False
+
+
+def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
+                            slices=None, exec_kwargs=None,
+                            prompt_builder=None):
+    """Run one process per vendor worker concurrently on disjoint slices.
+
+    Reuses the existing ``_execute_once`` primitive per vendor (one thread
+    each, so both vendors execute at the same time), merges the per-vendor
+    results with ``merge_vendor_results`` and returns a combined execution
+    result for the single downstream gate + final review.  Lifecycle goes
+    through ``VendorProcessRegistry``: per-worker live status (vendor,
+    agents, last tool), ``cancel_all`` on cancel, per-worker ``resume_args``
+    (MiMo uses ``-s``), and ``record_failure`` so one worker failing does
+    not kill its sibling.  Per-vendor usage/cost is recorded on ``run`` as
+    ``usage_by_vendor`` / ``cost_by_vendor`` with ``vendor_limits``.
+    """
+    import threading as _threading
+    try:
+        from . import config as _cfg_mod
+    except Exception:
+        import config as _cfg_mod
+
+    exec_kwargs = dict(exec_kwargs or {})
+    run = run if run is not None else {}
+    workers = [dict(w, slices=list(w.get("slices") or []))
+               for w in (workers or [])]
+    # --- 3.15.1 I.2: partition BEFORE dispatch.  PLAN.json is written by the
+    # builders LATER, so it is empty here; resolve the slices up front (lead
+    # slices, else one cheap planning call) that writes PLAN.json slices with
+    # disjoint write sets.  If no disjoint split exists, REFUSE the mixed job
+    # instead of handing both workers the whole task.
+    if any(w.get("slices") for w in workers):
+        # Resume with original per-worker assignments (vendor affinity):
+        # keep them verbatim instead of redistributing.  The plain
+        # round-robin split below APPENDS, so running it here would
+        # duplicate slices and move them across vendors.
+        slices = [s for w in workers for s in w.get("slices") or []]
+        err = _validate_partition(slices, workspace=workspace)
+        if err is not None:
+            raise MixedJobUnsplittable(
+                "refused: resumed mixed job assignments cannot be split "
+                "into slices with disjoint write sets (%s); refusing to "
+                "dispatch duplicate work" % err)
+        run["planned_slices"] = list(slices)
+    else:
+        slices = _resolve_partition(cfg, workspace, task, workers, run,
+                                    slices, exec_kwargs)
+        run["planned_slices"] = list(slices)
+        workers = split_slices_for_workers(workers, slices)
+    # Every worker needs a NONEMPTY assignment: an empty worker would
+    # otherwise receive the whole task and duplicate the sibling's work.
+    for w in workers:
+        if not w.get("slices"):
+            raise MixedJobUnsplittable(
+                "refused: mixed job worker %s has an empty assignment "
+                "(%d slices for %d workers); refusing to dispatch duplicate "
+                "work" % (w.get("provider") or w.get("vendor") or "?",
+                           len(slices), len(workers)))
+    # Belt and suspenders: the merged write sets must still be disjoint
+    # after assignment (canonicalized paths, directories cover contents).
+    if not worker_partitions_disjoint(workers):
+        raise MixedJobUnsplittable(
+            "refused: mixed job worker assignments overlap; refusing to "
+            "dispatch duplicate work")
+    # Persist each worker's own assignment on the run record: resume must
+    # restore the ORIGINAL per-worker slices (vendor affinity), never
+    # redistribute unfinished slices across all workers.
+    try:
+        if isinstance(run.get("workers"), list) and len(
+                run["workers"]) == len(workers):
+            for _i, _w in enumerate(workers):
+                if isinstance(run["workers"][_i], dict):
+                    run["workers"][_i]["slices"] = [
+                        dict(s) if isinstance(s, dict)
+                        else {"name": str(s), "goal": "",
+                              "write_set": [str(s)]}
+                        for s in _w.get("slices") or []]
+    except Exception:
+        pass
+
+    limits = {}
+    try:
+        limits = dict(_cfg_mod.vendor_agent_limits(cfg) or {})
+    except Exception:
+        limits = {}
+    run["vendor_limits"] = limits
+
+    # Resolve each worker's target INDEPENDENTLY (never the shared builder
+    # target): MiMo/Muse/Codex workers get their own worker target and
+    # binary, and the dsh entry resolves the real dsh default target and
+    # binary even when the job-level target names another worker.
+    worker_targets = []
+    for w in workers:
+        try:
+            worker_targets.append(_mixed_worker_target(cfg, w, exec_kwargs))
+        except Exception as exc:
+            raise MixedJobUnsplittable(
+                "refused: cannot resolve a target for mixed job worker %s: "
+                "%s" % (w.get("provider") or w.get("vendor") or "?", exc))
+
+    # Probe the EXACT model of every worker before any launch: a quota
+    # failure prevents the whole team launch (no worker process starts) and
+    # returns the vendor's remedy with the reset time.
+    try:
+        probe_timeout = float(exec_kwargs.get("limit") or 60.0)
+    except (TypeError, ValueError):
+        probe_timeout = 60.0
+    probe_usage = []
+    quota_error = _quota_probe_targets(
+        cfg, workspace,
+        [("builder-%s" % (w.get("provider") or w.get("vendor") or idx),
+          target)
+         for idx, (w, (target, _t, _b, _p)) in enumerate(
+             zip(workers, worker_targets))],
+        timeout=min(120.0, probe_timeout), role="builder",
+        cancel_check=exec_kwargs.get("cancel_check"),
+        usage_sink=probe_usage,
+        contributor_ok=exec_kwargs.get("contributor_ok"))
+    if quota_error:
+        reg = VendorProcessRegistry()
+        for idx, w in enumerate(workers):
+            key = "w%d" % idx
+            reg.register(key, w.get("vendor") or "dsh", w.get("agents") or 1)
+            reg.record_failure(key, quota_error)
+        merged = {"status": "error", "answers": [],
+                  "errors": [{"vendor": _mixed_worker_vendor(w),
+                              "error": quota_error} for w in workers],
+                  "tokens_in": 0, "tokens_out": 0, "total_tokens": 0,
+                  "estimated_cost_usd": 0.0, "cost_known": True,
+                  "per_vendor": [], "transport": "mixed",
+                  "error": quota_error,
+                  "vendor_registry_status": reg.status(),
+                  "worker_resume": reg.resume_args(),
+                  "usage_by_vendor": {},
+                  "quota_blocked": True}
+        run["workers_status"] = reg.status()
+        run["worker_resume"] = reg.resume_args()
+        run["usage_by_vendor"] = {}
+        run["cost_by_vendor"] = {}
+        return merged
+
+    limit_sources = {}
+    for w in workers:
+        vendor = _mixed_worker_vendor(w)
+        vkey = {"mimo": "mimo", "muse": "muse",
+                "codex": "codex"}.get(vendor, "deepseek")
+        if vendor == "muse":
+            probed = _ensure_muse_probe(
+                run, cfg, cancel_check=exec_kwargs.get("cancel_check"))
+            if not int(limits.get(vkey) or 0) > 0 or probed.get("probe_ok"):
+                limits[vkey] = int(probed.get("limit")
+                                   or concurrency.FALLBACK_CONCURRENCY)
+                limit_sources[vkey] = str(probed.get("source") or "probe")
+            else:
+                limit_sources[vkey] = "config"
+        elif not int(limits.get(vkey) or 0) > 0:
+            det = _detect_worker_concurrency(
+                cfg, run=run, workspace=workspace,
+                cancel_check=exec_kwargs.get("cancel_check"),
+                allow_probe=False, vendor_override=vendor)
+            limits[vkey] = int(det.get("limit")
+                               or concurrency.FALLBACK_CONCURRENCY)
+            limit_sources[vkey] = str(det.get("source") or "default")
+        else:
+            limit_sources[vkey] = "config"
+    run["vendor_limits"] = limits
+    run["vendor_limit_sources"] = limit_sources
+
+    reg = VendorProcessRegistry()
+    for idx, w in enumerate(workers):
+        key = "w%d" % idx
+        vendor = _mixed_worker_vendor(w)
+        vkey = {"mimo": "mimo", "muse": "muse",
+                "codex": "codex"}.get(vendor, "deepseek")
+        reg.register(key, vendor, w.get("agents") or 1,
+                     checkpoint=(run.get("worker_checkpoints") or {}).get(key),
+                     concurrency_limit=limits.get(vkey))
+        restored = ((exec_kwargs.get("worker_sessions") or {}).get(key)
+                    if isinstance(exec_kwargs.get("worker_sessions"), dict)
+                    else None)
+        if restored:
+            reg._workers[key]["session_id"] = str(restored)
+
+    _live_persist_at = [0.0]
+
+    def _publish_live(force=False):
+        try:
+            run["workers_status"] = reg.status()
+            run["worker_resume"] = reg.resume_args()
+        except Exception:
+            pass
+        # Durable live state (throttled): a kill mid-dispatch must not
+        # lose per-worker sessions, and crewforeman_status reads the run
+        # record, so persist assignments/sessions while workers run.
+        # In-memory-only updates left the live test reading its own dict
+        # and resume with no sessions to restore.  Wall-clock throttle:
+        # some sandboxes boot the monotonic clock near zero, which would
+        # delay the first durable write past the whole dispatch.
+        try:
+            now = time.time()
+            if force or (now - _live_persist_at[0]) >= 10.0:
+                _live_persist_at[0] = now
+                _persist_mixed_live(run, cfg)
+        except Exception:
+            pass
+
+    # The quota probes ran on the vendors before any worker launched.
+    # Their metered usage is reported separately (``builder_probe_usage``)
+    # so the per-vendor worker totals keep their exact contract; their
+    # session logs join the caller's exclusion set so worker scans never
+    # price the same log twice.
+    try:
+        _excluded = exec_kwargs.get("exclude_logs")
+        if not hasattr(_excluded, "add"):
+            _excluded = set(_excluded or [])
+            exec_kwargs["exclude_logs"] = _excluded
+        for _entry in probe_usage:
+            for _log in (_entry or {}).get("session_logs") or []:
+                try:
+                    _excluded.add(_log)
+                except Exception:
+                    pass
+        _probe_totals = {}
+        for _entry in probe_usage:
+            if not isinstance(_entry, dict):
+                continue
+            _v = str(_entry.get("vendor") or "dsh")
+            _slot = _probe_totals.setdefault(
+                _v, {"tokens_in": 0, "tokens_out": 0,
+                     "cost_usd": 0.0, "cost_known": True})
+            try:
+                _slot["tokens_in"] += int(_entry.get("tokens_in") or 0)
+                _slot["tokens_out"] += int(_entry.get("tokens_out") or 0)
+            except (TypeError, ValueError):
+                pass
+            _cost = _entry.get("estimated_cost_usd")
+            if _cost is None:
+                _slot["cost_known"] = False
+            else:
+                try:
+                    _slot["cost_usd"] = round(
+                        _slot["cost_usd"] + _as_cost(_cost), 6)
+                except (TypeError, ValueError):
+                    _slot["cost_known"] = False
+        for _v, _slot in _probe_totals.items():
+            if not _slot["cost_known"]:
+                _slot["cost_usd"] = None
+        run["builder_probe_usage"] = _probe_totals
+    except Exception:
+        pass
+
+    # Live status BEFORE the threads join so status shows each worker while
+    # it runs (not only after the merge).
+    _publish_live()
+
+    base_cc = exec_kwargs.get("cancel_check")
+
+    def _wrapped_cc(*_a, **_k):
+        fired = bool(base_cc(*_a, **_k)) if base_cc else False
+        if fired:
+            reg.cancel_all()
+        return fired
+
+    results = [None] * len(workers)
+    failures = [None] * len(workers)
+    # Every launched attempt per worker (verify-failed ones included):
+    # the merge reports only verified finals, but cost/tokens must
+    # account every paid attempt, not just the surviving retry.
+    attempts = [[] for _w in workers]
+
+    def _worker_task(base, w):
+        parts = [base]
+        if w.get("slices"):
+            lines = []
+            for s in w["slices"]:
+                if isinstance(s, dict):
+                    ws = slice_write_set(s)
+                    lines.append("- %s (writes: %s)" % (
+                        s.get("name") or "slice", ", ".join(ws) or "?"))
+                else:
+                    lines.append("- %s" % s)
+            parts.append(
+                "## Assigned slices (vendor %s - disjoint; do NOT touch "
+                "slices assigned to the other vendor)\n%s"
+                % (w.get("provider") or w.get("vendor"), "\n".join(lines)))
+        return "\n\n".join(parts)
+
+    def _base_task(w, target):
+        # Each worker's prompt is built INDEPENDENTLY: its own agent count
+        # and its own vendor instructions (MiMo-native actor/task wording
+        # for MiMo, Harness wording otherwise).
+        if callable(prompt_builder):
+            vendor = _mixed_worker_vendor(w)
+            vkey = {"mimo": "mimo", "muse": "muse",
+                    "codex": "codex"}.get(vendor, "deepseek")
+            try:
+                agents = int(w.get("agents") or 1)
+            except (TypeError, ValueError):
+                agents = 1
+            per_limit = limits.get(vkey) or None
+            try:
+                return prompt_builder(w, vendor, max(1, agents), per_limit)
+            except Exception:
+                pass
+        return task
+
+    def _finish_one(idx, w, res):
+        """Record one worker result; returns True when it counts as done."""
+        key = "w%d" % idx
+        if not isinstance(res, dict):
+            failures[idx] = RuntimeError("worker returned no result")
+            reg.record_failure(key, "worker returned no result")
+            return False
+        # I.3: attribute usage/status to what ACTUALLY ran (transport /
+        # vendor evidence stamped by _execute_once), never to the
+        # requested label alone.  A result with no execution evidence at
+        # all keeps the requested vendor: nothing contradicts it.
+        real = real_vendor_of(res)
+        if real == "unknown":
+            real = str(w.get("vendor") or "dsh")
+        # A launch failure (error with no exit code) executed NO vendor:
+        # it must never be reported or billed (3.15.1 I.3).
+        launched = not (str(res.get("status") or "") == "error"
+                        and res.get("exit_code") is None)
+        if launched:
+            # Every paid attempt is recorded up front (registry totals
+            # are additive): a later write-verification failure or a
+            # superseding retry must not erase this attempt's spend.
+            reg._workers[key]["executed_vendor"] = real
+            reg._workers[key]["vendor"] = real
+            try:
+                attempts[idx].append(res)
+            except Exception:
+                pass
+            reg.record_usage(key, tokens_in=res.get("tokens_in"),
+                             tokens_out=res.get("tokens_out"),
+                             cost=res.get("estimated_cost_usd"))
+        # Verify the worker produced its OWN assignment BEFORE merging:
+        # a worker that reports SUCCESS without producing fresh files in
+        # its own private tree fails here (the sibling still merges; the
+        # slice stays eligible for focused recovery).  Freshness is
+        # measured against the dispatch-time snapshot of that private
+        # tree, so pre-existing files never satisfy a worker and a
+        # sibling's files are invisible by construction; the adapter's
+        # ``output_files`` (an mtime scan of one tree) is
+        # attribution-unsound and is not consulted.  Error results skip
+        # the check: they already fail, and a second entry would
+        # double-count one worker's failure in the merge.  A failed
+        # worker merges nothing: its result is kept in ``attempts`` for
+        # cost accounting but never reaches ``results``.
+        # Adapters report the resumable handle under different keys
+        # (session_id / session / transport_session_id): persist all of
+        # them so resume restores the live session -- including for a
+        # write-verification failure, whose slices stay eligible for
+        # focused recovery.
+        session_is_new = False
+        if launched:
+            try:
+                for field in ("session_id", "session",
+                              "transport_session_id"):
+                    value = res.get(field)
+                    if value:
+                        if reg._workers[key].get(
+                                "session_id") != str(value):
+                            session_is_new = True
+                        reg._workers[key]["session_id"] = str(value)
+                        break
+                if res.get("transport_session_id"):
+                    if reg._workers[key].get(
+                            "transport_session_id") != str(
+                                res.get("transport_session_id")):
+                        reg._workers[key]["transport_session_id"] = str(
+                            res.get("transport_session_id"))
+                        session_is_new = True
+            except Exception:
+                pass
+        missing = (_verify_worker_writes(
+            w, res, worker_roots[idx], baseline=baselines[idx])
+            if res.get("status") != "error" else [])
+        if missing:
+            failures[idx] = RuntimeError(
+                "worker did not write its assigned files: %s"
+                % ", ".join(missing[:8]))
+            reg.record_failure(
+                key, "did not write its assigned files: %s"
+                % ", ".join(missing[:8]))
+            _publish_live(force=session_is_new)
+            return False
+        results[idx] = res
+        if res.get("status") == "error":
+            reg.record_failure(key, res.get("error") or "vendor error")
+        else:
+            reg._workers[key]["status"] = str(res.get("status") or "done")
+        # The worker's tree is reaped with its result: drop the live Popen
+        # so no dead registration survives to a later cancel (a reused pid
+        # must never be re-signalled).
+        try:
+            reg.detach_proc(key)
+        except Exception:
+            pass
+        _publish_live(force=session_is_new)
+        return res.get("status") != "error"
+
+    def _run_one(idx, w):
+        key = "w%d" % idx
+        target, transport, dsh_bin, force_dsh = worker_targets[idx]
+        kw = dict(exec_kwargs)
+        kw.pop("worker_sessions", None)
+        # Cost-control plumbing never reaches the adapters: it is
+        # connector-side only (popped here, like worker_sessions).
+        cost_ledger = kw.pop("cost_ledger", None)
+        cost_ceiling = kw.pop("cost_ceiling_usd", None)
+        cost_budget = kw.pop("job_budget", None)
+        # Meter THIS worker's normalized usage events with its own
+        # vendor pricing (MiMo/Muse/dsh tables, Codex subscription):
+        # the outer live callback still guards the whole-job ceiling
+        # with the full reserve, while this guard stops a worker whose
+        # own observed spend alone blows the ceiling.
+        worker_guard = None
+        guard_model = None
+        try:
+            if cost_ceiling is not None:
+                _wv = _mixed_worker_vendor(w)
+                guard_model, _gtable = _worker_price_table(
+                    cfg, _wv, _spec_field(target, "model"))
+                worker_guard = budget_mod.LiveCostGuard(
+                    limit=cost_ceiling, reserved=0.0, model=guard_model,
+                    prices=_gtable)
+        except Exception:
+            worker_guard = None
+        kw["label"] = "builder-%s" % (w.get("provider") or w.get("vendor") or idx)
+        kw["cancel_check"] = _wrapped_cc
+        kw["model_spec"] = target
+        kw["dsh_bin"] = dsh_bin
+        if force_dsh:
+            kw["force_dsh"] = True
+        if transport:
+            kw["transport_name"] = transport
+        restored = ((exec_kwargs.get("worker_sessions") or {}).get(key)
+                    if isinstance(exec_kwargs.get("worker_sessions"), dict)
+                    else None)
+        if restored:
+            kw["session_id"] = restored
+        base_live = exec_kwargs.get("live_usage_cb")
+
+        def live(event, parsed, _key=key, _base=base_live):
+            tool = None
+            for src in (parsed, event):
+                if isinstance(src, dict):
+                    tool = (src.get("tool") or src.get("tool_name")
+                            or src.get("name"))
+                    if tool:
+                        break
+            if tool:
+                reg._workers[_key]["last_tool"] = str(tool)[:80]
+            # Capture the live session/checkpoint handles from events (the
+            # same key set _finish_one stamps post-return): a worker killed
+            # mid-run still leaves a resumable session behind.
+            new_session = False
+            try:
+                entry = reg._workers.get(_key)
+                if isinstance(entry, dict):
+                    for src in (parsed, event):
+                        if not isinstance(src, dict):
+                            continue
+                        sid = (src.get("session_id") or src.get("session"))
+                        if not sid:
+                            # Raw adapter shape (dsh ``{"type": "session",
+                            # "id": ...}``): accept ``id`` only for
+                            # session-kind events -- ``id`` alone is too
+                            # generic on any other event.
+                            kind = str(src.get("kind") or src.get("type")
+                                       or "").lower()
+                            if kind in ("session", "session/start"):
+                                sid = src.get("id")
+                        if sid and not entry.get("session_id"):
+                            entry["session_id"] = str(sid)
+                            new_session = True
+                        tsid = src.get("transport_session_id")
+                        if tsid and entry.get(
+                                "transport_session_id") != str(tsid):
+                            entry["transport_session_id"] = str(tsid)
+                            new_session = True
+            except Exception:
+                pass
+            # A kill between the session event and the next throttled
+            # persist would lose the only resumable handle: a newly
+            # observed session bypasses the throttle immediately.
+            _publish_live(force=new_session)
+            # Per-worker live cost meter: price this worker's own
+            # normalized usage events with its own vendor pricing.  A
+            # truthy return stops the worker ("budget").
+            if worker_guard is not None:
+                try:
+                    for _src in (event, parsed):
+                        if not isinstance(_src, dict):
+                            continue
+                        _wu = _usage_from_event(_src)
+                        if not _wu:
+                            continue
+                        if worker_guard.observe(_wu, guard_model):
+                            try:
+                                reg._workers[_key][
+                                    "budget_stopped"] = True
+                            except Exception:
+                                pass
+                            _publish_live(force=True)
+                            return "budget"
+                        break
+                except Exception:
+                    pass
+            if _base is not None:
+                return _base(event, parsed)
+            return None
+
+        kw["live_usage_cb"] = live
+
+        def _record_vendor_proc(p, _key=key):
+            # I.4: hand the live Popen back to the registry so cancel_all
+            # can tree-kill it (mixed workers spawn inside this thread).
+            # Cancel race: when detached cancel already wrote its intent
+            # marker, do NOT register -- stop the just-spawned tree at
+            # once so it cannot outlive the cancellation.
+            try:
+                try:
+                    from . import jobs as _jobs_cancel_mod
+                except Exception:
+                    import jobs as _jobs_cancel_mod
+                _intent_path = None
+                if (isinstance(run, dict) and run.get("id")
+                        and _jobs_cancel_mod is not None):
+                    _jobs_dir = getattr(cfg, "jobs_dir", None)
+                    if hasattr(cfg, "get"):
+                        try:
+                            _jobs_dir = cfg.get("jobs_dir", _jobs_dir)
+                        except TypeError:
+                            pass
+                    if _jobs_dir:
+                        _intent_path = Path(str(_jobs_dir)) / (
+                            str(run["id"]) + ".status.json")
+                if (_intent_path is not None
+                        and _jobs_cancel_mod._cancel_intent_present(
+                            _intent_path)):
+                    try:
+                        reg.attach_proc(_key, p)
+                    except Exception:
+                        pass
+                    try:
+                        reg.cancel_all()
+                    except Exception:
+                        try:
+                            p.kill()
+                        except Exception:
+                            pass
+                    return
+            except Exception:
+                pass
+            reg.attach_proc(_key, p)
+            # Track EVERY vendor tree durably: public crewforeman_cancel
+            # runs outside this process (the in-process registry never
+            # fires), so the status record must name each vendor pid --
+            # with start time, process group and job ownership -- for
+            # the detached cancel path to verify before tree-killing.
+            # The persist is synchronous: a kill between spawn and the
+            # next throttled publish must still find the registration.
+            try:
+                entry = _typed_vendor_entry(p, run, _key)
+                if entry is not None:
+                    pids = run.get("vendor_pids")
+                    if not isinstance(pids, list):
+                        pids = []
+                        run["vendor_pids"] = pids
+                    if entry["pid"] not in [
+                            (item.get("pid") if isinstance(item, dict)
+                             else item) for item in pids]:
+                        pids.append(entry)
+                    _publish_live(force=True)
+            except Exception:
+                pass
+
+        kw["proc_cb"] = _record_vendor_proc
+        try:
+            # Each worker writes ONLY its private tree: the shared
+            # workspace is assembled afterwards from approved files.
+            res = _execute_once(cfg, worker_roots[idx], _worker_task(
+                _base_task(w, target), w), **kw)
+        except Exception as exc:
+            failures[idx] = exc
+            reg.record_failure(key, exc)
+            _publish_live()
+            return
+        _finish_one(idx, w, res)
+
+    def _run_with_retry(idx, w):
+        _run_one(idx, w)
+        if failures[idx] is None and results[idx] is not None and (
+                results[idx].get("status") != "error"):
+            return
+        # Per-worker retry: a sibling failure reruns ONLY this worker's
+        # slices once instead of failing the whole builder silently.
+        if bool(base_cc(*()) if base_cc else False):
+            return
+        if not w.get("slices"):
+            return
+        # A retry is another paid phase: it must never start after the
+        # whole-job ceiling is reached by the attempts so far (failed
+        # and retried attempts all count -- see the merge accounting).
+        # Like the single-builder retry, the ceiling is checked first
+        # and the retry is then reserved through cost admission.
+        _ceiling = exec_kwargs.get("cost_ceiling_usd")
+        _ledger = exec_kwargs.get("cost_ledger")
+        _budget = exec_kwargs.get("job_budget")
+        if _ceiling is not None:
+            try:
+                _spent_rows = [a for tried in attempts
+                               for a in (tried or [])]
+                _spent_rows.extend(
+                    r for r in results if isinstance(r, dict))
+                _spent, _known = _running_cost(_spent_rows)
+            except Exception:
+                _spent, _known = 0.0, False
+            try:
+                _over = (not _known) or (
+                    float(_spent) >= float(_ceiling))
+            except Exception:
+                _over = True
+            if _over:
+                _why = ("retry refused: whole-job cost ceiling reached "
+                        "before the retry (spent %s, ceiling %s)"
+                        % (_spent, _ceiling))
+                failures[idx] = RuntimeError(_why)
+                reg.record_failure("w%d" % idx, _why)
+                _publish_live()
+                return
+            if _ledger is not None and _budget is not None:
+                try:
+                    _wagents = max(1, int(w.get("agents") or 1))
+                except (TypeError, ValueError):
+                    _wagents = 1
+                try:
+                    _rsec = exec_kwargs.get("limit")
+                except Exception:
+                    _rsec = None
+                try:
+                    # R4A5 wave-2 F4: price the retry like every other
+                    # paid phase -- an explicit per-worker model wins
+                    # over the vendor default (the legacy helper
+                    # ignored it and under-reserved the retry).
+                    _rest = _worker_phase_estimate(
+                        cfg, [w], _wagents, _rsec, "builder-retry")
+                    _radm = _cost_admit(
+                        run, cfg, _ledger, "builder-retry", _wagents,
+                        _rsec, _budget, estimate=_rest)
+                except Exception as exc:
+                    _radm = {"error": str(exc)}
+                if isinstance(_radm, dict) and _radm.get("error"):
+                    _why = ("cost admission refused the retry: %s"
+                            % _radm.get("error"))
+                    failures[idx] = RuntimeError(_why)
+                    reg.record_failure("w%d" % idx, _why)
+                    _publish_live()
+                    return
+        # R4A5 REV1M (B6/B8): a retry must not rerun inside a vanished
+        # tree.  When the worker's private checkout disappeared
+        # mid-flight, reseed it fresh here -- mirroring the pre-start
+        # revalidation above -- and record the loss, so the retry
+        # deterministically executes in a valid tree instead of
+        # failing again and raising out of resume.  A reseed failure
+        # falls through to the legacy retry (today's behavior).
+        try:
+            _rr = worker_roots[idx] if idx < len(worker_roots) else None
+            _gone = (not _rr or not _w2_os.path.isdir(str(_rr))
+                     or not _w2_owner_ok(str(_rr)))
+        except Exception:
+            _gone = True
+        if _gone:
+            try:
+                _new = tempfile.mkdtemp(
+                    prefix="crewforeman-worker-w%d-" % idx)
+                _copy_workspace_isolated(str(workspace), _new)
+                _snap = _snapshot_worker_files(_new)
+                _w2_write_owner(_new, _w2_run_id)
+                worker_roots[idx] = _new
+                baselines[idx] = _snap
+                try:
+                    _w2_records["w%d" % idx] = {
+                        "root": _new,
+                        "baseline": json.loads(json.dumps(_snap,
+                                                         default=str))}
+                except Exception:
+                    _w2_records["w%d" % idx] = {"root": _new,
+                                               "baseline": {}}
+                try:
+                    _w2_reused.discard("w%d" % idx)
+                except Exception:
+                    pass
+                try:
+                    with _w2_loss_lock:
+                        _w2_loss.append(
+                            {"worker": "w%d" % idx,
+                             "reason": ("private checkout vanished during "
+                                        "execution; reseeded fresh from the "
+                                        "shared workspace")})
+                        if isinstance(run, dict):
+                            run["worker_checkouts"] = dict(_w2_records)
+                            run["checkout_data_loss"] = list(_w2_loss)
+                            save_run(run, cfg, ledger=False)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        failures[idx] = None
+        results[idx] = None
+        reg._workers["w%d" % idx]["status"] = "retrying"
+        reg._workers["w%d" % idx]["failure"] = None
+        _publish_live()
+        _run_one(idx, w)
+        # The retry held a ledger reservation: settle it against the
+        # retry execution, or release it when the retry never
+        # finished.  A reservation must never leak.  _radm is the
+        # admission taken just above (an error there returns early).
+        try:
+            _reservation = (_radm.get("reservation", {}).get("id")
+                            if isinstance(_radm, dict) else None)
+            _settle_or_release_retry(
+                run, _ledger, "builder-retry", _radm,
+                results[idx], _budget, operation_id=_reservation)
+        except Exception:
+            pass
+
+    # Per-worker isolation: each worker gets its OWN writable copy of the
+    # workspace in a connector-owned unique temp root (never a
+    # predictable sibling directory, never one shared tree, and never a
+    # recursive delete of a pre-existing tree).  Dispatch-time baselines
+    # are snapshotted per copy, so files the worker produces during the
+    # run are fresh against them while pre-existing files (stale
+    # checkouts, PLAN.json) never satisfy a worker -- and a sibling's
+    # output is invisible by construction.  After the join, only each
+    # worker's verified own-assignment files are copied back into the
+    # shared workspace; anything else a worker produced (foreign
+    # writes, symlink escapes) stays in its private tree and fails
+    # verification instead of merging.  Any isolation failure refuses
+    # the dispatch: workers never share one writable tree.
+    try:
+        _outside = _workspace_outside_link(str(workspace))
+        if _outside is not None:
+            raise MixedJobUnsplittable(
+                "refused: workspace entry %r resolves outside the "
+                "workspace (symlink escape): refusing to dispatch"
+                % (_outside,))
+        # R4a-5 W2-2 (R4A3 R3 #4, breaker-hardened): resume restores
+        # the interrupted worker's private checkout instead of silently
+        # reseeding it. Restored checkouts arrive on the run record
+        # (``worker_checkouts``, wired from the resume args next to
+        # ``worker_sessions``). A restored root is reused only while it
+        # still exists, looks connector-owned (basename + sibling owner
+        # marker bound to that root), carries a usable baseline, and is
+        # not claimed by a concurrent resume; otherwise the worker gets
+        # a fresh checkout and the loss is recorded explicitly in
+        # run["checkout_data_loss"].
+        import os as _w2_os
+        import time as _w2_time
+        import threading as _w2_threading
+        import sys as _w2_sys
+
+        _W2_OWNER_SUFFIX = ".crewforeman-owner"
+        _W2_CLAIM_SUFFIX = ".resume-claim"
+        _W2_CLAIM_TTL = 1800.0
+
+        def _w2_write_owner(_root, _run_id):
+            try:
+                with open(str(_root) + _W2_OWNER_SUFFIX, "w") as _fh:
+                    _fh.write(json.dumps(
+                        {"root": str(_root),
+                         "run_id": str(_run_id or ""),
+                         "created": _w2_time.time()}))
+            except Exception:
+                pass
+
+        def _w2_owner_ok(_root):
+            # NOTE (Lead-F): the marker's run_id is provenance only, not
+            # a restore gate.  Resume runs under a NEW run id while the
+            # recorded roots were marked by the interrupted run, so
+            # requiring marker.run_id == current id breaks every resume
+            # restore (4 resume tests fail).  Root + valid marker + the
+            # .resume-claim below remain the ownership boundary.
+            try:
+                with open(str(_root) + _W2_OWNER_SUFFIX) as _fh:
+                    _mark = json.load(_fh)
+                return (isinstance(_mark, dict)
+                        and _mark.get("root") == str(_root))
+            except Exception:
+                return False
+
+        def _w2_valid_restored(entry):
+            if not isinstance(entry, dict):
+                return None
+            _root = entry.get("root")
+            _base = entry.get("baseline")
+            if not (isinstance(_root, str) and _root):
+                return None
+            if not isinstance(_base, dict):
+                return None
+            try:
+                # Baselines persist through JSON, which turns snapshot
+                # tuples into lists; normalize back so the restored
+                # baseline compares equal to fresh snapshots (else
+                # every pre-existing file looks foreign-written).
+                _norm = {}
+                for _rel, _sig in _base.items():
+                    if isinstance(_sig, list):
+                        _sig = tuple(_sig)
+                    _norm[_rel] = _sig
+                _base = _norm
+            except Exception:
+                return None
+            try:
+                # Roots persist as absolute connector-owned temp paths
+                # (redacted to "~" at save time by store.save_run);
+                # expanduser restores the absolute form on load.
+                _root = _w2_os.path.expanduser(_root)
+            except Exception:
+                return None
+            if not _root:
+                return None
+            try:
+                if _w2_os.path.islink(_root):
+                    return None
+                if not _w2_os.path.isdir(_root):
+                    return None
+                if not _w2_os.path.basename(_root).startswith(
+                        "crewforeman-worker-"):
+                    return None
+                if not _w2_owner_ok(_root):
+                    return None
+            except Exception:
+                return None
+            return (_root, _base)
+
+        def _w2_claim(_root, _run_id):
+            _cp = str(_root) + _W2_CLAIM_SUFFIX
+            _me = {"run_id": str(_run_id or ""),
+                   "pid": _w2_os.getpid(),
+                   "thread": _w2_threading.get_ident(),
+                   "ts": _w2_time.time()}
+
+            def _write_claim():
+                try:
+                    _fd = _w2_os.open(
+                        _cp, _w2_os.O_CREAT | _w2_os.O_EXCL
+                        | _w2_os.O_WRONLY)
+                except Exception:
+                    return False
+                try:
+                    _w2_os.write(_fd, json.dumps(_me).encode())
+                except Exception:
+                    pass
+                try:
+                    _w2_os.close(_fd)
+                except Exception:
+                    pass
+                return True
+
+            if _write_claim():
+                return True
+            try:
+                with open(_cp) as _fh:
+                    _cur = json.load(_fh)
+            except Exception:
+                _cur = {}
+            if not isinstance(_cur, dict):
+                _cur = {}
+            if (_cur.get("pid") == _me["pid"]
+                    and _cur.get("thread") == _me["thread"]):
+                # Our own earlier completed dispatch on this same
+                # thread (sequential re-resume): override and reuse.
+                # No lock needed: no other thread shares our
+                # (pid, thread) identity while we run.
+                try:
+                    _w2_os.remove(_cp)
+                except Exception:
+                    pass
+                return _write_claim()
+            # Stale-takeover half is serialized at module level (JF1):
+            # overlapping resumes cannot both win.
+            return _w2_claim_takeover(_cp, _me, _W2_CLAIM_TTL)
+
+        def _w2_resync_pristine(_shared, _root):
+            # Additive-only: copy shared files missing from the restore
+            # (pristine files merged since the interrupt).  Never
+            # overwrites worker bytes.  Returns the copied rel paths so
+            # the caller can absorb them into the restored baseline
+            # (they are pristine, not worker writes).
+            _synced = []
+
+            def _w2_warn_cap(_n):
+                try:
+                    print("crewforeman: resume resync hit the 5000-file "
+                          "cap after %d files; remaining pristine files "
+                          "were not copied" % (_n,), file=_w2_sys.stderr)
+                except Exception:
+                    pass
+
+            try:
+                if _w2_os.path.realpath(str(_shared)) == _w2_os.path.realpath(
+                        str(_root)):
+                    return _synced
+            except Exception:
+                return _synced
+            _copied = 0
+            try:
+                for _dirpath, _dirnames, _filenames in _w2_os.walk(
+                        str(_shared)):
+                    _dirnames[:] = [_d for _d in _dirnames
+                                    if not _w2_os.path.islink(_w2_os.path.join(
+                                        _dirpath, _d))]
+                    for _fn in _filenames:
+                        if _copied >= 5000:
+                            _w2_warn_cap(_copied)
+                            return _synced
+                        _src = _w2_os.path.join(_dirpath, _fn)
+                        try:
+                            if _w2_os.path.islink(_src):
+                                continue
+                            if not _w2_os.path.isfile(_src):
+                                continue
+                            _rel = _w2_os.path.relpath(_src, str(_shared))
+                            _dst = _w2_os.path.join(str(_root), _rel)
+                            if _w2_os.path.lexists(_dst):
+                                continue
+                            _w2_os.makedirs(_w2_os.path.dirname(_dst),
+                                            exist_ok=True)
+                            shutil.copy2(_src, _dst)
+                            _copied += 1
+                            _synced.append(_rel.replace(_w2_os.path.sep, "/"))
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+            return _synced
+
+        _w2_run_id = ""
+        _w2_restored = {}
+        _w2_unmapped = {}
+        try:
+            if isinstance(run, dict):
+                _w2_run_id = str(run.get("id") or "")
+                _src = run.get("worker_checkouts")
+                if isinstance(_src, dict):
+                    for _k, _v in _src.items():
+                        _w2_restored.setdefault(str(_k), _v)
+                _unm = run.get("_worker_checkouts_unmapped")
+                if isinstance(_unm, dict):
+                    for _k, _v in _unm.items():
+                        _w2_unmapped.setdefault(str(_k), _v)
+        except Exception:
+            _w2_restored = {}
+            _w2_unmapped = {}
+        _w2_loss = []
+        # R4A5 REV1M: mid-flight reseeds (see _run_with_retry) append
+        # loss entries from worker threads; the lock keeps the
+        # append + record-update + save sequence atomic so concurrent
+        # reseeds cannot lose each other's entries.
+        _w2_loss_lock = _threading.Lock()
+        for _uk in sorted(_w2_unmapped):
+            _w2_loss.append(
+                {"worker": _uk,
+                 "reason": ("recorded private checkout had no resumed "
+                            "worker; not restored")})
+        _w2_records = {}
+        _w2_reused = set()
+        worker_roots = []
+        baselines = []
+        for _idx, _w in enumerate(workers):
+            _w2_key = "w%d" % _idx
+            _w2_hit = _w2_valid_restored(_w2_restored.get(_w2_key))
+            if _w2_hit is not None:
+                _root, _w2_base = _w2_hit
+                if not _w2_claim(_root, _w2_run_id):
+                    _w2_loss.append(
+                        {"worker": _w2_key,
+                         "reason": ("another resume holds this private "
+                                    "checkout; reseeded fresh from the "
+                                    "shared workspace")})
+                else:
+                    _w2_synced = _w2_resync_pristine(workspace, _root)
+                    if _w2_synced:
+                        # Resynced pristine files are not worker writes:
+                        # absorb them into the restored baseline so
+                        # verification neither merges them as output nor
+                        # flags them as foreign.
+                        try:
+                            _w2_snap_now = _snapshot_worker_files(_root)
+                            for _rel in _w2_synced:
+                                if _rel in _w2_snap_now:
+                                    _w2_base[_rel] = _w2_snap_now[_rel]
+                        except Exception:
+                            pass
+                    worker_roots.append(_root)
+                    baselines.append(_w2_base)
+                    _w2_records[_w2_key] = {"root": _root,
+                                            "baseline": _w2_base}
+                    _w2_reused.add(_w2_key)
+                    continue
+            elif _w2_key in _w2_restored:
+                _w2_loss.append(
+                    {"worker": _w2_key,
+                     "reason": ("recorded private checkout unavailable "
+                                "or not connector-owned; reseeded fresh "
+                                "from the shared workspace")})
+            try:
+                _root = tempfile.mkdtemp(
+                    prefix="crewforeman-worker-w%d-" % _idx)
+            except Exception as exc:
+                raise MixedJobUnsplittable(
+                    "refused: cannot create an isolated mixed worker "
+                    "tree: %s" % exc)
+            try:
+                _copy_workspace_isolated(str(workspace), _root)
+            except Exception as exc:
+                try:
+                    shutil.rmtree(_root, ignore_errors=True)
+                except Exception:
+                    pass
+                raise MixedJobUnsplittable(
+                    "refused: cannot isolate a mixed worker tree "
+                    "(%s): %s" % (_root, exc))
+            worker_roots.append(_root)
+            _w2_fresh = _snapshot_worker_files(_root)
+            baselines.append(_w2_fresh)
+            _w2_write_owner(_root, _w2_run_id)
+            try:
+                _w2_records[_w2_key] = {
+                    "root": _root,
+                    "baseline": json.loads(json.dumps(_w2_fresh,
+                                                      default=str))}
+            except Exception:
+                _w2_records[_w2_key] = {"root": _root, "baseline": {}}
+    except MixedJobUnsplittable:
+        raise
+    except Exception as exc:
+        raise MixedJobUnsplittable(
+            "refused: cannot isolate mixed worker trees: %s" % exc)
+
+    # R4a-5 W2-2: re-validate restored roots immediately before workers
+    # start (closes the validate-then-start TOCTOU window as far as
+    # dispatch can), then durably persist each worker's private-checkout
+    # record (root + dispatch baseline) BEFORE workers start, so an
+    # interrupted dispatch still leaves restorable checkouts behind.
+    try:
+        for _w2_idx, _w2_w in enumerate(workers):
+            _w2_key = "w%d" % _w2_idx
+            if _w2_key not in _w2_reused:
+                continue
+            _w2_rec = _w2_records.get(_w2_key) or {}
+            _w2_root = _w2_rec.get("root")
+            try:
+                _w2_gone = (not _w2_root
+                            or not _w2_os.path.isdir(str(_w2_root))
+                            or not _w2_owner_ok(str(_w2_root)))
+            except Exception:
+                _w2_gone = True
+            if not _w2_gone:
+                continue
+            try:
+                _w2_new = tempfile.mkdtemp(
+                    prefix="crewforeman-worker-w%d-" % _w2_idx)
+                _copy_workspace_isolated(str(workspace), _w2_new)
+                _w2_snap = _snapshot_worker_files(_w2_new)
+                _w2_write_owner(_w2_new, _w2_run_id)
+            except Exception as exc:
+                raise MixedJobUnsplittable(
+                    "refused: cannot isolate a mixed worker tree "
+                    "(%s): %s" % (_w2_root, exc))
+            worker_roots[_w2_idx] = _w2_new
+            baselines[_w2_idx] = _w2_snap
+            try:
+                _w2_records[_w2_key] = {
+                    "root": _w2_new,
+                    "baseline": json.loads(json.dumps(_w2_snap,
+                                                      default=str))}
+            except Exception:
+                _w2_records[_w2_key] = {"root": _w2_new,
+                                        "baseline": {}}
+            _w2_reused.discard(_w2_key)
+            _w2_loss.append(
+                {"worker": _w2_key,
+                 "reason": ("recorded private checkout vanished before "
+                            "workers started; reseeded fresh from the "
+                            "shared workspace")})
+    except MixedJobUnsplittable:
+        raise
+    except Exception:
+        pass
+    try:
+        if isinstance(run, dict):
+            run["worker_checkouts"] = dict(_w2_records)
+            if _w2_loss:
+                run["checkout_data_loss"] = list(_w2_loss)
+            try:
+                run.pop("_worker_checkouts_unmapped", None)
+            except Exception:
+                pass
+            try:
+                save_run(run, cfg, ledger=False)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    threads = []
+    for idx, w in enumerate(workers):
+        t = _threading.Thread(target=_run_with_retry, args=(idx, w),
+                              daemon=True)
+        threads.append(t)
+        t.start()
+    for t in threads:
+        t.join()
+
+    # All worker trees are reaped at the join: prune dead registrations
+    # from the durable record so a later cancel never re-verifies (or
+    # re-signals) a pid the OS may have reused since.
+    try:
+        try:
+            from . import jobs as _jobs_mod
+        except Exception:
+            import jobs as _jobs_mod
+        _live_pids = []
+        for _entry in run.get("vendor_pids") or []:
+            try:
+                _ok, _vpid, _vpgid = _jobs_mod._verify_vendor_entry(
+                    _entry, run_id=run.get("id"))
+            except Exception:
+                _ok = False
+            try:
+                _alive = (platforms.pid_alive(
+                    _entry.get("pid") if isinstance(_entry, dict)
+                    else _entry))
+            except Exception:
+                _alive = False
+            if _ok and _alive:
+                _live_pids.append(_entry)
+        run["vendor_pids"] = _live_pids
+        _publish_live()
+    except Exception:
+        pass
+
+    # Assemble the shared workspace from APPROVED files only: each
+    # verified worker contributes its own-assignment fresh files from its
+    # private tree.  Failed/unverified workers contribute nothing, and
+    # foreign writes never leave the private tree.  An approved change
+    # that cannot be fully applied fails its worker instead of merging
+    # partially.  Each worker's private diff is recorded on the run for
+    # the smoke script / review to compare against the merged outputs.
+    worker_diffs = []
+    for idx, w in enumerate(workers):
+        if results[idx] is None or failures[idx] is not None:
+            continue
+        try:
+            own_fresh, _own = _worker_own_fresh(
+                w, worker_roots[idx], baselines[idx])
+        except Exception:
+            own_fresh = []
+        try:
+            copied, failed = _merge_worker_files(
+                worker_roots[idx], own_fresh, workspace)
+        except Exception as exc:
+            failures[idx] = RuntimeError(
+                "merge failed for worker w%d: %s" % (idx, exc))
+            reg.record_failure("w%d" % idx, failures[idx])
+            copied, failed = [], list(own_fresh)
+        try:
+            _complete = []
+            for _dp, _dn, _fn in os.walk(worker_roots[idx]):
+                _dn[:] = [d for d in _dn if not d.startswith(".")]
+                for _f in _fn:
+                    _complete.append(os.path.relpath(
+                        os.path.join(_dp, _f),
+                        worker_roots[idx]).replace(os.sep, "/"))
+            _complete = sorted(_complete)
+        except Exception:
+            _complete = []
+        try:
+            worker_diffs.append({
+                "worker": "w%d" % idx,
+                "vendor": w.get("vendor"),
+                "root": worker_roots[idx],
+                "approved": list(own_fresh),
+                "merged": list(copied),
+                "merge_failed": list(failed),
+                "complete": list(_complete),
+            })
+        except Exception:
+            pass
+        if failed:
+            failures[idx] = RuntimeError(
+                "merge failed for worker w%d: approved change(s) "
+                "could not be applied: %s" % (idx, ", ".join(failed[:8])))
+            reg.record_failure("w%d" % idx, failures[idx])
+    try:
+        run["worker_diffs"] = worker_diffs
+    except Exception:
+        pass
+    try:
+        _worker_usage = []
+        for _idx, _w in enumerate(workers):
+            _res = (results[_idx]
+                    if _idx < len(results) else None)
+            _rd = _res if isinstance(_res, dict) else {}
+            try:
+                _vendor = _mixed_worker_vendor(_w)
+            except Exception:
+                _vendor = None
+            if not _vendor and isinstance(_w, dict):
+                _vendor = _w.get("vendor") or _w.get("provider")
+            _worker_usage.append({
+                "worker": "w%d" % _idx,
+                "vendor": _vendor,
+                "tokens_in": _rd.get("tokens_in"),
+                "tokens_out": _rd.get("tokens_out"),
+                "cost_usd": _rd.get("estimated_cost_usd"),
+                "cost_known": bool(_rd.get("cost_known")),
+                "transport_session_id": _rd.get(
+                    "transport_session_id"),
+            })
+        run["worker_usage"] = _worker_usage
+    except Exception:
+        pass
+    # Private trees are connector-owned temp roots: remove them
+    # best-effort now that the merge is judged (the diffs above, not
+    # the trees, are the record).  A removal failure never fails the job.
+    for _root in worker_roots:
+        try:
+            shutil.rmtree(_root, ignore_errors=True)
+        except Exception:
+            pass
+    merged = merge_vendor_results([r for r in results if isinstance(r, dict)])
+    # Account every paid attempt, not just the surviving retry: a
+    # superseded attempt (verify-failed or errored, then retried) is in
+    # ``attempts`` but absent from ``results``.  Answers/status stay
+    # final-only; only the additive meters fold in.
+    try:
+        for idx, tried in enumerate(attempts):
+            final = results[idx] if idx < len(results) else None
+            for att in tried or []:
+                if att is final or not isinstance(att, dict):
+                    continue
+                for key in ("tokens_in", "tokens_out", "total_tokens"):
+                    try:
+                        val = att.get(key)
+                        if isinstance(val, (int, float)) and isinstance(
+                                merged.get(key), (int, float)):
+                            merged[key] += val
+                    except Exception:
+                        pass
+                try:
+                    cost = att.get("estimated_cost_usd")
+                    if cost is None:
+                        merged["cost_known"] = False
+                    else:
+                        merged["estimated_cost_usd"] = _as_cost(
+                            merged.get("estimated_cost_usd") or 0.0
+                        ) + _as_cost(cost)
+                except (TypeError, ValueError):
+                    pass
+        merged["estimated_cost_usd"] = round(
+            float(merged.get("estimated_cost_usd") or 0.0), 6)
+    except Exception:
+        pass
+    for idx, w in enumerate(workers):
+        if failures[idx] is not None:
+            real = (reg._workers.get("w%d" % idx) or {}).get("executed_vendor")
+            merged["errors"].append({
+                "vendor": real or w.get("vendor") or "unknown",
+                "error": str(failures[idx])})
+    failed = len(merged["errors"])
+    if failed and failed >= len(workers):
+        merged["status"] = "error"
+    elif failed:
+        # A sibling failure must NEVER report overall builder "ok": stay
+        # "partial" so the rescue/focused-recovery path runs and resume
+        # stays eligible for the unfinished slices.
+        merged["status"] = "partial"
+        merged["partial"] = True
+    unfinished = []
+    for idx, w in enumerate(workers):
+        key = "w%d" % idx
+        if failures[idx] is not None or (
+                isinstance(results[idx], dict)
+                and results[idx].get("status") == "error"):
+            for s in w.get("slices") or []:
+                name = (s.get("name") if isinstance(s, dict) else str(s))
+                if name:
+                    unfinished.append(name)
+    merged["unfinished_slices"] = sorted(set(unfinished))
+    for r in [results[idx] for idx in range(len(workers))
+              if isinstance(results[idx], dict)]:
+        if r.get("transport_session_id") and not merged.get(
+                "transport_session_id"):
+            merged["transport_session_id"] = r.get("transport_session_id")
+    logs = []
+    for r in results:
+        if isinstance(r, dict):
+            logs.extend(r.get("session_logs") or [])
+    merged["session_logs"] = logs
+    if not merged.get("answer") and merged.get("answers"):
+        merged["answer"] = "\n\n".join(
+            str(a.get("answer")) for a in merged["answers"] if a.get("answer"))
+    merged["vendor_registry_status"] = reg.status()
+    merged["worker_resume"] = reg.resume_args()
+    merged["builder_probe_usage"] = dict(run.get("builder_probe_usage") or {})
+    # I.3: a vendor that produced no real execution must never be reported
+    # in usage_by_vendor / cost_by_vendor.
+    merged["usage_by_vendor"] = {
+        k: v for k, v in reg.usage_totals().items() if v.get("executed")}
+    run["workers_status"] = reg.status()
+    run["worker_resume"] = reg.resume_args()
+    run["unfinished_slices"] = list(merged["unfinished_slices"])
+    usage_by_vendor = {}
+    cost_by_vendor = {}
+    for _k, tot in reg.usage_totals().items():
+        if not tot.get("executed"):
+            continue
+        v = tot["vendor"]
+        u = usage_by_vendor.setdefault(
+            v, {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0})
+        u["tokens_in"] += tot["usage"]["tokens_in"]
+        u["tokens_out"] += tot["usage"]["tokens_out"]
+        # Subscription-billed vendors report a cost label, not dollars:
+        # it is preserved in per_vendor, never summed or invented here.
+        try:
+            _cost = _as_cost(tot["usage"]["estimated_cost_usd"])
+        except (TypeError, ValueError):
+            _cost = None
+        if _cost is not None:
+            u["cost_usd"] = round(u["cost_usd"] + _cost, 6)
+            cost_by_vendor[v] = round(cost_by_vendor.get(v, 0.0) + _cost, 6)
+    run["usage_by_vendor"] = usage_by_vendor
+    run["cost_by_vendor"] = cost_by_vendor
+    return merged
 
 
 def run_harness(args, cfg, progress_cb=None, cancel_check=None):
@@ -5639,8 +11342,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # argument, where an agent could point this at another executable.
     dsh = Path(os.path.expanduser(cfg.dsh_bin))
     run = new_run("harness", args, prompt, cfg)
+    run["mode"] = "crosscheck" if cc else "standard"
     if cc:
-        run["mode"] = "crosscheck"
         run["crosscheck_config"] = {
             key: value for key, value in cc.items() if key != "crew_sizes"
         }
@@ -5652,6 +11355,14 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         except Exception as exc:
             run["work_error"] = api.redact_secrets(str(exc))
     run["model"] = "harness default"
+    # 3.15.1 A.2: accept the `workers` job field (mixed-team dispatch).
+    # Jobs without `workers` behave exactly as today.
+    _workers = parse_workers(args, cfg)
+    if _workers:
+        run["workers"] = [
+            {"provider": w["provider"], "agents": w["agents"],
+             "vendor": w["vendor"]} for w in _workers
+        ]
     for name in ("attention_answer", "attention_option"):
         if args.get(name) is not None:
             run[name] = api.redact_secrets(str(args.get(name)))
@@ -5762,7 +11473,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 or "DEEPSEEK_API_KEY"),
                 source=str(saved_target.get("source") or "config"))
         else:
-            builder_target = model_policy.resolve_target(
+            builder_target = _resolve_target(
                 cfg, args.get("builder_provider") or "",
                 args.get("builder_model") or "",
                 source="job" if explicit_target else "config")
@@ -5811,7 +11522,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             })
         for name in sorted(model_candidates):
             for index, entry in enumerate(model_candidates[name]):
-                target = model_policy.resolve_target(
+                target = _resolve_target(
                     cfg, entry.get("provider", ""), entry.get("model", ""),
                     source="plan")
                 run["builder_models"].append({
@@ -5824,7 +11535,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         if backup_model:
             backup_provider = str(cfg.get("backup_builder_provider") or "")
             try:
-                backup_target = model_policy.resolve_target(
+                backup_target = _resolve_target(
                     cfg, backup_provider, backup_model, source="backup")
                 run["builder_models"].append({
                     "role": "backup", "slice": None,
@@ -5865,6 +11576,37 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         path = save_run(run, cfg)
         _finalize_work(run, cfg)
         raise RuntimeError(run["error"] + _saved_note(run, path))
+
+    # Brief P: `-contributor` Muse models may share prompts with Meta
+    # (privacy).  They run only with explicit per-job or config opt-in
+    # (``muse_contributor_ok: true``); otherwise the job is refused before
+    # any paid call with a clear message.  The default stays false.
+    if builder_target is not None:
+        try:
+            _refuse_contributor_without_optin(cfg, args, builder_target)
+        except model_policy.BuilderModelError as exc:
+            run.update(status="error", error="%s: %s" % (exc.code, exc.message),
+                       status_detail=exc.message, seconds=0)
+            path = save_run(run, cfg)
+            _finalize_work(run, cfg)
+            raise RuntimeError(run["error"] + _saved_note(run, path))
+
+    # Section P: resolve `-contributor` consent ONCE per job — the job
+    # value wins when present, else config (default false) — and thread it
+    # to EVERY Muse execution (builder, crews, reviewer, finisher,
+    # rescue, revision, probes).  The worker still refuses without
+    # consent; this only carries the job's answer down so a per-job
+    # opt-in is honoured and a per-job opt-out is enforced on every
+    # target, not just the builder.
+    job_contributor_ok = _contributor_ok(cfg, args)
+    # Persist the resolved per-job decision on the run record so resume
+    # restores the exact decision instead of re-deriving it from config
+    # (a job-level opt-out must survive a permissive config).
+    try:
+        if isinstance(run, dict):
+            run["muse_contributor_ok"] = bool(job_contributor_ok)
+    except Exception:
+        pass
 
     # P2-1: one authority envelope authorizes every phase of this job. A direct
     # grant is opened only here; resume/rescue/reviewer/revision phases inherit
@@ -5935,15 +11677,19 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # P2-2: a component that failed three times in a row is quarantined until
     # an operator clears it. Completed runs are unaffected and remain readable.
     health_board = health.HealthBoard(cfg.state_dir)
+    # Brief P: the builder quarantine is PER VENDOR/worker — a DeepSeek
+    # no_balance quarantine must not block Muse jobs (and vice versa).
+    builder_component = _builder_component(cfg, builder_target)
+    run["builder_component"] = builder_component
     if bool(getattr(cfg, "health_gate", True)):
-        blocked = health_board.quarantine_block("builder")
+        blocked = health_board.quarantine_block(builder_component)
         if blocked:
             run.update(status="error", error=blocked, seconds=0,
                        health_quarantined=True)
             _emit_run_event(run, cfg, "progress",
                             health.structured_attention(
-                                "builder", health_board.snapshot().get(
-                                    "components", {}).get("builder"),
+                                builder_component, health_board.snapshot().get(
+                                    "components", {}).get(builder_component),
                                 run_id=run["id"]))
             path = save_run(run, cfg)
             _finalize_work(run, cfg)
@@ -5993,36 +11739,40 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             cfg, trace=None, limit=1, cancel_check=cancel_check,
             envelope=envelope)
         run["_skill_pending_changes"] = list(pending_changes)
-    # A single-agent task needs no child slots; do not pay for a probe just to
-    # fill a field that the task text and sizing will not use.
+    # Section O: size waves from the actual worker's OWN agent limit (never
+    # capping Muse, MiMo or Codex at dsh's 8).  For Muse builders, run the
+    # real sub-agent limit probe automatically before the job.
+    task_vendor = _prompt_vendor_for_target(cfg, builder_target)
+    worker_label = None if task_vendor == "dsh" else task_vendor
     preliminary = choose_agents(prompt, args.get("files"), explicit,
                                 soft_cap=cfg.subagent_soft_cap,
                                 default_subagents=cfg.default_subagents,
                                 concurrency=concurrency.FALLBACK_CONCURRENCY,
                                 runs=history_runs)
-    if int(preliminary.get("subagents") or 0) == 0:
-        try:
-            detected = concurrency.detect(cfg, allow_probe=False)
-        except Exception as exc:
-            detected = {"limit": concurrency.FALLBACK_CONCURRENCY,
-                        "source": "fallback", "probe_error": str(exc)}
+    if int(preliminary.get("subagents") or 0) == 0 and task_vendor == "dsh":
+        detected = _detect_worker_concurrency(
+            cfg, builder_target, run=run, workspace=workspace,
+            cancel_check=cancel_check, allow_probe=False)
         child_concurrency = int(detected.get("limit") or concurrency.FALLBACK_CONCURRENCY)
         choice = preliminary
     else:
-        try:
-            detected = concurrency.detect(cfg)
-        except Exception as exc:
-            detected = {"limit": concurrency.FALLBACK_CONCURRENCY, "source": "fallback",
-                        "probe_error": str(exc)}
+        detected = _detect_worker_concurrency(
+            cfg, builder_target, run=run, workspace=workspace,
+            cancel_check=cancel_check,
+            allow_probe=(task_vendor == "muse"
+                         or int(preliminary.get("subagents") or 0) > 0))
         child_concurrency = int(detected.get("limit") or concurrency.FALLBACK_CONCURRENCY)
         choice = choose_agents(prompt, args.get("files"), explicit,
                                soft_cap=cfg.subagent_soft_cap,
                                default_subagents=cfg.default_subagents,
                                concurrency=child_concurrency,
-                               runs=history_runs)
+                               runs=history_runs,
+                               worker=worker_label,
+                               limit_source=detected.get("source") or "fallback")
     run["concurrency"] = child_concurrency
     run["concurrency_source"] = detected.get("source") or "fallback"
     run["concurrency_detected"] = detected
+    run["concurrency_worker"] = task_vendor
     run["subagents"] = choice["subagents"]
     run["subagent_reason"] = choice["reason"]
     run["subagent_signals"] = choice["signals"]
@@ -6181,13 +11931,27 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         run["failure_notes"] = failure_details
     crosscheck_extra = None
     crosscheck_crew_target = None
+    # Bound for the per-worker prompt closure below: with crosscheck off
+    # these stay empty (no vendor contract) instead of raising NameError
+    # inside _mixed_prompt_builder -- which the caller silently swallowed
+    # by falling back to the shared dsh-only task for EVERY worker.
+    planned = {"parts": []}
+    planned_parts = []
+    pair_map = {}
     if cc:
         # 3.15: the checker crew is a different vendor than the builder (W6).
         # Selection happens before any paid execution; the crew session and
         # its fix rounds below run on the selected target.
         crosscheck_crew_target = _select_crosscheck_crew(
             run, cfg, args, builder_target)
+        if (crosscheck_crew_target is not None
+                and _prompt_vendor_for_target(
+                    cfg, crosscheck_crew_target) == "muse"):
+            _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
         try:
+            planned = {"parts": []}
+            planned_parts = []
+            pair_map = {}
             planned = crosscheck_mod.plan_parts(workspace, cfg)
             planned_parts = planned.get("parts") or []
             crew_ids = crosscheck_mod.crews_for(
@@ -6209,6 +11973,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             }
             crosscheck_extra = crosscheck_mod.build_contract(
                 cc, {"parts": []}, {}, prompt)
+    # Standalone builder prompt: resolve the vendor from the effective
+    # builder target so a MiMo builder gets the native actor/task
+    # instructions instead of Harness-only wording (brief B/I).
+    task_vendor = _prompt_vendor_for_target(cfg, builder_target)
     task = build_harness_task(prompt, choice["subagents"], choice["reason"], skill,
                               quality=quality, quality_rounds=rounds,
                               concurrency=child_concurrency,
@@ -6221,9 +11989,78 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                               failure_note=failure_note or None,
                               extra_sections=([crosscheck_extra]
                                               if crosscheck_extra else None),
-                              crosscheck=bool(cc))
+                              crosscheck=bool(cc), vendor=task_vendor)
     if model_plan_section:
         task = task.rstrip() + "\n\n" + model_plan_section
+
+    def _mixed_prompt_builder(worker, vendor, agents, per_limit):
+        """Per-worker prompt for mixed dispatch (brief R4a item 3).
+
+        Rebuilds the team prompt with THIS worker's agent count and vendor
+        instructions (MiMo-native actor/task for MiMo) on the same context
+        the standalone task above was built from.  The crosscheck
+        contract is vendor-local: only this worker's parts, pairings and
+        evidence file travel in its prompt, never another vendor's.
+        """
+        # Each worker's prompt is built with ITS vendor's native
+        # instructions (MiMo actor/task, Muse delegation, dsh
+        # workflow/parallel); a Muse worker must never receive the
+        # dsh-only wording (brief L / R4A3 item 14).
+        worker_vendor = {"mimo": "mimo", "xiaomi": "mimo",
+                         "muse": "muse", "meta": "muse",
+                         "codex": "codex", "openai": "codex"}.get(
+                             str(vendor or "").lower(), "dsh")
+        worker_source = None
+        try:
+            worker_concurrency = int(per_limit or 0)
+        except (TypeError, ValueError):
+            worker_concurrency = 0
+        if worker_concurrency <= 0:
+            det = _detect_worker_concurrency(
+                cfg, run=run, workspace=workspace,
+                cancel_check=cancel_check,
+                allow_probe=(worker_vendor == "muse"),
+                vendor_override=worker_vendor)
+            worker_concurrency = int(
+                det.get("limit") or concurrency.FALLBACK_CONCURRENCY)
+            worker_source = det.get("source") or "default"
+        else:
+            vkey = {"mimo": "mimo", "muse": "muse",
+                    "codex": "codex"}.get(worker_vendor, "deepseek")
+            worker_source = (
+                (run.get("vendor_limit_sources") or {}).get(vkey)
+                or ("probe" if worker_vendor == "muse"
+                    and isinstance(run.get("muse_concurrency_probe"), dict)
+                    and run["muse_concurrency_probe"].get("probe_ok")
+                    else "config"))
+        worker_choice = choose_agents(
+            prompt, args.get("files"), agents,
+            soft_cap=cfg.subagent_soft_cap,
+            default_subagents=cfg.default_subagents,
+            concurrency=worker_concurrency,
+            runs=history_runs,
+            worker=(None if worker_vendor == "dsh" else worker_vendor),
+            limit_source=worker_source)
+        worker_extra = _crosscheck_worker_contract(
+            cc, planned, pair_map, prompt, planned_parts, worker, vendor,
+            crosscheck_extra)
+        rebuilt = build_harness_task(
+            prompt, agents, worker_choice["reason"], skill,
+            quality=quality, quality_rounds=rounds,
+            concurrency=worker_concurrency,
+            independent_review=independent,
+            render_hint=render_hint,
+            task_type=choice.get("task_type"),
+            builder_practices=practices["enabled"],
+            project_map_hint=project_map_hint,
+            plan_block=plan_block,
+            failure_note=failure_note or None,
+            extra_sections=([worker_extra]
+                            if worker_extra else None),
+            crosscheck=bool(cc), vendor=worker_vendor)
+        if model_plan_section:
+            rebuilt = rebuilt.rstrip() + "\n\n" + model_plan_section
+        return rebuilt
     # The audit copy of the builder task must not duplicate the private map
     # body into the run record; the state directory owns that body.
     audit_task = task
@@ -6304,7 +12141,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     prior_known = False
                 else:
                     try:
-                        prior_spent += float(cost)
+                        prior_spent += _as_cost(cost)
                     except (TypeError, ValueError):
                         prior_known = False
             if seen_prior:
@@ -6424,7 +12261,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     builder_before = None
     builder_started_ts = None
     plan_after = None
-    if args.get("_prior_builder") is not None:
+    if _reuse_prior_builder(args):
         # Durability resume: the saved builder phase is reused as-is. Its
         # session logs are intentionally not re-read (they were already priced
         # into the saved run), so cost totals remain the saved ones.
@@ -6440,9 +12277,32 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             _save_gate_baseline(cfg, run["id"], builder_before)
         builder_writing = ((builder_policy or {}).get("sandbox")
                            != "read-only")
+        # C.1: the builder estimate must use the workers that will
+        # actually run.  A mixed builder admits (and reserves) the SUM
+        # of the per-worker vendor-priced estimates -- never the
+        # dsh-only figure, which under-reserved a MiMo builder by ~450x.
+        _mixed_admit_workers = (
+            run.get("workers") or parse_workers(args, cfg))
+        if not _mixed_admit_workers:
+            # Standalone job (no workers list): admit with the resolved
+            # builder target's own pricing, never the dsh fallback.
+            _single = _single_worker_for_target(
+                builder_target, run.get("subagents") or 1)
+            if _single is not None:
+                _mixed_admit_workers = [_single]
+        _mixed_estimate = None
+        if _mixed_admit_workers:
+            # R4A5: every worker count (a standalone MiMo builder
+            # included) takes the vendor-priced path instead of falling
+            # back to cfg.dsh_model.
+            _mixed_estimate = _worker_phase_estimate(
+                cfg, _mixed_admit_workers,
+                run.get("subagents") or 1,
+                job_budget.phase_limit(limit), "builder")
         admission = _cost_admit(run, cfg, cost_ledger, "builder",
                                 run.get("subagents") or 1,
-                                job_budget.phase_limit(limit), job_budget)
+                                job_budget.phase_limit(limit), job_budget,
+                                estimate=_mixed_estimate)
         if admission and admission.get("error"):
             message = ("cost admission refused the builder: %s"
                        % admission["error"])
@@ -6462,26 +12322,157 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 model=getattr(cfg, "dsh_model", None))
 
             def live_cb(event, parsed, _guard=live_guard):
-                usage = _usage_from_event(event)
+                usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                 if not usage:
                     return None
-                if _guard.observe(usage, _model_from_event(event)):
+                if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                     return "budget"
                 return None
-        builder = _execute_once(cfg, workspace, task,
-                                limit=job_budget.phase_limit(limit),
-                                progress_cb=progress_cb, label="builder",
-                                exclude_logs=used_logs, policy=builder_policy,
-                                add_dirs=run["add_dirs"],
-                                transport_name=run["transport"],
-                                session_id=args.get("resume_session_id"),
-                                cancel_check=cancel_check,
-                                live_usage_cb=live_cb,
-                                mimo_variant=args.get("mimo_variant"),
-                                model_spec=(crosscheck_crew_target
-                                            or builder_target),
-                                role="builder",
-                                whole_job_limit=job_budget.max_seconds)
+        _exec_kwargs = dict(
+            limit=job_budget.phase_limit(limit),
+            progress_cb=progress_cb, label="builder",
+            exclude_logs=used_logs, policy=builder_policy,
+            add_dirs=run["add_dirs"],
+            transport_name=run["transport"],
+            session_id=args.get("resume_session_id"),
+            cancel_check=cancel_check,
+            live_usage_cb=live_cb,
+            mimo_variant=args.get("mimo_variant"),
+            model_spec=(crosscheck_crew_target or builder_target),
+            role="builder",
+            contributor_ok=job_contributor_ok,
+            whole_job_limit=job_budget.max_seconds)
+        _mixed_workers = run.get("workers") or parse_workers(args, cfg)
+        # Focused resume narrows to ONE unfinished worker but must keep
+        # its assignment and session: route on resume intent, not count.
+        if len(_mixed_workers) >= 2 or args.get("_mixed_slices"):
+            # Resume restores each worker's live session and (for focused
+            # recovery) only the unfinished slices.
+            _exec_kwargs["worker_sessions"] = (
+                args.get("_worker_sessions") or {})
+            # R4a-5 W2-2 (F3): resume also restores each worker's
+            # private checkout. Wired via the run record (never
+            # exec_kwargs) so no connector-side key can leak into
+            # adapter kwargs.
+            if isinstance(run, dict):
+                if args.get("_worker_checkouts"):
+                    run["worker_checkouts"] = dict(
+                        args.get("_worker_checkouts") or {})
+                if args.get("_worker_checkouts_unmapped"):
+                    run["_worker_checkouts_unmapped"] = dict(
+                        args.get("_worker_checkouts_unmapped") or {})
+            # Connector-side cost plumbing for the mixed retry gate and
+            # the per-worker live guards (popped in _run_one, never
+            # passed to the adapters).
+            _exec_kwargs["cost_ledger"] = cost_ledger
+            _exec_kwargs["cost_ceiling_usd"] = job_budget.max_cost_usd
+            _exec_kwargs["job_budget"] = job_budget
+            try:
+                builder = _dispatch_mixed_workers(
+                    cfg, workspace, task, _mixed_workers, run=run,
+                    slices=args.get("_mixed_slices"),
+                    exec_kwargs=_exec_kwargs,
+                    prompt_builder=_mixed_prompt_builder)
+            except MixedJobUnsplittable as exc:
+                message = str(exc)
+                run.update(status="error", seconds=0, error=message)
+                path = save_run(run, cfg)
+                _finalize_work(run, cfg)
+                raise RuntimeError(message + _saved_note(run, path))
+            if builder.get("quota_blocked"):
+                message = str(builder.get("error") or "builder quota blocked")
+                run.update(status="error", seconds=0, error=message,
+                           stop_reason="quota")
+                path = save_run(run, cfg)
+                _finalize_work(run, cfg)
+                raise RuntimeError(message + _saved_note(run, path))
+        else:
+            # Probe the EXACT builder model before dispatch: a quota
+            # failure prevents the team launch and returns the vendor's
+            # remedy with the reset time.  Worker targets (MiMo/Muse/Codex
+            # with their structured quota contracts) are always probed;
+            # pure-dsh builds keep the legacy launch contract (their quota
+            # failures still surface post-launch through the no_balance
+            # path), so exact launch counts there stay byte-identical.
+            _probe_single_target = (crosscheck_crew_target
+                                    or builder_target)
+            try:
+                _probe_worker_target = (
+                    _is_mimo_execution(cfg, target=_probe_single_target)
+                    or _is_muse_execution(cfg, target=_probe_single_target)
+                    or _is_codex_execution(cfg, target=_probe_single_target))
+            except Exception:
+                _probe_worker_target = False
+            if bool(args.get("builder_probe", getattr(
+                    cfg, "builder_probe", True))) and _probe_worker_target:
+                try:
+                    _probe_timeout = float(limit or 60.0)
+                except (TypeError, ValueError):
+                    _probe_timeout = 60.0
+                _single_probe_usage = []
+                _quota_error = _quota_probe_targets(
+                    cfg, workspace,
+                    [("builder", _probe_single_target)],
+                    timeout=min(120.0, _probe_timeout), role="builder",
+                    cancel_check=cancel_check,
+                    usage_sink=_single_probe_usage,
+                    contributor_ok=_exec_kwargs.get("contributor_ok"))
+                if _quota_error:
+                    builder = {"status": "error", "answer": None,
+                               "exit_code": None, "error": _quota_error,
+                               "stop_reason": "quota",
+                               "tools_used": {}, "events": 0,
+                               "output_files": [], "seconds": 0.0,
+                               "stderr_tail": "", "session_logs": [],
+                               "tokens_in": None, "cache_read_tokens": None,
+                               "tokens_out": None, "total_tokens": None,
+                               "estimated_cost_usd": None,
+                               "cost_source": "unknown", "cost_known": False,
+                               "transport": run.get("transport"),
+                               "role": "builder"}
+                else:
+                    # The probe's session logs must not be priced again by
+                    # the builder scan (the probe's own entry bills them).
+                    for _pu in _single_probe_usage:
+                        for _log in (_pu or {}).get("session_logs") or []:
+                            try:
+                                used_logs.add(_log)
+                            except Exception:
+                                pass
+                    builder = _execute_once(cfg, workspace, task,
+                                            **_exec_kwargs)
+                    # The probe's metered usage stays visible separately
+                    # (builder_probe_usage); the builder result keeps its
+                    # exact contract.
+                    try:
+                        _single_totals = {}
+                        for _pu in _single_probe_usage:
+                            if not isinstance(_pu, dict):
+                                continue
+                            _slot = _single_totals.setdefault(
+                                str(_pu.get("vendor") or "dsh"),
+                                {"tokens_in": 0, "tokens_out": 0,
+                                 "cost_usd": 0.0, "cost_known": True})
+                            _slot["tokens_in"] += int(
+                                _pu.get("tokens_in") or 0)
+                            _slot["tokens_out"] += int(
+                                _pu.get("tokens_out") or 0)
+                            if _pu.get("estimated_cost_usd") is None:
+                                _slot["cost_known"] = False
+                            else:
+                                _slot["cost_usd"] = round(
+                                    _slot["cost_usd"]
+                                    + _as_cost(_pu.get("estimated_cost_usd")),
+                                    6)
+                        for _slot in _single_totals.values():
+                            if not _slot["cost_known"]:
+                                _slot["cost_usd"] = None
+                        if _single_totals:
+                            run["builder_probe_usage"] = _single_totals
+                    except Exception:
+                        pass
+            else:
+                builder = _execute_once(cfg, workspace, task, **_exec_kwargs)
         executions.append(builder)
         used_logs.update(builder.get("session_logs") or [])
         _cost_settle(run, cost_ledger, "builder", builder, job_budget,
@@ -6533,9 +12524,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             retry_limit = _retry_budget(job_budget.phase_limit(limit),
                                         time.time() - overall_started)
             if retry_limit:
+                _retry_single = _single_worker_for_target(
+                    crosscheck_crew_target or builder_target,
+                    max(1, int(run.get("subagents") or 1)))
+                _retry_workers = ([_retry_single]
+                                  if _retry_single is not None else [])
+                _retry_estimate = (_worker_phase_estimate(
+                    cfg, _retry_workers, max(1, int(run.get("subagents") or 1)),
+                    retry_limit, "builder-retry") if _retry_workers else None)
                 retry_admission = _cost_admit(
                     run, cfg, cost_ledger, "builder-retry",
-                    run.get("subagents") or 1, retry_limit, job_budget)
+                    run.get("subagents") or 1, retry_limit, job_budget,
+                    estimate=_retry_estimate)
                 if retry_admission and retry_admission.get("error"):
                     run["builder_retry"] = {
                         "reason": retry_reason, "status": "skipped",
@@ -6598,11 +12598,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
 
                             def retry_live_cb(event, parsed,
                                               _guard=retry_guard):
-                                usage = _usage_from_event(event)
+                                usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                                 if not usage:
                                     return None
                                 if _guard.observe(usage,
-                                                  _model_from_event(event)):
+                                                  _model_from_pair(event, parsed if "parsed" in dir() else None)):
                                     return "budget"
                                 return None
                         retried = _execute_once(
@@ -6617,6 +12617,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             model_spec=(crosscheck_crew_target
                                         or builder_target),
                             role="builder",
+                            contributor_ok=job_contributor_ok,
                             whole_job_limit=job_budget.max_seconds)
                         executions.append(retried)
                         used_logs.update(retried.get("session_logs") or [])
@@ -6655,9 +12656,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                         time.time() - overall_started)
             nudge_admission = None
             if nudge_limit and not job_budget.time_exceeded():
+                _nudge_single = _single_worker_for_target(
+                    crosscheck_crew_target or builder_target,
+                    max(1, int(run.get("subagents") or 1)))
+                _nudge_workers = ([_nudge_single]
+                                  if _nudge_single is not None else [])
+                _nudge_estimate = (_worker_phase_estimate(
+                    cfg, _nudge_workers, max(1, int(run.get("subagents") or 1)),
+                    nudge_limit, "builder-nudge") if _nudge_workers else None)
                 nudge_admission = _cost_admit(
                     run, cfg, cost_ledger, "builder-nudge",
-                    run.get("subagents") or 1, nudge_limit, job_budget)
+                    run.get("subagents") or 1, nudge_limit, job_budget,
+                    estimate=_nudge_estimate)
             if (not nudge_limit
                     or (nudge_admission and nudge_admission.get("error"))):
                 run["loop_nudge"].update(
@@ -6689,10 +12699,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         model=getattr(cfg, "dsh_model", None))
 
                     def nudge_live_cb(event, parsed, _guard=nudge_live):
-                        usage = _usage_from_event(event)
+                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_event(event)):
+                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                             return "budget"
                         return None
                 else:
@@ -6707,6 +12717,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     mimo_variant=args.get("mimo_variant"),
                     model_spec=(crosscheck_crew_target or builder_target),
                     role="builder",
+                    contributor_ok=job_contributor_ok,
                     whole_job_limit=job_budget.max_seconds)
                 executions.append(nudged)
                 used_logs.update(nudged.get("session_logs") or [])
@@ -6742,7 +12753,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         if decision.get("switch"):
             backup_target = None
             try:
-                backup_target = model_policy.resolve_target(
+                backup_target = _resolve_target(
                     cfg, backup_settings.get("provider") or "",
                     backup_settings.get("model") or "", source="backup")
             except model_policy.BuilderModelError as exc:
@@ -6758,10 +12769,19 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                                  if ceiling is None
                                                  else "budget")}
             if decision.get("switch"):
+                _backup_single = _single_worker_for_target(
+                    backup_target, max(1, int(run.get("subagents") or 1)))
+                _backup_workers = ([_backup_single]
+                                   if _backup_single is not None else [])
+                _backup_estimate = (_worker_phase_estimate(
+                    cfg, _backup_workers,
+                    max(1, int(run.get("subagents") or 1)),
+                    job_budget.phase_limit(limit), "builder-backup")
+                    if _backup_workers else None)
                 admission = _cost_admit(
                     run, cfg, cost_ledger, "builder-backup",
                     run.get("subagents") or 1, job_budget.phase_limit(limit),
-                    job_budget)
+                    job_budget, estimate=_backup_estimate)
                 if admission and admission.get("error"):
                     decision = {"switch": False,
                                 "reason_class": "budget"}
@@ -6788,10 +12808,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     def backup_cb(event, parsed, _guard=backup_live):
                         if _guard is None:
                             return None
-                        usage = _usage_from_event(event)
+                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_event(event)):
+                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                             return "budget"
                         return None
 
@@ -6806,6 +12826,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         live_usage_cb=backup_cb,
                         mimo_variant=args.get("mimo_variant"),
                         model_spec=backup_target, role="backup_builder",
+                        contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
                     executions.append(backup_exec)
                     used_logs.update(backup_exec.get("session_logs") or [])
@@ -6844,9 +12865,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                      model_candidates)
         except Exception as exc:
             run["model_competition_error"] = api.redact_secrets(str(exc))[:300]
-    builder_health = _health_record(health_board, "builder", builder,
+    builder_health = _health_record(health_board, builder_component, builder,
                                     label="builder")
-    _health_attention(run, cfg, "builder", builder_health)
+    _health_attention(run, cfg, builder_component, builder_health)
     builder_stop = _stop_reason_from_execution(builder)
     spent, cost_known = _running_cost(executions)
     run["job_budget"] = job_budget.snapshot(spent, cost_known)
@@ -6863,6 +12884,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         if trace:
             trace.finish({"status": "cancelled", "seconds": run.get("seconds")})
             run["observability"] = trace.summary()
+        _fold_early_execution_totals(run, executions)
         path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
         raise RuntimeError("cancelled by client" + _saved_note(run, path))
     _persist(run, cfg, "builder_done")
@@ -6917,6 +12939,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                            error="model plan was not executed as requested",
                            status_detail="model_plan_unverified")
                 run["review_status"] = "disabled"
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(run["error"] + _saved_note(run, path))
@@ -6994,12 +13017,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 checkpoint.interrupted(message)
             except Exception:
                 pass
+        _fold_early_execution_totals(run, executions)
         path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
         raise RuntimeError(message + _saved_note(run, path))
 
     if builder.get("status") != "ok" and _is_no_balance(builder) and not cc:
-        totals = _sum_executions(executions)
-        run.update(totals)
+        _fold_early_execution_totals(run, executions)
         run["status"] = "no_balance"
         run["error"] = provider_error_message(builder, cfg, role="builder")
         path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
@@ -7028,6 +13051,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             run["loop_guard"] = _merge_loop_guard_info(
                 run.get("loop_guard"), builder.get("loop_guard") or {})
             _record_loop_guard_waste(run, workspace)
+            _fold_early_execution_totals(run, executions)
             path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
             raise RuntimeError("%s%s" % (run["error"], _saved_note(run, path)))
         candidates = (_rescue_candidates(workspace, review_scope)
@@ -7072,6 +13096,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(run["error"])
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
                 raise RuntimeError("%s%s" % (run["error"], _saved_note(run, path)))
             # A finisher is another paid phase: do not start it when the
@@ -7091,6 +13116,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(run["error"])
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
                 raise RuntimeError("%s%s" % (run["error"], _saved_note(run, path)))
             # The partial builder report is not this run's final report.
@@ -7101,7 +13127,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 quality=quality, quality_target=DEFAULT_QUALITY_TARGET,
                 limit_seconds=rescue_limit,
                 loop_evidence=(builder.get("loop_guard") or {}).get("actions"))
-            rescue_block = (health_board.quarantine_block("rescue")
+            rescue_block = (health_board.quarantine_block(
+                _phase_component("rescue",
+                                 crosscheck_crew_target or builder_target,
+                                 cfg))
                             if getattr(cfg, "health_gate", True) else None)
             if rescue_block:
                 rescue["status"] = "health_blocked"
@@ -7109,20 +13138,40 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 run["rescue"] = rescue
                 run["status"] = "error"
                 run["error"] = rescue_block
-                _health_block_attention(run, cfg, health_board, "rescue",
+                _health_block_attention(run, cfg, health_board,
+                                        _phase_component(
+                                            "rescue",
+                                            crosscheck_crew_target
+                                            or builder_target, cfg),
                                         rescue_block)
                 if checkpoint:
                     try:
                         checkpoint.interrupted(rescue_block)
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(rescue_block + _saved_note(run, path))
+            try:
+                _rescue_workers = (run.get("workers")
+                                   or parse_workers(args, cfg))
+            except Exception:
+                _rescue_workers = run.get("workers") or []
+            if not _rescue_workers:
+                _single = _single_worker_for_target(
+                    crosscheck_crew_target or builder_target,
+                    max(1, int(run.get("subagents") or 1)))
+                if _single is not None:
+                    _rescue_workers = [_single]
+            _rescue_estimate = (_worker_phase_estimate(
+                cfg, _rescue_workers,
+                max(1, int(run.get("subagents") or 1)), rescue_limit,
+                "rescue") if _rescue_workers else None)
             rescue_admission = _cost_admit(
                 run, cfg, cost_ledger, "rescue",
                 max(1, int(run.get("subagents") or 1)), rescue_limit,
-                job_budget)
+                job_budget, estimate=_rescue_estimate)
             if rescue_admission and rescue_admission.get("error"):
                 rescue["status"] = "budget_exhausted"
                 run["status"] = "budget_exceeded"
@@ -7136,6 +13185,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(run["error"])
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(run["error"] + _saved_note(run, path))
@@ -7153,10 +13203,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     model=getattr(cfg, "dsh_model", None))
 
                 def rescue_live_cb(event, parsed, _guard=rescue_guard):
-                    usage = _usage_from_event(event)
+                    usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                     if not usage:
                         return None
-                    if _guard.observe(usage, _model_from_event(event)):
+                    if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                         return "budget"
                     return None
             finisher = _execute_once(
@@ -7168,6 +13218,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 mimo_variant=args.get("mimo_variant"),
                 model_spec=(crosscheck_crew_target or builder_target),
                 role="builder",
+                contributor_ok=job_contributor_ok,
                 whole_job_limit=job_budget.max_seconds)
             executions.append(finisher)
             used_logs.update(finisher.get("session_logs") or [])
@@ -7175,8 +13226,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                          operation_id=(rescue_admission or {}).get(
                              "reservation", {}).get("id"))
             finisher_health = _health_record(
-                health_board, "rescue", finisher)
-            _health_attention(run, cfg, "rescue", finisher_health)
+                health_board, _phase_component(
+                    "rescue",
+                    crosscheck_crew_target or builder_target, cfg),
+                finisher)
+            _health_attention(run, cfg, _phase_component(
+                "rescue", crosscheck_crew_target or builder_target, cfg),
+                finisher_health)
             if (str(finisher.get("stop_reason")) == "budget"
                     or (rescue_guard is not None and rescue_guard.exceeded)):
                 message = ("live cost usage crossed the whole-job ceiling; "
@@ -7194,6 +13250,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(message)
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(message + _saved_note(run, path))
@@ -7227,6 +13284,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(run["error"])
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(run["error"] + _saved_note(run, path))
@@ -7288,6 +13346,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.interrupted(run.get("error") or "builder failed")
                     except Exception:
                         pass
+                _fold_early_execution_totals(run, executions)
                 path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
                 if skill_key and lesson_signal(run):
                     try:
@@ -7346,6 +13405,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     checkpoint.interrupted(run.get("error") or "builder stopped")
                 except Exception:
                     pass
+            _fold_early_execution_totals(run, executions)
             path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
             if skill_key and lesson_signal(run):
                 try:
@@ -7440,7 +13500,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     independent_review=independent, render_hint=render_hint,
                     task_type=run.get("task_type"),
                     builder_practices=(run.get("builder_practices")
-                                       or {}).get("enabled", True))
+                                       or {}).get("enabled", True),
+                    vendor=task_vendor)
                 extra_limit = job_budget.phase_limit(limit)
                 if extra_limit is not None and extra_limit <= 0:
                     entry["reason"] = ("live scaling stopped: whole-job deadline "
@@ -7455,10 +13516,17 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         checkpoint.begin("live-wave-%d" % wave_number)
                     except Exception:
                         pass
+                _wave_single = _single_worker_for_target(
+                    builder_target, max(1, int(run.get("subagents") or 1)))
+                _wave_workers = ([_wave_single]
+                                 if _wave_single is not None else [])
+                _wave_estimate = (_worker_phase_estimate(
+                    cfg, _wave_workers, max(1, int(run.get("subagents") or 1)),
+                    extra_limit, "live-wave") if _wave_workers else None)
                 wave_admission = _cost_admit(
                     run, cfg, cost_ledger, "live-wave",
                     max(1, int(run.get("subagents") or 1)), extra_limit,
-                    job_budget)
+                    job_budget, estimate=_wave_estimate)
                 if wave_admission and wave_admission.get("error"):
                     entry["reason"] = (
                         "live scaling stopped: cost admission refused wave %d "
@@ -7495,10 +13563,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         model=getattr(cfg, "dsh_model", None))
 
                     def wave_live_cb(event, parsed, _guard=wave_guard):
-                        usage = _usage_from_event(event)
+                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_event(event)):
+                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                             return "budget"
                         return None
                 extra = _execute_once(
@@ -7509,6 +13577,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     cancel_check=cancel_check, live_usage_cb=wave_live_cb,
                     mimo_variant=args.get("mimo_variant"),
                     model_spec=builder_target, role="builder",
+                    contributor_ok=job_contributor_ok,
                     whole_job_limit=job_budget.max_seconds)
                 executions.append(extra)
                 used_logs.update(extra.get("session_logs") or [])
@@ -7605,6 +13674,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 checkpoint.interrupted(message)
             except Exception:
                 pass
+        _fold_early_execution_totals(run, executions)
         path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
         raise RuntimeError(message + _saved_note(run, path))
 
@@ -7803,10 +13873,27 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         "could not build the gate revision task: %s"
                         % api.redact_secrets(str(exc))[:300])
                     break
+                try:
+                    _rev_workers = (run.get("workers")
+                                    or parse_workers(args, cfg))
+                except Exception:
+                    _rev_workers = run.get("workers") or []
+                if not _rev_workers:
+                    _single = _single_worker_for_target(
+                        crosscheck_crew_target or builder_target,
+                        max(1, int(run.get("subagents") or 1)))
+                    if _single is not None:
+                        _rev_workers = [_single]
+                _rev_estimate = (_worker_phase_estimate(
+                    cfg, _rev_workers,
+                    max(1, int(run.get("subagents") or 1)),
+                    job_budget.phase_limit(limit),
+                    "gate-revision") if _rev_workers else None)
                 rev_admission = _cost_admit(
                     run, cfg, cost_ledger, "gate-revision",
                     max(1, int(run.get("subagents") or 1)),
-                    job_budget.phase_limit(limit), job_budget)
+                    job_budget.phase_limit(limit), job_budget,
+                    estimate=_rev_estimate)
                 if rev_admission and rev_admission.get("error"):
                     message = ("cost admission refused the gate revision: %s"
                                % rev_admission["error"])
@@ -7832,10 +13919,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         model=getattr(cfg, "dsh_model", None))
 
                     def rev_live_cb(event, parsed, _guard=rev_guard):
-                        usage = _usage_from_event(event)
+                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_event(event)):
+                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                             return "budget"
                         return None
                 if checkpoint:
@@ -7864,6 +13951,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         cancel_check=cancel_check,
                         live_usage_cb=rev_live_cb,
                         mimo_variant=args.get("mimo_variant"),
+                        model_spec=(crosscheck_crew_target
+                                    or builder_target),
+                        role="builder",
+                        contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
                     executions.append(revision)
                     used_logs.update(revision.get("session_logs") or [])
@@ -7872,8 +13963,15 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                  operation_id=(rev_admission or {}).get(
                                      "reservation", {}).get("id"))
                     rev_health = _health_record(
-                        health_board, "revision", revision)
-                    _health_attention(run, cfg, "revision", rev_health)
+                        health_board, _phase_component(
+                            "revision",
+                            crosscheck_crew_target or builder_target,
+                            cfg),
+                        revision)
+                    _health_attention(run, cfg, _phase_component(
+                    "revision",
+                    crosscheck_crew_target or builder_target, cfg),
+                rev_health)
                     if str(revision.get("status")) == "ok":
                         break
                     if _is_no_balance(revision):
@@ -8067,6 +14165,33 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 artifact = crosscheck_mod.load_artifact(workspace)
                 record = crosscheck_mod.merge_artifact(
                     record, artifact.get("data") or {})
+                # Mixed teams: initial workers write per-vendor
+                # evidence files from their isolated trees (merged to
+                # the shared tree as approved files, never the shared
+                # artifact).  Union them -- namespaced -- with (not
+                # over) the record so far, before the single refresh,
+                # so no vendor's evidence is lost to a last-writer-wins
+                # read of one file.
+                try:
+                    _refresh_vendors = [
+                        (w.get("provider") or w.get("vendor"))
+                        for w in (run.get("workers") or [])
+                        if isinstance(w, dict)]
+                    if _refresh_vendors:
+                        _vendor_union = _collect_vendor_evidence(
+                            workspace, _refresh_vendors)
+                        if _vendor_union:
+                            _refresh_fallback = {
+                                key: list(record.get(key) or [])
+                                for key in ("parts", "crews", "findings",
+                                            "requirements", "rounds",
+                                            "rescues")}
+                            record = crosscheck_mod.merge_artifact(
+                                record,
+                                crosscheck_mod.merge_vendor_artifacts(
+                                    [_vendor_union, _refresh_fallback]))
+                except Exception:
+                    pass
                 if plan_info.get("parts"):
                     by_id = {}
                     for item in record.get("parts") or []:
@@ -8089,6 +14214,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         pair = pairs.get(str(part.get("id")), {})
                         part["builder_crew"] = pair.get("builder")
                         part["checker_crew"] = pair.get("checker")
+                    _crosscheck_tag_vendors(record, parts, pairs, run)
                     record["parts"] = parts
                     record["pairing"] = {
                         str(pid): {"builder": value.get("builder"),
@@ -8155,15 +14281,107 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 round_no += 1
                 fix_task = crosscheck_mod.build_fix_task(
                     cc, record, evaluation, round_no, prompt)
-                admission = _cost_admit(
-                    run, cfg, cost_ledger, "crosscheck",
-                    max(1, int(run.get("subagents") or 1)),
-                    job_budget.phase_limit(limit), job_budget)
-                if admission and admission.get("error"):
-                    run["status"] = "budget_exceeded"
-                    run["stop_reason"] = "budget"
-                    run["error"] = ("cost admission refused crosscheck round %d: %s"
-                                    % (round_no, admission["error"]))
+                # Per-vendor fix rounds for mixed jobs (brief 3.15.1
+                # A.17/P): a fix round must never process both vendors'
+                # parts in one environment.  Each vendor fixes ONLY its
+                # own parts with its own target, at the same time; the
+                # evidence is combined below for the single independent
+                # review.  Non-mixed runs keep today's single path.
+                vendor_groups = _xcheck_require_groups(record, run)
+                single_vendor = None
+                fix_rounds = []
+                if vendor_groups is not None and len(vendor_groups) > 1:
+                    for vendor, agents, vparts, vfindings in vendor_groups:
+                        if not _crosscheck_group_has_open(
+                                vparts, vfindings):
+                            continue
+                        task_v, _artifact_v = _crosscheck_vendor_fix_task(
+                            cc, record, evaluation, round_no, prompt,
+                            vendor, vparts, vfindings)
+                        try:
+                            exec_v = _mixed_worker_target(
+                                cfg, {"provider": vendor, "vendor": vendor,
+                                      "agents": agents}, {})
+                        except Exception as exc:
+                            raise MixedJobUnsplittable(
+                                "refused: crosscheck fix target resolution "
+                                "failed for vendor %r: %s" % (vendor, exc))
+                        if (not isinstance(exec_v, (tuple, list))
+                                or len(exec_v) != 4
+                                or exec_v[0] is None):
+                            raise MixedJobUnsplittable(
+                                "refused: crosscheck fix target resolution "
+                                "failed for vendor %r: no target"
+                                % (vendor,))
+                        fix_rounds.append(
+                            (vendor, agents, task_v, tuple(exec_v)))
+                if not fix_rounds:
+                    # Single-environment round: the builder target, or the
+                    # one owning vendor's target when affinity is known
+                    # (a mixed job whose parts all map to one vendor still
+                    # fixes inside that vendor's environment).
+                    single_target = (crosscheck_crew_target
+                                     or builder_target)
+                    single_exec = single_target
+                    if vendor_groups is not None and len(vendor_groups) == 1:
+                        single_vendor = vendor_groups[0][0]
+                        try:
+                            _only_exec = _mixed_worker_target(
+                                cfg, {"provider": vendor_groups[0][0],
+                                      "vendor": vendor_groups[0][0],
+                                      "agents": vendor_groups[0][1]},
+                                {})
+                        except Exception as exc:
+                            raise MixedJobUnsplittable(
+                                "refused: crosscheck fix target resolution "
+                                "failed for vendor %r: %s"
+                                % (vendor_groups[0][0], exc))
+                        if (not isinstance(_only_exec, (tuple, list))
+                                or len(_only_exec) != 4
+                                or _only_exec[0] is None):
+                            raise MixedJobUnsplittable(
+                                "refused: crosscheck fix target resolution "
+                                "failed for vendor %r: no target"
+                                % (vendor_groups[0][0],))
+                        single_exec = tuple(_only_exec)
+                    fix_rounds = [(None,
+                                   max(1, int(run.get("subagents") or 1)),
+                                   fix_task, single_exec)]
+                round_admissions = []
+                admissions_ok = True
+                for _vendor, _agents, _task, _target in fix_rounds:
+                    _xc_agents = max(1, int(_agents or 1))
+                    _xc_target = (_target[0] if isinstance(
+                        _target, (tuple, list)) else _target)
+                    _xc_single = _single_worker_for_target(
+                        _xc_target, _xc_agents)
+                    if _xc_single is not None:
+                        _xc_workers = [_xc_single]
+                    elif _vendor:
+                        _xc_workers = [{"provider": _vendor, "vendor": _vendor,
+                                        "agents": _xc_agents}]
+                    else:
+                        _xc_workers = []
+                    _xc_estimate = (_worker_phase_estimate(
+                        cfg, _xc_workers, _xc_agents,
+                        job_budget.phase_limit(limit), "crosscheck")
+                        if _xc_workers else None)
+                    round_admission = _cost_admit(
+                        run, cfg, cost_ledger, "crosscheck",
+                        max(1, int(_agents or 1)),
+                        job_budget.phase_limit(limit), job_budget,
+                        estimate=_xc_estimate)
+                    if round_admission and round_admission.get("error"):
+                        run["status"] = "budget_exceeded"
+                        run["stop_reason"] = "budget"
+                        run["error"] = ("cost admission refused crosscheck "
+                                        "round %d: %s"
+                                        % (round_no,
+                                           round_admission["error"]))
+                        admissions_ok = False
+                        break
+                    round_admissions.append(round_admission)
+                if not admissions_ok:
                     break
                 if checkpoint:
                     try:
@@ -8174,30 +14392,249 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 if trace:
                     trace.event("crosscheck", "fix_start", round=round_no,
                                 score=evaluation.get("score"))
-                execution = _execute_once(
-                    cfg, workspace, fix_task,
-                    limit=job_budget.phase_limit(limit),
-                    progress_cb=progress_cb,
-                    label="crosscheck fix %d" % round_no,
-                    exclude_logs=used_logs, policy=revision_policy,
-                    add_dirs=run["add_dirs"],
-                    transport_name=run["transport"],
-                    cancel_check=cancel_check,
-                    mimo_variant=args.get("mimo_variant"),
-                    model_spec=(crosscheck_crew_target or builder_target),
-                    whole_job_limit=job_budget.max_seconds)
-                executions.append(execution)
-                used_logs.update(execution.get("session_logs") or [])
-                _cost_settle(run, cost_ledger, "crosscheck", execution,
-                             job_budget,
-                             operation_id=(admission or {}).get(
-                                 "reservation", {}).get("id"))
-                run["output_files"] = sorted(_union_files(
-                    run.get("output_files") or [],
-                    execution.get("output_files") or []))
-                deliverable_files = _deliverable_files(
-                    workspace, _union_files(
-                        deliverable_files, execution.get("output_files") or []))
+                def _record_fix_proc(proc, _round_no=round_no):
+                    # Same durable typed registration as the mixed
+                    # dispatch: the cancel path verifies identity and
+                    # ownership before tree-killing.  The persist is
+                    # synchronous -- a kill between spawn and the next
+                    # throttled status write must still find the
+                    # registration, or the fix tree escapes cancel.
+                    # Cancel race (mirrors the dispatch recorder): when
+                    # detached cancel already wrote its intent marker, do
+                    # NOT register -- stop the just-spawned tree at once
+                    # so it cannot outlive the cancellation.
+                    try:
+                        try:
+                            from . import jobs as _jobs_fix_mod
+                        except Exception:
+                            try:
+                                import jobs as _jobs_fix_mod
+                            except Exception:
+                                _jobs_fix_mod = None
+                        _fix_intent = None
+                        if (isinstance(run, dict) and run.get("id")
+                                and _jobs_fix_mod is not None
+                                and hasattr(_jobs_fix_mod,
+                                            "_cancel_intent_present")):
+                            _fix_dir = getattr(cfg, "jobs_dir", None)
+                            if hasattr(cfg, "get"):
+                                try:
+                                    _fix_dir = cfg.get("jobs_dir",
+                                                       _fix_dir)
+                                except TypeError:
+                                    pass
+                            if _fix_dir:
+                                _fix_intent = Path(str(_fix_dir)) / (
+                                    str(run["id"]) + ".status.json")
+                        if (_fix_intent is not None
+                                and _jobs_fix_mod._cancel_intent_present(
+                                    _fix_intent)):
+                            try:
+                                _fp = int(getattr(proc, "pid", 0) or 0)
+                            except Exception:
+                                _fp = 0
+                            if _fp:
+                                try:
+                                    platforms.terminate_tree(
+                                        _fp, timeout=2.0)
+                                except Exception:
+                                    try:
+                                        proc.kill()
+                                    except Exception:
+                                        pass
+                            return
+                    except Exception:
+                        pass
+                    try:
+                        entry = _typed_vendor_entry(
+                            proc, run, "crosscheck-fix-%d" % _round_no)
+                        if entry is not None:
+                            pids = run.get("vendor_pids")
+                            if not isinstance(pids, list):
+                                pids = []
+                                run["vendor_pids"] = pids
+                            if entry["pid"] not in [
+                                    (item.get("pid")
+                                     if isinstance(item, dict) else item)
+                                    for item in pids]:
+                                pids.append(entry)
+                                _persist(
+                                    run, cfg,
+                                    "crosscheck-fix-%d-proc" % _round_no)
+                    except Exception:
+                        pass
+
+                round_executions = [None] * len(fix_rounds)
+                if len(fix_rounds) == 1:
+                    _vendor, _agents, _task, _exec = fix_rounds[0]
+                    _single_target, _single_transport, _single_bin, \
+                        _single_force = _xcheck_unpack_exec(_exec, run)
+                    # Pure single-environment fix (no vendor on either
+                    # side): no sibling exists, so the shared workspace
+                    # is safe and scoping would add refusal modes with
+                    # no isolation gain.  Any vendor-attributed round
+                    # still goes through a scoped checkout below.
+                    _single_vendor = _vendor or single_vendor
+                    _single_scoped = None
+                    if _single_vendor is not None:
+                        _single_scoped = _xcheck_scoped_checkout(
+                            workspace, _single_vendor, round_no)
+                    try:
+                        round_executions[0] = _execute_once(
+                            cfg, (_single_scoped or workspace), _task,
+                            limit=job_budget.phase_limit(limit),
+                            progress_cb=progress_cb,
+                            label="crosscheck fix %d" % round_no,
+                            exclude_logs=used_logs, policy=revision_policy,
+                            add_dirs=run["add_dirs"],
+                            transport_name=(_single_transport
+                                            or run["transport"]),
+                            cancel_check=cancel_check,
+                            mimo_variant=args.get("mimo_variant"),
+                            dsh_bin=_single_bin,
+                            model_spec=_single_target,
+                            force_dsh=bool(_single_force),
+                            contributor_ok=job_contributor_ok,
+                            proc_cb=_record_fix_proc,
+                            whole_job_limit=job_budget.max_seconds)
+                        if (_single_scoped is not None
+                                and isinstance(round_executions[0], dict)
+                                and round_executions[0].get(
+                                    "status") == "ok"):
+                            _xcheck_validate_and_merge(
+                                _single_scoped, workspace, _single_vendor,
+                                round_executions[0],
+                                _xcheck_owned_files(vendor_groups,
+                                                    _single_vendor))
+                    finally:
+                        if _single_scoped is not None:
+                            try:
+                                import shutil as _shutil_single_rm
+                                _shutil_single_rm.rmtree(
+                                    _single_scoped, ignore_errors=True)
+                            except Exception:
+                                pass
+                else:
+                    # Fix rounds run SEQUENTIALLY, each in its own scoped
+                    # checkout: concurrent fix threads shared one writable
+                    # tree, so two vendors could interleave writes to the
+                    # same files (and the id merge silently dropped a
+                    # second vendor's finding on a reused local id).
+                    # Serial execution plus per-vendor scoped trees plus
+                    # per-vendor evidence files plus the namespaced merge
+                    # below removes all three hazards.
+                    def _run_fix(_idx, _vendor, _agents, _task, _exec):
+                        _target, _transport, _dsh_bin, _force_dsh = (
+                            _xcheck_unpack_exec(_exec, run))
+                        _scoped = _xcheck_scoped_checkout(
+                            workspace, _vendor, round_no)
+                        try:
+                            try:
+                                _out = _execute_once(
+                                    cfg, _scoped, _task,
+                                    limit=job_budget.phase_limit(limit),
+                                    progress_cb=None,
+                                    label="crosscheck fix %d (%s)" % (
+                                        round_no, _vendor),
+                                    exclude_logs=used_logs,
+                                    policy=revision_policy,
+                                    add_dirs=run["add_dirs"],
+                                    transport_name=(_transport
+                                                    or run["transport"]),
+                                    cancel_check=cancel_check,
+                                    mimo_variant=args.get("mimo_variant"),
+                                    dsh_bin=_dsh_bin,
+                                    model_spec=_target,
+                                    force_dsh=bool(_force_dsh),
+                                    contributor_ok=job_contributor_ok,
+                                    proc_cb=_record_fix_proc,
+                                    whole_job_limit=job_budget.max_seconds)
+                                if isinstance(_out, dict) and _out.get(
+                                        "status") == "ok":
+                                    _xcheck_validate_and_merge(
+                                        _scoped, workspace, _vendor, _out,
+                                        _xcheck_owned_files(vendor_groups,
+                                                            _vendor))
+                                return _out
+                            finally:
+                                try:
+                                    import shutil as _shutil_rm
+                                    _shutil_rm.rmtree(
+                                        _scoped, ignore_errors=True)
+                                except Exception:
+                                    pass
+                        except Exception as exc:
+                            return {
+                                "status": "error", "answer": None,
+                                "exit_code": None,
+                                "error": api.redact_secrets(str(exc)),
+                                "tools_used": {}, "events": 0,
+                                "output_files": [], "seconds": 0.0,
+                                "stderr_tail": "", "session_logs": [],
+                                "tokens_in": None, "cache_read_tokens": None,
+                                "tokens_out": None, "total_tokens": None,
+                                "estimated_cost_usd": None,
+                                "cost_source": "unknown",
+                                "cost_known": False, "transport": _vendor,
+                                "role": "crosscheck fix %d (%s)" % (
+                                    round_no, _vendor)}
+                    for _idx, (_vendor, _agents, _task,
+                               _target) in enumerate(fix_rounds):
+                        try:
+                            if cancel_check and bool(cancel_check()):
+                                round_executions[_idx] = {
+                                    "status": "error", "answer": None,
+                                    "exit_code": None,
+                                    "error": "cancelled before fix start",
+                                    "tools_used": {}, "events": 0,
+                                    "output_files": [], "seconds": 0.0,
+                                    "stderr_tail": "", "session_logs": [],
+                                    "tokens_in": None,
+                                    "cache_read_tokens": None,
+                                    "tokens_out": None, "total_tokens": None,
+                                    "estimated_cost_usd": None,
+                                    "cost_source": "unknown",
+                                    "cost_known": False,
+                                    "transport": _vendor,
+                                    "role": "crosscheck fix %d (%s)" % (
+                                        round_no, _vendor)}
+                                continue
+                        except Exception:
+                            pass
+                        round_executions[_idx] = _run_fix(
+                            _idx, _vendor, _agents, _task, _target)
+                round_failed = False
+                for (_vendor, _agents, _task, _target), execution, \
+                        round_admission in zip(fix_rounds, round_executions,
+                                              round_admissions):
+                    if not isinstance(execution, dict):
+                        execution = {
+                            "status": "error", "answer": None,
+                            "exit_code": None,
+                            "error": "crosscheck fix returned no result",
+                            "tools_used": {}, "events": 0, "output_files": [],
+                            "seconds": 0.0, "stderr_tail": "",
+                            "session_logs": [], "tokens_in": None,
+                            "cache_read_tokens": None, "tokens_out": None,
+                            "total_tokens": None, "estimated_cost_usd": None,
+                            "cost_source": "unknown", "cost_known": False,
+                            "transport": _vendor or "mixed",
+                            "role": "crosscheck fix %d" % round_no}
+                    executions.append(execution)
+                    used_logs.update(execution.get("session_logs") or [])
+                    _cost_settle(run, cost_ledger, "crosscheck", execution,
+                                 job_budget,
+                                 operation_id=(round_admission or {}).get(
+                                     "reservation", {}).get("id"))
+                    run["output_files"] = sorted(_union_files(
+                        run.get("output_files") or [],
+                        execution.get("output_files") or []))
+                    deliverable_files = _deliverable_files(
+                        workspace, _union_files(
+                            deliverable_files,
+                            execution.get("output_files") or []))
+                    if execution.get("status") != "ok":
+                        round_failed = True
                 try:
                     gate_record = gate_module.run_gate(
                         cfg, workspace, run, phase="crosscheck",
@@ -8207,10 +14644,45 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         str(exc))[:300]
                     break
                 run["deterministic_gate"] = gate_record
+                # Fix rounds write separate per-vendor evidence files
+                # (serially, one vendor at a time): merge every vendor's
+                # evidence into the record BEFORE the single
+                # refresh/review, so no vendor's fixes are lost to a
+                # last-writer-wins shared file.  Ids are namespaced, so
+                # a local id reused by two vendors never silently drops
+                # the second finding.
+                try:
+                    _fix_vendors = [
+                        _vendor for _vendor, _agents, _task, _target
+                        in fix_rounds if _vendor]
+                    _vendor_union = _collect_vendor_evidence(
+                        workspace, _fix_vendors)
+                    if _vendor_union:
+                        # Union with (not replace) the pre-round record:
+                        # vendor evidence wins per id, untouched wave-1
+                        # rows survive.
+                        fallback = {
+                            key: list(record.get(key) or [])
+                            for key in ("parts", "crews", "findings",
+                                        "requirements", "rounds",
+                                        "rescues")}
+                        record = crosscheck_mod.merge_artifact(
+                            record, crosscheck_mod.merge_vendor_artifacts(
+                                [_vendor_union, fallback]))
+                        # Persist the merged evidence to the shared file
+                        # so the refresh below (which reads it) cannot
+                        # regress to the pre-round artifact.
+                        try:
+                            crosscheck_mod.save_artifact(workspace, record)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
                 record, evaluation = _crosscheck_refresh(record, plan_info)
-                record = crosscheck_mod.record_round(
-                    record, evaluation, execution, round_no, "fix")
-                if execution.get("status") != "ok":
+                for execution in executions[-len(fix_rounds):]:
+                    record = crosscheck_mod.record_round(
+                        record, evaluation, execution, round_no, "fix")
+                if round_failed:
                     break
             record = crosscheck_mod.apply_status(record, evaluation)
             record["round_count"] = len(record.get("rounds") or [])
@@ -8391,12 +14863,25 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                          or cfg.get("reviewer_vendor")
                                          or cfg.get("reviewer_model")):
                 run["reviewer_config_legacy_ignored"] = True
-            job_provider = str(args.get("reviewer_provider")
-                               or cfg.get("reviewer_provider") or "").strip()
-            job_model = str(args.get("reviewer_model")
-                            or cfg.get("reviewer_model") or "").strip()
-            if job_model:
-                job_vendor = (str(cfg.get("reviewer_vendor") or "").strip()
+            explicit_provider = str(args.get("reviewer_provider") or "").strip()
+            explicit_model = str(args.get("reviewer_model") or "").strip()
+            cfg_provider = str(cfg.get("reviewer_provider") or "").strip()
+            cfg_model = str(cfg.get("reviewer_model") or "").strip()
+            job_provider = explicit_provider or ("" if explicit_model else cfg_provider)
+            job_model = explicit_model
+            if not job_model and (not explicit_provider
+                                  or explicit_provider == cfg_provider):
+                job_model = cfg_model
+            native_codex = (reviewer_vendor.canonical_vendor(job_provider)
+                            == model_policy.CODEX_VENDOR)
+            if native_codex and not job_model:
+                job_model = model_policy.build_codex_target(cfg).model
+            has_job_reviewer = bool(job_model or native_codex)
+            if has_job_reviewer:
+                cfg_vendor = str(cfg.get("reviewer_vendor") or "").strip()
+                if explicit_provider or explicit_model:
+                    cfg_vendor = ""
+                job_vendor = (cfg_vendor
                               or reviewer_vendor.canonical_vendor(job_provider)
                               or reviewer_vendor.canonical_vendor(job_model)
                               or "unknown")
@@ -8411,6 +14896,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             def _spec_for(candidate):
                 provider = str(candidate.get("provider") or "")
                 model = str(candidate.get("model") or "")
+                if (not model and not candidate.get("legacy_wrapper")
+                        and reviewer_vendor.canonical_vendor(provider)
+                        == model_policy.CODEX_VENDOR):
+                    return model_policy.build_codex_target(cfg)
                 if not model:
                     # A legacy wrapper may carry only a provider label; it
                     # loads its own key/profile, so do not synthesize a target.
@@ -8454,6 +14943,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     patch=(candidate.get("patch") or None),
                         mimo_variant=args.get("mimo_variant"),
                         model_spec=spec, role="reviewer",
+                        contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
                 except BaseException:
                     raise
@@ -8504,7 +14994,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     if selected_reviewer is None:
                         reviewer_paused = True
                         run["reviewer_attention"] = pending
-            legacy_reviewer_mode = not bool(cfg.get("reviewers")) and not job_model
+            legacy_reviewer_mode = not cfg.get("reviewers") and not has_job_reviewer
             if not reviewer_declined and selected_reviewer is None and not reviewer_paused:
                 if job_budget.time_exceeded():
                     # No paid READY ping is worth starting after the whole-job
@@ -8543,7 +15033,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     main_vendor = reviewer_vendor.canonical_vendor(
                         main_candidate.get("vendor"))
                     if (main_vendor is None
-                            or main_vendor in set(builder_vendors)):
+                            or reviewer_vendor.vendor_identity(main_vendor) in {
+                                reviewer_vendor.vendor_identity(v)
+                                for v in builder_vendors}):
                         reviewer_paused = True
                         run["reviewer_attention"] = (
                             reviewer_vendor.build_attention(
@@ -8647,6 +15139,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     "chosen_by_user": bool(reviewer_same_vendor),
                     "reason": None,
                 }
+                if (reviewer_vendor.canonical_vendor(
+                        selected_reviewer.get("vendor")) == "muse"):
+                    _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
                 if not legacy_reviewer_mode:
                     run["review_header"] = reviewer_vendor.review_header(
                         selected_reviewer,
@@ -9046,6 +15541,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             add_dirs=run["add_dirs"],
                             transport_name=run["transport"],
                             cancel_check=cancel_check, role="reviewer",
+                            contributor_ok=job_contributor_ok,
                             dsh_bin=((selected_reviewer or {}).get("dsh_bin")
                                      or None),
                             patch=((selected_reviewer or {}).get("patch")
@@ -9097,25 +15593,22 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 preflight.get("error") or "")))
                         preflight_retry_delays.append(_preflight_delay)
                         preflight_policy.sleep(_preflight_delay)
+                    preflight_error_view = preflight
+                    if (selected_spec is None and selected_reviewer
+                            and selected_reviewer.get("legacy_wrapper")):
+                        # A self-configuring wrapper runs its own provider.
+                        # The default target stamped by _execute_once is
+                        # not the wrapper's execution identity.
+                        preflight_error_view = dict(
+                            preflight, model_spec=None,
+                            provider=selected_reviewer.get("provider"),
+                            vendor=selected_reviewer.get("vendor"))
                     _preflight_text = " ".join(
-                        str(preflight.get(key) or "")
+                        str(preflight_error_view.get(key) or "")
                         for key in ("error", "stderr_tail", "status_detail"))
-                    # A vendor name in the failed process's own output is
-                    # stronger evidence than a default config model.  This is
-                    # what makes a Kimi/Moonshot quota error say Moonshot even
-                    # when dsh_model still names the DeepSeek default.
-                    if _KIMI_RE.search(_preflight_text):
-                        _family = "kimi"
-                        _family_execution = dict(preflight, provider="kimi")
-                    elif _ANTHROPIC_RE.search(_preflight_text):
-                        _family = "anthropic"
-                        _family_execution = dict(preflight, provider="anthropic")
-                    elif _OPENAI_RE.search(_preflight_text):
-                        _family = "openai"
-                        _family_execution = dict(preflight, provider="openai")
-                    else:
-                        _family = provider_family(execution=preflight, cfg=cfg)
-                        _family_execution = preflight
+                    _family = provider_family(
+                        text=_preflight_text, execution=preflight_error_view,
+                        cfg=cfg)
                     # 3.10.0: a main reviewer that cannot even answer READY for
                     # a non-quality reason is switched before the paid round.
                     if not _answered and reviewer_backup is not None:
@@ -9144,6 +15637,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 cancel_check=cancel_check,
                                 dsh_bin=reviewer_backup["bin"],
                                 role="reviewer",
+                                contributor_ok=job_contributor_ok,
                                 mimo_variant=args.get("mimo_variant"),
                                 # A MiMo backup ping runs the probe model
                                 # (flash); other backups keep the default
@@ -9218,32 +15712,15 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         run["reviewer_attention_reason"] = (
                             run.get("reviewer_backup_blocked")
                             or "no_cross_vendor_reviewer")
-                        _pre_text = " ".join(str(preflight.get(key) or "")
-                                             for key in ("error",
-                                                         "stderr_tail",
-                                                         "status_detail"))
-                        if _KIMI_RE.search(_pre_text):
-                            _pre_family = "kimi"
-                            _pre_exec = dict(preflight, provider="kimi")
-                        elif _ANTHROPIC_RE.search(_pre_text):
-                            _pre_family = "anthropic"
-                            _pre_exec = dict(preflight, provider="anthropic")
-                        elif _OPENAI_RE.search(_pre_text):
-                            _pre_family = "openai"
-                            _pre_exec = dict(preflight, provider="openai")
-                        else:
-                            _pre_family = provider_family(
-                                execution=preflight, cfg=cfg)
-                            _pre_exec = preflight
                         _pre_message = provider_error_message(
-                            _pre_exec, cfg, role="reviewer")
+                            preflight_error_view, cfg, role="reviewer")
                         run["reviewer_preflight"] = {
                             "status": "error",
                             "error": api.redact_secrets(str(
                                 preflight.get("error") or ""))[:500],
                             "message": _pre_message,
                             "vendor": ((review_backup_identity or {}).get(
-                                "vendor") or _provider_label(_pre_family)),
+                                "vendor") or _provider_label(_family)),
                             "model": (review_backup_identity or {}).get(
                                 "model"),
                             "seconds": preflight.get("seconds"),
@@ -9275,7 +15752,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                     "unavailable)" % _label)
                         else:
                             _message = provider_error_message(
-                                _family_execution, cfg, role="reviewer")
+                                preflight_error_view, cfg, role="reviewer")
                         if review_backup_error:
                             run["reviewer_backup"] = {
                                 "used": True,
@@ -9404,10 +15881,21 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 while review is None or (
                         review.get("status") != "ok"
                         and not reviewer_blocked):
+                    _revw_single = _single_worker_for_target(
+                        selected_spec,
+                        max(1, int(run.get("subagents") or 1)))
+                    _revw_workers = ([_revw_single]
+                                     if _revw_single is not None else [])
+                    _revw_estimate = (_worker_phase_estimate(
+                        cfg, _revw_workers,
+                        max(1, int(run.get("subagents") or 1)),
+                        job_budget.phase_limit(limit), "reviewer")
+                        if _revw_workers else None)
                     admission = _cost_admit(
                         run, cfg, cost_ledger, "reviewer",
                         max(1, int(run.get("subagents") or 1)),
-                        job_budget.phase_limit(limit), job_budget)
+                        job_budget.phase_limit(limit), job_budget,
+                        estimate=_revw_estimate)
                     if admission and admission.get("error"):
                         review = {
                             "status": "error",
@@ -9443,10 +15931,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     def review_live_cb(event, parsed, _guard=live_guard):
                         if _guard is None:
                             return None
-                        usage = _usage_from_event(event)
+                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_event(event)):
+                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                             return "budget"
                         return None
 
@@ -9470,6 +15958,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         mimo_variant=args.get("mimo_variant"),
                         model_spec=selected_spec,
                         role="reviewer",
+                        contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
                     reviewer_executions.append(review)
                     used_logs.update(review.get("session_logs") or [])
@@ -9828,7 +16317,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         used_logs=used_logs,
                         dsh_bin=(review_backup_dsh
                                  if review_backup_used else None),
-                        model_spec=selected_spec)
+                        model_spec=selected_spec,
+                        contributor_ok=job_contributor_ok)
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
                         for _log in reprompt_record.get("session_logs") or []:
@@ -10237,13 +16727,17 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             if trace:
                 trace.event("revision-%d" % round_no, "start",
                             fixes=len(fixes), blocking=blocking)
-            revision_block = (health_board.quarantine_block("revision")
+            revision_block = (health_board.quarantine_block(
+                _phase_component("revision", builder_target, cfg))
                               if getattr(cfg, "health_gate", True) else None)
             if revision_block:
                 review_status = "stopped"
                 review_error = revision_block
                 run["revision_health_block"] = revision_block
-                _health_block_attention(run, cfg, health_board, "revision",
+                _health_block_attention(run, cfg, health_board,
+                                        _phase_component(
+                                            "revision", builder_target,
+                                            cfg),
                                         revision_block)
                 if checkpoint:
                     try:
@@ -10251,10 +16745,19 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     except Exception:
                         pass
                 break
+            _rl_single = _single_worker_for_target(
+                builder_target, max(1, int(run.get("subagents") or 1)))
+            _rl_workers = ([_rl_single]
+                           if _rl_single is not None else [])
+            _rl_estimate = (_worker_phase_estimate(
+                cfg, _rl_workers, max(1, int(run.get("subagents") or 1)),
+                job_budget.phase_limit(limit), "revision")
+                if _rl_workers else None)
             rev_admission = _cost_admit(
                 run, cfg, cost_ledger, "revision",
                 max(1, int(run.get("subagents") or 1)),
-                job_budget.phase_limit(limit), job_budget)
+                job_budget.phase_limit(limit), job_budget,
+                estimate=_rl_estimate)
             if rev_admission and rev_admission.get("error"):
                 review_status = "stopped"
                 review_error = ("cost admission refused the revision: %s"
@@ -10284,10 +16787,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     model=getattr(cfg, "dsh_model", None))
 
                 def revision_live_cb(event, parsed, _guard=revision_guard):
-                    usage = _usage_from_event(event)
+                    usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                     if not usage:
                         return None
-                    if _guard.observe(usage, _model_from_event(event)):
+                    if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
                         return "budget"
                     return None
             # R3: capture the tree *before* the revision writes, so the next
@@ -10332,6 +16835,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 live_usage_cb=revision_live_cb,
                 mimo_variant=args.get("mimo_variant"),
                 model_spec=builder_target, role="revision",
+                contributor_ok=job_contributor_ok,
                 whole_job_limit=job_budget.max_seconds)
             reviewer_executions.append(revision)
             used_logs.update(revision.get("session_logs") or [])
@@ -10339,8 +16843,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                          operation_id=(rev_admission or {}).get(
                              "reservation", {}).get("id"))
             revision_health = _health_record(
-                health_board, "revision", revision)
-            _health_attention(run, cfg, "revision", revision_health)
+                health_board, _phase_component(
+                    "revision", builder_target, cfg),
+                revision)
+            _health_attention(run, cfg, _phase_component(
+                "revision", builder_target, cfg), revision_health)
             rev_entry = {
                 "round": round_no,
                 "kind": "revision",
@@ -11029,7 +17536,7 @@ def _resume_job_args(saved, spec=None):
         ("audit_spot_fixes", "audit_spot_fixes"),
         ("risk_paths", "risk_paths"),
     )
-    mode = str(saved.get("mode") or spec.get("mode") or "")
+    mode = str(saved.get("mode") or spec.get("mode") or "").strip().lower()
     cc = saved.get("crosscheck_config")
     if not isinstance(cc, dict):
         cc = spec.get("crosscheck_config")
@@ -11042,7 +17549,8 @@ def _resume_job_args(saved, spec=None):
               if spec.get(arg) is not None}
         if spec.get("subagents") is not None:
             cc["subagents"] = spec.get("subagents")
-    if mode == "crosscheck" or cc:
+    out["mode"] = "standard"
+    if mode == "crosscheck" or (not mode and cc):
         if not cc and str(saved.get("mode") or "") == "crosscheck":
             raise RuntimeError(
                 "cannot resume crosscheck run: the saved job has no "
@@ -11062,6 +17570,192 @@ def _resume_job_args(saved, spec=None):
             value = saved["pipeline"].get(name)
         if value is not None:
             out[name] = value
+    # The per-job contributor decision is job surface: the saved run
+    # record wins, the checkpoint spec is the fallback, and config is
+    # never consulted here (a job-level opt-out must not revert to a
+    # permissive config and launch a contributor model on resume).
+    if saved.get("muse_contributor_ok") is not None:
+        out["muse_contributor_ok"] = bool(saved.get("muse_contributor_ok"))
+    elif spec.get("muse_contributor_ok") is not None:
+        out["muse_contributor_ok"] = bool(spec.get("muse_contributor_ok"))
+    return out
+
+
+def _reuse_prior_builder(args):
+    """True when a saved builder phase may be reused as-is on resume.
+
+    A mixed resume with unfinished slices never reuses: the partial
+    builder must re-enter mixed dispatch for focused recovery instead
+    of reusing a merge that skipped those slices.
+    """
+    try:
+        if args.get("_prior_builder") is None:
+            return False
+        return not args.get("_mixed_slices")
+    except Exception:
+        return False
+
+
+def _mixed_resume_args(saved):
+    """Resume args restoring a mixed-team job (brief R4a item 4).
+
+    Pure helper (unit-testable): restores the worker list from the saved
+    run, narrows the partition to the unfinished slices for focused
+    recovery, and restores each worker's live session (``session_id`` /
+    ``transport_session_id`` / checkpoint) so workers resume from their
+    own checkpoints/sessions.
+
+    Vendor affinity: a worker keeps ONLY its own unfinished slices and a
+    finished worker (no unfinished slice of its own) is dropped — the
+    unfinished slices are never redistributed across all workers, so a
+    failed dsh slice can never land on MiMo (leaving dsh empty and the
+    resume refused) and no slice ever changes vendor.
+    """
+    out = {}
+    saved = saved if isinstance(saved, dict) else {}
+    saved_workers = saved.get("workers")
+    if not (isinstance(saved_workers, list) and saved_workers):
+        return out
+    unfinished = [str(name) for name in
+                  (saved.get("unfinished_slices") or []) if str(name)]
+    unfinished_set = set(unfinished)
+    planned = saved.get("planned_slices") or []
+    by_name = {}
+    for sl in planned:
+        name = (sl.get("name") if isinstance(sl, dict) else str(sl))
+        if name:
+            by_name[str(name)] = sl
+    sessions = {}
+    for item in saved.get("worker_resume") or []:
+        if not isinstance(item, dict):
+            continue
+        sid = (item.get("session_id") or item.get("transport_session_id")
+               or item.get("checkpoint"))
+        if item.get("key") and sid:
+            sessions[str(item.get("key"))] = str(sid)
+    # R4a-5 W2-2: restore each worker's private checkout alongside its
+    # session; remapped to the resumed worker keys exactly like sessions.
+    checkouts = {}
+    _saved_checkouts = saved.get("worker_checkouts")
+    if isinstance(_saved_checkouts, dict):
+        for _ck, _cv in _saved_checkouts.items():
+            if isinstance(_cv, dict) and _cv.get("root"):
+                checkouts[str(_ck)] = {"root": _cv.get("root"),
+                                       "baseline": (_cv.get("baseline")
+                                                    or {})}
+    workers = []
+    remapped_sessions = {}
+    remapped_checkouts = {}
+    _consumed_checkout_keys = set()
+    new_slices = []
+    saved_affinity = any(
+        isinstance(w, dict) and w.get("slices") for w in saved_workers)
+    if unfinished and saved_affinity:
+        # Original assignments are known: keep each worker that owns at
+        # least one unfinished slice, narrowed to exactly those slices.
+        for idx, w in enumerate(saved_workers):
+            if not isinstance(w, dict):
+                continue
+            own_unfinished = [
+                s for s in (w.get("slices") or [])
+                if str((s.get("name") if isinstance(s, dict)
+                        else s) or "") in unfinished_set]
+            if not own_unfinished:
+                continue
+            key = "w%d" % len(workers)
+            worker = {
+                "provider": str(w.get("provider") or w.get("vendor")
+                                or "dsh"),
+                "agents": w.get("agents") or 1,
+                "vendor": str(w.get("vendor") or w.get("provider")
+                             or "dsh"),
+                "slices": [dict(s) if isinstance(s, dict)
+                           else {"name": str(s), "goal": "",
+                                 "write_set": [str(s)]}
+                           for s in own_unfinished],
+            }
+            workers.append(worker)
+            new_slices.extend(worker["slices"])
+            old_sid = sessions.get("w%d" % idx)
+            if old_sid:
+                remapped_sessions[key] = old_sid
+            _old_co = checkouts.get("w%d" % idx)
+            if _old_co:
+                remapped_checkouts[key] = _old_co
+                _consumed_checkout_keys.add("w%d" % idx)
+    else:
+        # Legacy records predate per-worker assignments: keep the old
+        # shape (all workers, round-robin narrows them) but never leave
+        # a worker empty — drop workers that receive nothing so the
+        # resume cannot be refused for an empty assignment.
+        workers = [
+            {"provider": str(w.get("provider") or w.get("vendor") or "dsh"),
+             "agents": w.get("agents") or 1}
+            for w in saved_workers if isinstance(w, dict)]
+        if unfinished:
+            narrowed = split_slices_for_workers(
+                [{"provider": w["provider"], "agents": w["agents"],
+                  "slices": []} for w in workers],
+                [by_name.get(name, {"name": name, "goal": "",
+                                    "write_set": [name]})
+                 for name in unfinished])
+            kept = []
+            for idx, w in enumerate(narrowed):
+                if not w.get("slices"):
+                    continue
+                key = "w%d" % len(kept)
+                worker = dict(workers[idx])
+                worker["slices"] = w.get("slices")
+                kept.append(worker)
+                old_sid = sessions.get("w%d" % idx)
+                if old_sid:
+                    remapped_sessions[key] = old_sid
+                _old_co = checkouts.get("w%d" % idx)
+                if _old_co:
+                    remapped_checkouts[key] = _old_co
+                    _consumed_checkout_keys.add("w%d" % idx)
+            workers = kept
+            new_slices = [s for w in workers for s in w.get("slices") or []]
+        else:
+            remapped_sessions = dict(sessions)
+            remapped_checkouts = dict(checkouts)
+            _consumed_checkout_keys.update(checkouts)
+    if not workers:
+        return out
+    out["workers"] = workers
+    if new_slices:
+        out["_mixed_slices"] = new_slices
+    if remapped_sessions:
+        out["_worker_sessions"] = remapped_sessions
+    if remapped_checkouts:
+        out["_worker_checkouts"] = remapped_checkouts
+    # Unmapped checkouts are loss only when their work may still be
+    # owed: a saved worker whose slices are ALL finished needs no
+    # restore, so its lingering checkout is not data loss.  Unknown
+    # keys (skewed records) and workers with unfinished slices are
+    # still reported.
+    _w2_unmapped_co = {}
+    for _k, _v in checkouts.items():
+        if _k in _consumed_checkout_keys:
+            continue
+        _skip_finished = False
+        try:
+            for _i, _w in enumerate(saved_workers):
+                if not isinstance(_w, dict) or "w%d" % _i != _k:
+                    continue
+                _own = [str(s.get("name")) if isinstance(s, dict)
+                        else str(s)
+                        for s in (_w.get("slices") or [])]
+                if _own and not (set(_own) & unfinished_set):
+                    _skip_finished = True
+                break
+        except Exception:
+            _skip_finished = False
+        if _skip_finished:
+            continue
+        _w2_unmapped_co[_k] = _v
+    if _w2_unmapped_co:
+        out["_worker_checkouts_unmapped"] = _w2_unmapped_co
     return out
 
 
@@ -11080,6 +17774,7 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
     run_id = str(args.get("resume_run_id") or "").strip()
     if not run_id:
         raise RuntimeError("resume_run_id is required")
+    jobs.assert_resume_inactive(cfg, run_id)
     root = Path(cfg.state_dir) / "checkpoints"
     manifest = checkpoints.Checkpoint.find(root, run_id)
     if not manifest:
@@ -11430,11 +18125,16 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
         "_prior_rounds": prior_rounds,
         "_preserve_review": bool(prior_rounds and accepted_review is None),
     }
-    # 3.14.2: a resumed job keeps crosscheck/audit/auto-parallel semantics.
-    # _resume_job_args raises rather than silently downgrading crosscheck.
+    # 3.14.2: a resumed job keeps crosscheck/audit/auto-parallel semantics
+    # (and the per-job contributor decision).  _resume_job_args raises
+    # rather than silently downgrading crosscheck.
     resume_args.update(_resume_job_args(saved, spec))
     if saved.get("builder_model"):
         resume_args["_saved_builder_model"] = dict(saved["builder_model"])
+    # Mixed-team resume (brief R4a item 4): restore the worker list, only
+    # the unfinished slices (focused recovery), and each worker's live
+    # session so workers resume from their own checkpoints/sessions.
+    resume_args.update(_mixed_resume_args(saved))
     # The paused question may name a per-job reviewer that only existed in the
     # original args.  Restore it from the run record or the checkpoint spec so
     # the chosen candidate can be matched and executed.

@@ -539,3 +539,71 @@ def annotate(pipe, record, decision):
             "parallel_reason": pipe["parallel_reason"],
         })
     return pipe
+
+
+# ---------------------------------------- per-vendor worktree admission (3.15.1)
+#
+# Item A.1: vendor is now explicit on the parallel-worktree path.  Running
+# slots are per vendor (concurrency.VendorSlots), so a running MiMo job never
+# blocks a dsh job and vice versa.  The write-set check itself stays
+# vendor-blind on purpose: same-repo jobs with disjoint, confident write sets
+# get parallel worktrees WHATEVER THE VENDOR, while overlapping sets still
+# serialise.
+
+_VENDOR_KEYS = ("vendor", "worker_vendor", "worker")
+
+
+def record_vendor(record):
+    """Best-effort vendor of a job record (lowercased name or None).
+
+    Reads ``vendor`` / ``worker_vendor`` / ``worker`` on the record or its
+    pipeline block.  Canonical values are ``"mimo"`` and ``"dsh"``.
+    """
+    if not isinstance(record, dict):
+        return None
+    for source in (record, record.get("pipeline")):
+        if not isinstance(source, dict):
+            continue
+        for key in _VENDOR_KEYS:
+            value = source.get(key)
+            if value:
+                text = str(value).strip().lower()
+                if text:
+                    return text
+    return None
+
+
+def worktree_admission(record, active, slots=None, cfg=None):
+    """Combine per-vendor running slots with the worktree parallel decision.
+
+    Explicit 3.15.1 rules:
+
+    * running slots are tracked per vendor — a running MiMo job never blocks
+      a dsh admission and vice versa (``slots`` is a
+      ``concurrency.VendorSlots``-like object; omit it to skip the slot
+      check entirely, preserving single-vendor behaviour);
+    * same-repo jobs with disjoint, confident write sets run in parallel
+      worktrees whatever the vendor (see :func:`parallel_decision`);
+    * overlapping write sets still serialise (``worktree.parallel`` False,
+      reason ``write_set_overlap``).
+
+    Returns ``{"admit", "vendor", "slot", "worktree"}``.  When ``slots`` is
+    given and admission succeeds one slot for this vendor is held; the
+    caller must ``slots.release(vendor)`` when the job finishes.
+    """
+    vendor = record_vendor(record)
+    slot = None
+    # Backward compatibility: an unresolvable vendor skips the per-vendor
+    # slot check entirely (pre-3.15.1 single-vendor behaviour).
+    if slots is not None and vendor:
+        run_id = record.get("run_id") if isinstance(record, dict) else None
+        slot = slots.admit(vendor, run_id=run_id)
+        if not slot.get("admit"):
+            return {"admit": False, "vendor": vendor, "slot": slot,
+                    "worktree": {"parallel": False,
+                                 "reason": "vendor_slots_full",
+                                 "write_set": _record_set(record),
+                                 "confidence": _record_confidence(record)}}
+    decision = dict(parallel_decision(record, active, cfg))
+    decision["vendor"] = vendor
+    return {"admit": True, "vendor": vendor, "slot": slot, "worktree": decision}

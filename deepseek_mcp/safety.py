@@ -1184,7 +1184,10 @@ _SKIP_DIRS = {".git", ".chrome-profile", "node_modules", "__pycache__",
 # Only known runtime scratch is ignored by the write guard. Dot paths in
 # general (.env, .github, ...) are deliverables and must be reported.
 _RUNTIME_SCRATCH = (".dsh-tmp-", ".chrome-profile", ".browser-evidence",
-                    ".dsh-review-home", ".fake-dsh-state.json")
+                    ".dsh-review-home", ".fake-dsh-state.json",
+                    # Connector-written MiMo prompt files (`mimo run -f`),
+                    # created before the child starts, never by the child.
+                    "mimo-task-")
 
 
 def snapshot_workspace(workspace):

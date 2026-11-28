@@ -5,6 +5,226 @@ All notable changes to CrewForeman are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 3.15.1
+
+3.15.1 runs MiMo Code (`mimo`) and DeepSeek Harness (`dsh`) in parallel as
+equal workers, drives MiMo with its own native subagent tools instead of
+Harness-only prompts, fixes the cost, admission and labelling bugs seen in
+live MiMo jobs, and rewrites the README as a short vendor-neutral front
+door.
+
+- **MiMo and DeepSeek Harness run at the same time.** Per-vendor running
+  slots and admission mean a running MiMo job never blocks a dsh job and
+  vice versa, and same-repo jobs with disjoint write sets run in parallel
+  worktrees whatever the vendor. Inside one job, the mixed-team `workers`
+  field splits the team across vendors
+  (`workers: [{"provider": "mimo", "agents": 8}, {"provider": "deepseek", "agents": 8}]`):
+  each vendor process gets disjoint slices from PLAN.json, both groups run
+  simultaneously, and the connector merges, gates and reviews the combined
+  result. The single-provider fields stay backward compatible.
+- **Crosscheck stays inside each vendor environment.** MiMo crews build and
+  cross-check MiMo parts and DeepSeek crews build and cross-check DeepSeek
+  parts, at the same time, on disjoint parts of PLAN.json. Same-vendor
+  crosscheck is now the default and allowed (the 3.15.0
+  `CrosscheckCrewVendorConflict` rule is removed); a cross-vendor checker
+  crew is only an explicit opt-in. The connector gate scores each part as
+  before, then one independent final review of the combined result is done
+  by the configured reviewer (for example `reviewer_provider: "anthropic"`,
+  `reviewer_model: "claude-sonnet-5-5"`).
+- **Round 4a-3 hardening (Codex review).** Mixed workers run in private
+  workspace copies (no shared writable tree): per-worker diffs are
+  verified against assignments with symlink-escape refusal, foreign
+  writes fail, and only approved files merge back; every paid attempt
+  (including failed/retried ones) reaches the merged cost totals. The
+  mixed dsh entry is pinned to the dsh executor with a validated
+  executable (unusable `dsh_bin` refuses clearly). Focused single-worker
+  resumes stay in the assigned-worker dispatcher with immediate session
+  persistence. Public job submission persists the worker set, so
+  production jobs hold per-vendor slots. Per-job Muse contributor consent
+  is persisted across resume and enforced on every launch including
+  preflights. Crosscheck builds vendor-local contracts, collects
+  per-vendor evidence files, and merges them before the single
+  review. Vendor process registration is typed (identity + ownership)
+  and durable at spawn; cancel verifies before signalling, prunes dead
+  entries, and is proven by a real detached mixed job. Muse resume
+  follows the verified 1.4.24 headless contract (stopped-session
+  continuation fixture; no `muse resume` probe).
+- **Round 4a-4 hardening (Codex review).** Worker isolation is
+  connector-owned and obviously correct: unique `tempfile.mkdtemp`
+  roots per worker (never a predictable sibling directory, never a
+  recursive delete), symlink-refusing seed copies with a pre-dispatch
+  outside-link scan, content-hash snapshots (same-size/same-mtime
+  rewrites detected, deletions fail verification), a final-destination
+  symlink check at merge, and partial merges failing the worker. The
+  mixed dsh entry is authoritative (explicit target beats any
+  worker-named binary, including in quota probes), and no worker
+  adapter falls back to `cfg.dsh_bin` (that names the DeepSeek
+  binary). Per-worker usage is metered live with each vendor's own
+  pricing (MiMo step usage events, Codex cache keys, Muse/MiMo price
+  tables; unknown stays unknown, never $0), mixed builders admit the
+  summed vendor-priced estimate, and retries are refused once the
+  whole-job ceiling is reached. Mixed crosscheck serializes fix
+  rounds, namespaces colliding evidence ids per vendor, and collects
+  per-vendor evidence from isolated trees through the approved-files
+  merge. Muse teams get native delegation instructions in standard
+  and mixed modes. Cancel persists intent before signalling, drops
+  registrations on exit, verifies identity for every signal
+  (pid-only fallback for legacy entries, guarded tree-kill for
+  survivors), and `proc_start_time` now works on Windows.
+- **Round 4a-5 hardening (Codex review).** Verification now covers
+  additions, modifications, deletions (assigned or not) and file types
+  (symlinks and special files are recorded, never skipped), and the
+  merge stages every approved copy with full rollback on any failure.
+  Resume restores each worker's persisted private checkout (with
+  session affinity, ownership markers, claim serialization, pristine
+  resync and explicit data-loss reporting) instead of reseeding fresh.
+  Admission and execution resolve one effective worker set (including
+  config-routed vendors), and rescue/revision quarantine is keyed per
+  worker. Crosscheck fixes run in scoped checkouts with the complete
+  resolved executor (ownership mapping required, diffs and evidence
+  validated pre-merge). Cancel re-reads registrations after the intent
+  write through one durable mechanism (SDK included) and fails closed
+  on unverifiable identity with per-signal re-verification. Isolated
+  checkouts preserve Git and safe in-tree links while rejecting
+  escaping links and reparse points at copy time. Live metering
+  recognizes every vendor fixture shape against one aggregated
+  ceiling with explicit retry settlement; every paid phase admits
+  with its own worker target and pricing (booked on the reservation);
+  the smoke proof requires per-process usage plus the complete
+  pre-filter diff. Streamed Muse `run.usage` buckets always reach the
+  run record, even on timeout. The `deliverable.md` test leak is
+  fixed at its CWD-relative writers.
+- **Round 4a-5 closures (fail-closed).** All-skipped vendor results merge
+  to `error`, never a vacuous `ok`. The crosscheck evidence exemption
+  admits only top-level, non-dot, whitespace-free canonical names
+  (nested or hidden evidence-shaped paths fall through to the
+  owned-set gate). The smoke proof fails an empty write-set cover.
+  Spawn gates refuse while cancel is in flight, not only once the
+  terminal write has landed. A retry reseeds a vanished private
+  checkout instead of rerunning inside the missing tree, with the
+  loss recorded. Budget pricing resolves dict model specs by name
+  (unknown stays unknown, never a `TypeError`).
+- **Dual-vendor lifecycle.** Live status shows each worker with its vendor,
+  agents and last tool. Cancel stops both process trees; resume resumes each
+  vendor from its own checkpoint or session (`-s` for MiMo); one worker
+  failing does not kill the other (it is recorded and retried or backed up
+  per vendor). Usage, cost and concurrency limits are tracked per vendor
+  (the detected MiMo limit and the detected dsh limit).
+- **MiMo is driven natively.** MiMo teams receive MiMo instructions (the
+  `actor` and `task` tools, MiMo's real concurrency limit, MiMo reviewer
+  wording) instead of the Harness-only `workflow`/`parallel()` prompt; long
+  prompts are passed to `mimo run` with `-f/--file` instead of a huge argv;
+  MiMo subagents are counted from `actor` spawn events. The dsh
+  instructions are unchanged.
+- **Cost, admission and labelling fixes.** MiMo cost estimates use MiMo
+  prices and history (a tiny flash job is no longer estimated ~450x too
+  high); admission no longer double-counts its own reservation against the
+  ceiling; the result header reports the recorded cost and cost source
+  instead of `cost: unknown (no session log)`; MiMo runs record a
+  MiMo-correct transport label and progress labels show agents and tools
+  like dsh; MiMo children are wrapped in the same OS sandbox boundary used
+  for dsh when `os_sandbox` is enabled, and records report the real sandbox
+  state.
+- **README rewritten for newcomers.** A short, general front door: what and
+  why first, install and a five-line quickstart, config file location per
+  OS, MiMo Code and DeepSeek Harness named equally, the parallel feature
+  with an example, true guarantees and limits and a complete docs table.
+  Detail moved to docs/; no hard-coded version in prose.
+- **MiMo sandbox hardening.** `MIMOCODE_AUTO_APPROVE_DELETE=1` (which
+  silences MiMo's built-in delete prompt) now reaches the mimo child only
+  when an enforced OS sandbox really wraps it, and is stripped from the
+  environment otherwise, so an approved delete can never reach outside the
+  workspace. Wrapped mimo runs get MiMo's own state directories
+  (`~/.local/share/mimocode`, `~/.local/state/mimocode`,
+  `~/.cache/mimocode`, `~/.config/mimocode`) as sandbox `extra_writes`, so
+  a wrapped `mimo` can write its own state again (the
+  `PRAGMA wal_checkpoint(PASSIVE)` failure is gone) while deletes outside
+  the workspace stay blocked. A new `mimo_os_sandbox` setting (`auto` |
+  `require` | `off`) governs only MiMo's file-write boundary and no longer
+  depends on `os_sandbox`, which is `off` where dsh cannot nest Seatbelt:
+  `auto` wraps where the OS supports a boundary and records `UNSANDBOXED`
+  honestly otherwise, `require` refuses to run without one, `off` never
+  wraps. An unset key keeps the legacy `os_sandbox`-driven behaviour and
+  the dsh policy is unchanged.
+- **MiMo permission and resume reliability.** MiMo stderr
+  `permission requested: ...; auto-rejecting` is classified as a resumable
+  `permission` error with a precise remedy (configure the allow map in
+  `MIMOCODE_CONFIG_CONTENT` or use a sandbox that permits the operation)
+  instead of "Unclassified MiMo error". Recorded MiMo session ids are
+  verified against `mimo session list` before `-s`; a subagent or
+  unpersisted id no longer aborts the run with `session ... does not
+  exist` — the worker falls back to a fresh session with a "continue from
+  the workspace state" prompt.
+- **Repository hygiene.** Stray scratch files were moved out of the
+  repository instead of being committed.
+- **Muse Code worker (round 2).** CrewForeman also drives Muse Code
+  (`muse`, Meta) as a third worker: `builder_provider: "muse"`, mixed
+  `workers: [{"provider": "muse", "agents": N}]`, crosscheck inside the
+  Muse environment, per-vendor usage priced from a configurable Muse
+  price table (unknown models stay unpriced, never 0), cancel kills the
+  whole process tree, resume validates the session id first, and
+  contributor (`-contributor`) models need `muse_contributor_ok`
+  (default off). Approval and the OS sandbox stay on: `--yolo`,
+  `--disable-sandbox` and `--disable-approval` are never passed.
+- **Mixed-job fixes (round 2).** MiMo workers really launch the `mimo`
+  binary (frozen-target routing instead of the no-op provider flip);
+  slices are split with disjoint write sets BEFORE dispatch and an
+  unsplittable job is refused instead of duplicating work;
+  `usage_by_vendor`/`cost_by_vendor`/`workers_status` report the vendor
+  that actually ran; cancel tree-kills both workers including
+  re-grouped grandchildren (plus a syscall ppid fallback where `ps`
+  is blocked); MiMo "Insufficient account balance" and OpenRouter
+  free-tier daily caps (HTTP 429, `X-RateLimit-Reset`) classify as
+  resumable `quota` with the reset time, never retried as transient,
+  and the review preflight catches them before paid phases.
+- **Vendor-neutral tool names (round 2).** `harness_deepseek` is now
+  `crewforeman` (`deepseek_job_status` -> `crewforeman_status`,
+  `deepseek_job_cancel` -> `crewforeman_cancel`,
+  `resume_deepseek` -> `crewforeman_resume`); the old names stay as
+  deprecated aliases. `ask_deepseek`/`consult_deepseek` keep their
+  names. Job text reads "CrewForeman job ... (worker:
+  \<environment>, model: \<model>)" for non-dsh workers.
+
+- **Codex reviewer (round 3).** `reviewer_provider: "codex"` reviews via `codex exec --json --sandbox read-only` (optional `-m` model); subscription usage records tokens with a subscription cost label; preflight ping and login remedy included.
+- **Reviewer docs (round 3).** Codex reviewer docs page plus docs/CLIENTS.md tool names (`crewforeman`, `crewforeman_status`, `crewforeman_cancel`, `crewforeman_resume`).
+- **Codex review fixes (round 4a).** Every review checks the mixed-team
+  BLOCKING items from the independent Codex review plus brief section P:
+  Muse reviewers run read-only even under production defaults; mixed jobs
+  require a nonempty assignment per worker with canonicalized,
+  directory-overlap-free write sets verified before merging; each worker
+  gets its own target, prompt and binary; per-worker live state, session
+  restore and `partial`-never-`ok` merges; `workers` schema on both tool
+  names with real vendor-slot reserve/release; MiMo serve/attach runs
+  inside `mimo_os_sandbox`; Muse resume uses `sessions --json` /
+  `resume <ref>`; the exact builder model is quota-probed before dispatch
+  with vendor remedy and reset time; Codex runs with
+  `-c analytics.enabled=false`, `--skip-git-repo-check` outside git,
+  `stdin=DEVNULL`, and subscription usage recorded as `"subscription"`.
+  Brief P: `meta` is accepted as a Muse provider alias, every phase runs
+  the selected worker (no silent DeepSeek fallback), builder quarantine
+  is per vendor, and `-contributor` Muse models are refused unless
+  `muse_contributor_ok` is set.
+- **Codex review fixes (round 4a-2).** Every still-BLOCKING item from the
+  independent Codex re-review, section P kept complete (no N/O work):
+  the mixed merge verifies fresh per-assignment output against a
+  dispatch-time snapshot (pre-existing and sibling files never satisfy a
+  worker) and refuses absolute or workspace-escaping write sets; the dsh
+  entry resolves an explicit dsh default target under a foreign global
+  builder; the gate revision carries the selected target into every
+  phase; resume keeps original per-worker assignments (finished workers
+  dropped, never redistributed) with durable live sessions and status;
+  mixed crosscheck fixes each vendor's parts with its own target,
+  concurrently, then combines evidence for the single independent
+  review; vendor slots derive from live fenced leases (detached
+  completion/cancel/reclaim free them) and detached cancel tree-kills
+  every recorded vendor process; Muse resumes stopped sessions via
+  `muse resume <ref>`, honours the once-per-job `muse_contributor_ok`
+  consent on every execution, and enforces a read-only connector policy
+  on builder runs; the MiMo quota probe bills the model that ran
+  (DeepSeek/OpenRouter/Moonshot remedies, never Xiaomi-by-default) with
+  structured reset/source fields; Codex TOML exporters are disabled
+  explicitly (see CODEX.md for the provable-vs-unverified split).
+
 ## 3.15.0
 
 3.15.0 adds MiMo Code (`mimo`, v0.1.17) as a second-vendor worker: builder,

@@ -220,9 +220,13 @@ def _md(run):
             if entry.get("kind") == "review":
                 detail += ", %s blocking defect(s)" % entry.get("blocking_defects", 0)
             lines.append(detail)
-            cost_text = ("$%s" % fmt_cost(entry.get("cost"))
-                         if entry.get("cost") is not None
-                         else "cost unknown (no configured model price)")
+            cost = entry.get("cost")
+            if cost == "subscription":
+                cost_text = "subscription"
+            elif cost is None:
+                cost_text = "cost unknown (no configured model price)"
+            else:
+                cost_text = "$%s" % fmt_cost(cost)
             lines.append("    - usage: input %s (uncached) / cache read %s / "
                          "output %s / total %s / %s%s" % (
                              entry.get("tokens_in", "?"),

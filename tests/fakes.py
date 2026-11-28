@@ -73,6 +73,7 @@ class FakeDeepSeekServer:
 def write_fake_dsh(path, mode="ok"):
     """Create an executable fake Harness CLI that emits --json events."""
     content = r'''#!/usr/bin/env python3
+import atexit
 import hashlib
 import json
 import os
@@ -80,9 +81,82 @@ import sys
 import time
 from pathlib import Path
 
+
+def _flag(name):
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+        i += 1
+    return None
+
+
 task = sys.argv[-1] if len(sys.argv) else ""
-workspace = Path.cwd()
+# I.2: honour --dir (real dsh writes into the given workspace, not cwd).
+# R4A5: wrapper tests launch this fake through foreign adapters whose
+# argv carries the workspace under another flag (--workspace/--cd); read
+# those too so the fake never falls back to the pytest CWD (which used
+# to drop deliverable.md into the checkout).
+workspace = Path(_flag("--dir") or _flag("--workspace") or _flag("--cd")
+                 or Path.cwd())
 mode = os.environ.get("FAKE_DSH_MODE", "ok")
+
+# I.1: append this invocation's argv (JSONL; argv[0] = launched binary).
+if os.environ.get("FAKE_DSH_ARGV"):
+    try:
+        with open(os.environ["FAKE_DSH_ARGV"], "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(sys.argv) + "\n")
+    except OSError:
+        pass
+if os.environ.get("FAKE_DSH_VENDOR_MARKER"):
+    print(json.dumps({"type": "vendor", "vendor": "deepseek"}), flush=True)
+
+# I.3: per-run varying usage (never run-invariant) + per-vendor ledger.
+# Variation is active whenever a usage ledger is being consumed (the ledger
+# env is set) or an explicit nonce is given; without either, the legacy
+# constants stand so pinned-cost suites stay green and self-consistent.
+_DSH_VARYING = bool(os.environ.get("FAKE_DSH_USAGE")
+                    or os.environ.get("FAKE_DSH_USAGE_LOG")
+                    or os.environ.get("FAKE_DSH_NONCE"))
+_DSH_SEED = int(hashlib.sha256(
+    ((os.environ.get("FAKE_DSH_NONCE") or "") + str(os.getpid())
+     ).encode("utf-8")).hexdigest()[:6], 16)
+_DSH_SCALE = (1 + _DSH_SEED % 7) if _DSH_VARYING else 1
+DSH_USAGE = {"tokens_in": 1000 * _DSH_SCALE,
+             "cache_read_tokens": 2000 * _DSH_SCALE,
+             "tokens_out": 500 * _DSH_SCALE}
+DSH_USAGE["estimated_cost_usd"] = round(
+    (DSH_USAGE["tokens_in"] * 0.15
+     + DSH_USAGE["cache_read_tokens"] * 0.003
+     + DSH_USAGE["tokens_out"] * 0.60) / 1e6, 6)
+
+
+def record_usage():
+    record = {"vendor": "deepseek", "pid": os.getpid(),
+              "tokens_in": DSH_USAGE["tokens_in"],
+              "tokens_out": DSH_USAGE["tokens_out"],
+              "estimated_cost_usd": DSH_USAGE["estimated_cost_usd"],
+              "cost_usd": DSH_USAGE["estimated_cost_usd"],
+              "ended_ms": int(time.time() * 1000)}
+    line = json.dumps(record) + "\n"
+    written = set()
+    for name in ("FAKE_DSH_USAGE", "FAKE_DSH_USAGE_LOG"):
+        target = os.environ.get(name)
+        if not target or target in written:
+            continue
+        written.add(target)
+        try:
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            pass
+
+
+atexit.register(record_usage)
 
 def project_key(cwd):
     # Independent port of the installed Harness projectKey, kept here so the
@@ -135,16 +209,15 @@ def maybe_session_log():
     lines.append({"type": "assistant/message", "seq": 1,
                   "data": {"message": {"id": "fake-message", "role": "assistant",
                                        "source": {"model": model}},
-                           "usage": {"inputTokens": 1000, "cacheReadTokens": 2000,
-                                     "outputTokens": 500}}})
+                           "usage": {"inputTokens": DSH_USAGE["tokens_in"],
+                                     "cacheReadTokens": DSH_USAGE["cache_read_tokens"],
+                                     "outputTokens": DSH_USAGE["tokens_out"]}}})
     (directory / "session.v4.jsonl").write_text(
         "\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
 
 if os.environ.get("FAKE_DSH_LOG"):
     Path(os.environ["FAKE_DSH_LOG"]).write_text(task, encoding="utf-8")
-if os.environ.get("FAKE_DSH_ARGV"):
-    Path(os.environ["FAKE_DSH_ARGV"]).write_text(
-        json.dumps(sys.argv), encoding="utf-8")
+# (argv capture is appended near the top of this script — I.1)
 
 maybe_session_log()
 if os.environ.get("FAKE_DSH_ENV_OUT"):
@@ -436,7 +509,56 @@ if "REVISION agent" in task:
     emit({"type": "final", "text": "Revision applied. Final quality score: 8.0/10"})
     sys.exit(0)
 
-(workspace / "deliverable.md").write_text("# Fake deliverable\n", encoding="utf-8")
+def _slice_file_names(task_text):
+    names = []
+    for line in (task_text or "").splitlines():
+        if "WRITE_FILE:" in line:
+            tail = line.split("WRITE_FILE:", 1)[1]
+        else:
+            idx = line.find("writes:")
+            if idx < 0:
+                continue
+            tail = line[idx + len("writes:"):].replace(")", " ")
+        for piece in tail.split(","):
+            name = piece.strip().strip("`'\"")
+            if not name or " " in name or name.startswith("-"):
+                continue
+            if ".." in name or name.startswith("/") or name.startswith("\\"):
+                continue
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _record_write(path):
+    ledger = os.environ.get("FAKE_DSH_WRITES")
+    if not ledger:
+        return
+    try:
+        with open(ledger, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"vendor": "deepseek", "pid": os.getpid(),
+                                 "path": str(path)}) + "\n")
+    except OSError:
+        pass
+
+
+# I.2: write this worker's slice files (task/slices, disjoint write sets)
+# into --dir; the generic deliverable is only the fallback when the task
+# names no files, so existing whole-task tests keep their deliverable.md.
+workspace.mkdir(parents=True, exist_ok=True)
+_slice_names = _slice_file_names(task)
+for _name in _slice_names:
+    _target = workspace / _name
+    try:
+        _target.parent.mkdir(parents=True, exist_ok=True)
+        _target.write_text("# fake dsh slice %s\n" % _name, encoding="utf-8")
+        _record_write(_target)
+    except OSError:
+        pass
+if not _slice_names:
+    _target = workspace / "deliverable.md"
+    _target.write_text("# Fake deliverable\n", encoding="utf-8")
+    _record_write(_target)
 if score:
     (workspace / "QUALITY_REPORT.md").write_text(
         "# Quality report\n\n- checklist: ok\n- Final quality score: " + score + "/10\n",
@@ -508,6 +630,13 @@ def base_env(root, fake_dsh=None, sessions=None, base_url=None):
         # unit suite is not a sandbox test, so keep the OS wrapper off here as
         # well as in tests/__init__.py; sandbox tests opt in explicitly.
         "DSH_OS_SANDBOX": "0",
+        # 3.15.1 fake-realism knobs (W1-B/W1-D): default off ("") so no
+        # ambient value leaks in; tests opt in by setting a path/flag.
+        "FAKE_DSH_USAGE": "",
+        "FAKE_DSH_USAGE_LOG": "",
+        "FAKE_DSH_VENDOR_MARKER": "",
+        "FAKE_DSH_NONCE": "",
+        "FAKE_DSH_WRITES": "",
     }
     if fake_dsh:
         env["DSH_BIN"] = str(fake_dsh)

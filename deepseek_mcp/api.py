@@ -104,6 +104,8 @@ def redact_data(value):
 
 
 def fmt_cost(cost):
+    if isinstance(cost, str) and cost.strip().lower() == "subscription":
+        return "subscription"
     return "n/a" if cost is None else "%.6f" % float(cost)
 
 

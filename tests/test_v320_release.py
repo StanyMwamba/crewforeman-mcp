@@ -8,6 +8,7 @@ touches the real ``~/.config`` or an actual Harness installation.
 
 import json
 import tempfile
+import re
 import unittest
 from pathlib import Path
 
@@ -94,19 +95,23 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_version_is_current(self):
-        self.assertEqual(__version__, "3.15.0")
-        self.assertEqual(config.SERVER_VERSION, "3.15.0")
+        self.assertEqual(__version__, "3.15.1")
+        self.assertEqual(config.SERVER_VERSION, "3.15.1")
 
         cfg = load_config(config_path=self.root / "missing.json",
                           env=_isolated_env(self.root))
         response = server.dispatch(
             "initialize", {"protocolVersion": "2025-06-18"}, cfg=cfg)
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.1")
 
         readme = README.read_text(encoding="utf-8")
         self.assertIn("# CrewForeman", readme.splitlines()[0])
-        self.assertIn("CrewForeman 3.15.0", readme)
+        # 3.15.1: no version in prose outside the intro line.
+        readme = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
+                        readme, count=1)
+        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", readme),
+                          "README must not hard-code a version in prose")
 
         changelog = CHANGELOG.read_text(encoding="utf-8")
         self.assertIn("## 3.5.0", changelog)

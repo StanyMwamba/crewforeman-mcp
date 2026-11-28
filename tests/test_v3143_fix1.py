@@ -78,7 +78,7 @@ class ClosedHandleRetryTests(unittest.TestCase):
 
 class GateDegradedTerminalStatusTests(unittest.TestCase):
     def _degraded_run(self):
-        run = {"id": "20261112-143641-471f46", "status": "error",
+        run = {"id": "20990102-120001-abcdef", "status": "error",
                "review_status": "pending", "review_in_flight": True}
         gate = {"verdict": "error", "gate_error":
                 'session "session-060fd9bf": flush on a closed handle',

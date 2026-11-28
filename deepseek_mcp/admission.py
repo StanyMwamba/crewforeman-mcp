@@ -146,6 +146,225 @@ def normalize_dependency_policy(value):
     return policy
 
 
+# ---------------------------------------------------------------------------
+# C.2: cost admission must not double-count a job's own reservation
+# ---------------------------------------------------------------------------
+
+def drop_own_reservations(ledger, run_id, phase=None):
+    """Delete ``run_id``'s active cost reservations; return the count removed.
+
+    A re-reserve for the same run/phase must replace the earlier reservation,
+    not stack on top of it.  The live bug counted the job's own reservation in
+    ``reserved`` *and* its estimate in ``estimate`` and refused the job
+    (``ceiling 3.0 exceeded: committed=0 reserved=1.9548 estimate=1.9548``)
+    even though a single $1.9548 estimate fits the $3.0 ceiling.  Pass
+    ``phase=None`` to drop every reservation of the run.
+    """
+    run_id = str(run_id)
+    now_ts = ledger.clock()
+    with ledger._locked():
+        data = ledger.load()
+        reservations = data.get("reservations") or {}
+        active = ledger._active(reservations, now_ts)
+        doomed = [
+            key for key, item in active.items()
+            if str(item.get("run_id")) == run_id
+            and (phase is None or str(item.get("phase")) == str(phase))]
+        for key in doomed:
+            reservations.pop(key, None)
+        data["reservations"] = reservations
+        ledger._write(data)
+    return len(doomed)
+
+
+def reserve_cost(ledger, run_id, phase, estimate, ttl=None, cost_known=True,
+                 job_limit=None, daily_limit=None, spent_today=0.0, now=None,
+                 allow_overrun=False):
+    """Cost-admission reserve that never double-counts the job's own
+    reservation (C.2).
+
+    Same contract as :meth:`budget.CostLedger.reserve`, except an existing
+    reservation of this run for the same phase is replaced (deduped) first, so
+    the ceiling check sees committed spend and *other* reservations only.
+    """
+    drop_own_reservations(ledger, run_id, phase)
+    return ledger.reserve(
+        run_id, phase, estimate, ttl=ttl, cost_known=cost_known,
+        job_limit=job_limit, daily_limit=daily_limit,
+        spent_today=spent_today, now=now, allow_overrun=allow_overrun)
+
+
+# ---------------------------------------------------------------------------
+# W2-S5: per-vendor running slots wired into the admission path
+# ---------------------------------------------------------------------------
+
+# Vendor-slot objects bound by queue root.  ``AdmissionStore.release`` /
+# ``fail`` / ``reclaim`` consult this registry so a slot taken by the queue
+# lifecycle is freed on every terminal path (dispatcher claim, submit
+# fast-path, safety net, spawn failure) even when the releaser holds a
+# different store instance for the same root.  Detached workers (which build
+# a fresh store that never binds) are covered the other way: every admit
+# check reconciles the in-memory counts with the durable live-lease state
+# first (see ``_sync_vendor_slots_from_store``), so a release/reclaim from
+# any process is visible on the next admission.
+_VENDOR_SLOTS_BY_ROOT = {}
+
+
+def _live_vendor_counts(store):
+    """Live per-vendor running counts derived from durable queue state.
+
+    Counts queue items with ``status == running`` that hold a live lease
+    whose fencing token still matches the item (the same definition the
+    dispatcher claim and ``reclaim`` use for a live holder).  A released,
+    failed, cancelled or reclaimed record holds no slot however it was
+    released — with or without a fencing token, from any process — because
+    its lease is gone or its status moved on.  Never raises.
+    """
+    counts = {}
+    try:
+        names = sorted(os.listdir(store.items_dir))
+    except OSError:
+        return counts
+    try:
+        now = store._now_val()
+    except Exception:
+        return counts
+    for name in names:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        try:
+            item = store._read_json(os.path.join(store.items_dir, name))
+        except Exception:
+            continue
+        if not isinstance(item, dict) or item.get("status") != "running":
+            continue
+        work_id = item.get("work_id") or name[:-5]
+        try:
+            lease = store._load_lease(work_id)
+        except Exception:
+            lease = None
+        if not lease:
+            continue
+        try:
+            if not store._lease_live(lease, now):
+                continue
+        except Exception:
+            continue
+        try:
+            if int(lease.get("fencing_token") or -1) != int(
+                    item.get("fencing_token") or -1):
+                continue
+        except Exception:
+            continue
+        try:
+            vendors = _record_vendors(item)
+        except Exception:
+            vendors = []
+        for vendor in vendors:
+            try:
+                counts[vendor] = int(counts.get(vendor, 0)) + 1
+            except Exception:
+                pass
+    return counts
+
+
+def _sync_vendor_slots_from_store(slots, store):
+    """Reconcile in-memory running counts with durable live-lease state.
+
+    Called at the top of every admit check (under the queue lock), so a
+    detached completion/cancel/reclaim — which removes the lease from a
+    store that never bound the slots object — frees the slot on the next
+    admission instead of leaking it in memory forever.  Never raises.
+    """
+    if slots is None or store is None:
+        return slots
+    try:
+        live = _live_vendor_counts(store)
+    except Exception:
+        return slots
+    try:
+        running = getattr(slots, "_running", None)
+        if isinstance(running, dict):
+            running.clear()
+            running.update(live)
+    except Exception:
+        pass
+    return slots
+
+
+def _record_vendors(record):
+    """Distinct normalized vendors of a queue record (primary + mixed team).
+
+    Reads the record's vendor keys (top level, ``pipeline`` and ``meta``
+    blocks) plus every ``workers[]`` provider/vendor entry, so a mixed
+    ``workers: [{provider: mimo}, {provider: deepseek}]`` job holds one
+    slot per vendor.  Unknown/empty resolves to ``[]`` (no slot needed,
+    pre-3.15.1 behaviour).
+    """
+    vendors = []
+    try:
+        from . import writesets as writesets_mod
+        primary = writesets_mod.record_vendor(record)
+        if primary:
+            vendors.append(primary)
+    except Exception:
+        pass
+    if isinstance(record, dict):
+        blocks = [record]
+        for key in ("pipeline", "meta"):
+            block = record.get(key)
+            if isinstance(block, dict):
+                blocks.append(block)
+        for block in blocks:
+            for name in ("vendor", "worker_vendor", "worker"):
+                value = block.get(name)
+                if value and str(value).strip():
+                    vendors.append(str(value))
+            workers = block.get("workers")
+            if isinstance(workers, list):
+                for entry in workers:
+                    if not isinstance(entry, dict):
+                        continue
+                    for name in ("provider", "vendor"):
+                        value = entry.get(name)
+                        if value and str(value).strip():
+                            vendors.append(str(value))
+    out = []
+    for raw in vendors:
+        try:
+            from . import concurrency as concurrency_mod
+            norm = concurrency_mod.normalise_vendor(raw)
+        except Exception:
+            norm = str(raw or "").strip().lower() or None
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+def admit_vendor(record, active, slots=None, cfg=None):
+    """Admission call site combining per-vendor slots with write sets (3.15.1).
+
+    Delegates to :func:`writesets.worktree_admission`: running slots are
+    tracked per vendor — a running MiMo job never blocks a dsh admission and
+    vice versa — while same-repo jobs with disjoint, confident write sets get
+    parallel worktrees whatever the vendor.  ``slots=None`` (or an
+    unresolvable vendor) skips the slot check entirely, preserving the
+    pre-3.15.1 behaviour.  When admission succeeds one slot for this vendor
+    is held; the caller must :func:`release_vendor_slot` when the job
+    finishes.
+    """
+    from . import writesets as writesets_mod
+    return writesets_mod.worktree_admission(record, active, slots=slots,
+                                            cfg=cfg)
+
+
+def release_vendor_slot(slots, record):
+    """Release the vendor slot held by :func:`admit_vendor` (True when held)."""
+    if slots is None:
+        return False
+    from . import writesets as writesets_mod
+    return bool(slots.release(writesets_mod.record_vendor(record)))
+
+
 class AdmissionStore:
     def __init__(self, root, heartbeat_seconds=30.0, lease_seconds=90.0,
                  now=None, pid_alive=None, dependency_probe=None):
@@ -330,13 +549,8 @@ class AdmissionStore:
     def _lease_live(self, lease, now=None):
         if not lease:
             return False
-        now = self._now_val() if now is None else now
-        try:
-            lease_until = float(lease.get("lease_until_ts") or 0)
-        except Exception:
-            return False
-        if now > lease_until:
-            return False
+        # Liveness follows the holder process, not the lease clock (see
+        # _should_reclaim): a quiet but alive holder still owns its slot.
         return bool(self._pid_alive(lease.get("pid")))
 
     @staticmethod
@@ -617,6 +831,9 @@ class AdmissionStore:
             if isinstance(pipeline, dict):
                 # P3.5 pipeline reservation: write-set, eligibility, slot and
                 # base-commit evidence are durable with the queue record.
+                # Vendor identity rides along so the queue lifecycle can
+                # reserve+release per-vendor running slots (a mixed-team
+                # ``workers`` list holds one slot per vendor).
                 for key in ("write_set", "write_set_source", "write_set_impl",
                             "write_set_confidence", "write_set_basis",
                             "write_set_wide",
@@ -624,7 +841,8 @@ class AdmissionStore:
                             "pipeline_eligible", "pipeline_extra",
                             "base_commit", "base_ref", "canonical_workspace",
                             "defer_next_start", "head_skip_count",
-                            "job_max_cost_usd", "install_status"):
+                            "job_max_cost_usd", "install_status",
+                            "vendor", "worker_vendor", "worker", "workers"):
                     if key in pipeline:
                         record[key] = pipeline[key]
             self._save_item(work_id, record)
@@ -877,6 +1095,23 @@ class AdmissionStore:
             self._save_item(work_id, item)
             return True
 
+    def _release_bound_vendor_slots(self, item):
+        """Free per-vendor slots held by the queue lifecycle for *item*."""
+        try:
+            slots = _VENDOR_SLOTS_BY_ROOT.get(self.root)
+        except Exception:
+            slots = None
+        if slots is None:
+            return
+        try:
+            for vendor in _record_vendors(item):
+                try:
+                    slots.release(vendor)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
     def release(self, work_id, status="done", token=None):
         work_id = self._safe_id(work_id)
         with self._lock, self._work_lock(work_id):
@@ -895,6 +1130,7 @@ class AdmissionStore:
             item["released"] = _now_iso(now)
             self._save_item(work_id, item)
             self._remove_lease(work_id)
+            self._release_bound_vendor_slots(item)
             return item
 
     def fail(self, work_id, message, status="failed", extra=None):
@@ -913,6 +1149,7 @@ class AdmissionStore:
             item["released"] = _now_iso(now)
             self._save_item(work_id, item)
             self._remove_lease(work_id)
+            self._release_bound_vendor_slots(item)
             return item
 
     def record_event(self, event_type, payload=None):
@@ -940,12 +1177,11 @@ class AdmissionStore:
         return entry
 
     def _should_reclaim(self, lease, now):
-        try:
-            lease_until = float(lease.get("lease_until_ts") or 0)
-        except Exception:
-            lease_until = 0.0
-        if now > lease_until:
-            return True
+        # Single-owner rule: a lease is reclaimed only when its holder process
+        # is gone.  An expired lease whose holder is still alive means a quiet
+        # worker (for example a long silent vendor phase), never an orphan:
+        # requeueing it would start a duplicate worker in the same workspace
+        # while the first keeps running (the 2026-11-22 runaway).
         return not self._pid_alive(lease.get("pid"))
 
     def reclaim(self):
@@ -1013,6 +1249,11 @@ class AdmissionStore:
                     })
                     self._save_item(work_id, item)
                     self._remove_lease(work_id)
+                    # A reclaimed record no longer holds a vendor slot:
+                    # free it here (same-process memory) — and the admit
+                    # path reconciles from durable state anyway, so a
+                    # reclaim observed from any process frees the slot.
+                    self._release_bound_vendor_slots(item)
                     reclaimed.append(item)
             # A crash between writing the running item and its lease leaves an
             # orphan. It is reclaimable: no live lease means no holder.
@@ -1039,6 +1280,7 @@ class AdmissionStore:
                         "reclaimed": _now_iso(self._now_val()),
                     })
                     self._save_item(work_id, item)
+                    self._release_bound_vendor_slots(item)
                     reclaimed.append(item)
             return reclaimed
 
@@ -1226,6 +1468,114 @@ class AdmissionController:
         if self.capacity is None:
             return None
         return self.capacity - len(self._base_active())
+
+    # -- per-vendor running slots (3.15.1, W2-S5 wiring) --------------------
+    def vendor_slots(self):
+        """Per-vendor running slots for the admission path (3.15.1).
+
+        A running MiMo job holds only a MiMo slot and never blocks a dsh
+        admission, and vice versa.  Built lazily from ``cfg`` via
+        :class:`concurrency.VendorSlots`; ``None`` when unavailable keeps
+        the pre-3.15.1 global-slot behaviour.  The slots object is bound
+        by queue root so :meth:`AdmissionStore.release` / ``fail`` free the
+        held slots on every terminal path.
+        """
+        slots = getattr(self, "_vendor_slots", None)
+        if slots is None:
+            try:
+                from . import concurrency as concurrency_mod
+                slots = concurrency_mod.VendorSlots(cfg=self.cfg)
+            except Exception:
+                return None
+            self._vendor_slots = slots
+        try:
+            _VENDOR_SLOTS_BY_ROOT[str(self.store.root)] = slots
+        except Exception:
+            pass
+        return slots
+
+    def _vendor_admits(self, record):
+        """True when every vendor of *record* has a free running slot."""
+        slots = self.vendor_slots()
+        if slots is None:
+            return True
+        vendors = _record_vendors(record)
+        if not vendors:
+            return True
+        # Reconcile with durable live-lease state first: a detached
+        # completion/cancel (any token) or reclaim frees the slot on disk,
+        # and the in-memory count would otherwise leak it forever.
+        _sync_vendor_slots_from_store(slots, self.store)
+        for vendor in vendors:
+            try:
+                if not slots.can_admit(vendor):
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def _take_vendor_slots(self, record):
+        """Atomically hold one running slot per vendor of *record*.
+
+        Called under the queue lock after the admission gate and before the
+        claim, so the check-and-take is one critical section.  Rolls back
+        on the first refusal and returns False (the record stays queued).
+        """
+        slots = self.vendor_slots()
+        if slots is None:
+            return True
+        vendors = _record_vendors(record)
+        if not vendors:
+            return True
+        # Same durable reconciliation as _vendor_admits (see above): the
+        # check-and-take runs under the queue lock, so the live-lease scan
+        # is atomic with the claim that follows.
+        _sync_vendor_slots_from_store(slots, self.store)
+        taken = []
+        for vendor in vendors:
+            try:
+                res = slots.admit(
+                    vendor, run_id=(record or {}).get("run_id"))
+            except Exception:
+                res = {"admit": False}
+            if not (res or {}).get("admit"):
+                for done in taken:
+                    try:
+                        slots.release(done)
+                    except Exception:
+                        pass
+                return False
+            taken.append(vendor)
+        return True
+
+    def _release_vendor_slots(self, record):
+        """Give back slots taken by :meth:`_take_vendor_slots` (lost races)."""
+        slots = self.vendor_slots()
+        if slots is None:
+            return
+        for vendor in _record_vendors(record):
+            try:
+                slots.release(vendor)
+            except Exception:
+                pass
+
+    def admit_vendor(self, record, active=None):
+        """Admission call site: per-vendor slots + worktree decision.
+
+        See :func:`admit_vendor`.  On success one slot for this vendor is
+        held; release it with :meth:`release_vendor`.
+        """
+        if active is None:
+            try:
+                active = self.store.active()
+            except Exception:
+                active = []
+        return admit_vendor(record, active, slots=self.vendor_slots(),
+                            cfg=self.cfg)
+
+    def release_vendor(self, record):
+        """Release the vendor slot held by :meth:`admit_vendor`."""
+        return release_vendor_slot(self.vendor_slots(), record)
 
     def _reviewing(self, record):
         probe = self.review_probe
@@ -1547,7 +1897,23 @@ class AdmissionController:
     def _parallel_decision(self, record, active):
         try:
             from . import writesets as writesets_mod
-            return writesets_mod.parallel_decision(record, active, self.cfg)
+            result = writesets_mod.worktree_admission(
+                record, active, slots=None, cfg=self.cfg)
+            decision = dict(result.get("worktree") or {})
+            # W2-S5: per-vendor running slots also gate the start decision
+            # (check-only here; the queue lifecycle holds/releases through
+            # _take_vendor_slots and the store release/fail hooks, and the
+            # admit_vendor / release_vendor pair stays for direct callers).
+            # An unknown vendor keeps pre-3.15.1 behaviour.
+            slots = self.vendor_slots()
+            if slots is not None:
+                _sync_vendor_slots_from_store(slots, self.store)
+                vendor = (result.get("vendor")
+                          or writesets_mod.record_vendor(record))
+                if vendor and not slots.can_admit(vendor):
+                    decision["parallel"] = False
+                    decision["reason"] = "vendor_slots_full"
+            return decision
         except Exception:
             return {"parallel": False, "reason": "decision_error"}
 
@@ -1569,6 +1935,11 @@ class AdmissionController:
 
     def _may_start(self, record):
         if not self._dependency_ready(record):
+            return False
+        # Per-vendor running slots gate every start: a job whose vendor
+        # slots are full waits even when a base slot is free.  Unknown
+        # vendors keep the pre-3.15.1 behaviour.
+        if not self._vendor_admits(record):
             return False
         if self.capacity is None:
             return True
@@ -1701,8 +2072,16 @@ class AdmissionController:
                     queue = self.store.pending()
                     if queue and str(queue[0].get("work_id")) != str(work_id):
                         can_claim = False
+                if can_claim and not self._take_vendor_slots(record):
+                    # Vendor slots filled between the gate and the claim:
+                    # stay queued; the release hook frees slots on finish.
+                    can_claim = False
                 if can_claim:
                     claimed = self.store.claim(work_id, extra=is_extra)
+                    if claimed is None:
+                        # Lost the claim race after taking slots: give the
+                        # slots back so they are not leaked.
+                        self._release_vendor_slots(record)
                 else:
                     claimed = None
                 if claimed is not None:
@@ -1759,10 +2138,13 @@ class AdmissionController:
                     break
                 if not self._may_start(rec):
                     continue
+                if not self._take_vendor_slots(rec):
+                    continue
                 work_id = rec.get("work_id")
                 claimed = self.store.claim(
                     work_id, extra=self._pipeline_extra_allowed(rec))
                 if claimed is None:
+                    self._release_vendor_slots(rec)
                     continue
                 started.append(claimed)
                 progressed = True
@@ -1843,9 +2225,12 @@ class AdmissionController:
                 break
             if candidate is None:
                 return None
+            if not self._take_vendor_slots(candidate):
+                return None
             work_id = candidate.get("work_id")
             claimed = self.store.claim(work_id)
             if claimed is None:
+                self._release_vendor_slots(candidate)
                 return None
             payload = {
                 "work_id": work_id,

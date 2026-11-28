@@ -809,10 +809,12 @@ class BudgetCheckpointPhaseTests(Base):
         cfg = self._cfg(env)
         original = harness._cost_admit
 
-        def admit(run, cfg, ledger, phase, agents, limit, job):
+        def admit(run, cfg, ledger, phase, agents, limit, job,
+                  model=None, prices=None, estimate=None):
             if str(phase) == "reviewer":
                 return {"error": "daily limit reached"}
-            return original(run, cfg, ledger, phase, agents, limit, job)
+            return original(run, cfg, ledger, phase, agents, limit, job,
+                            model=model, prices=prices, estimate=estimate)
 
         args = {"prompt": "Write a report", "subagents": 0,
                 "quality": True, "quality_rounds": 1,

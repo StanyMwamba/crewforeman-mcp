@@ -119,6 +119,17 @@ workspace = Path(flags.get("--dir") or os.getcwd())
 task = positional[1] if len(positional) > 1 else (
     positional[0] if positional else "")
 
+if positional and positional[0] == "session":
+    # `mimo session list --format json` (resume validation): the real CLI
+    # prints a JSON array of {"id": ...} session records.  The registry is
+    # FAKE_MIMO_KNOWN_SESSIONS (comma-separated); the CLI's list is only
+    # top-level (lead) sessions, never subagent/child ids.
+    known = [item for item in
+             (os.environ.get("FAKE_MIMO_KNOWN_SESSIONS") or "").split(",")
+             if item]
+    print(json.dumps([{"id": item} for item in known]), flush=True)
+    sys.exit(0)
+
 if positional and positional[0] == "serve":
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     host = flags.get("--hostname") or "127.0.0.1"
@@ -713,6 +724,7 @@ class MimoWorkerCase(unittest.TestCase):
         self.assertGreaterEqual(len(lines), 3)
 
     def test_execute_session_resume_passes_dash_s(self):
+        self.setenv(FAKE_MIMO_KNOWN_SESSIONS="sess-42")
         result = mimo_worker.execute(
             self.cfg(), self.workspace, "resume me",
             session_id="sess-42", timeout=15)
@@ -731,7 +743,7 @@ class MimoWorkerCase(unittest.TestCase):
     def test_execute_session_fallback_to_dash_s(self):
         # Legacy stream with no session id anywhere: transport_session_id
         # falls back to the `-s` value so resume keeps working.
-        self.setenv(FAKE_MIMO_MODE="legacy")
+        self.setenv(FAKE_MIMO_MODE="legacy", FAKE_MIMO_KNOWN_SESSIONS="sess-legacy-1")
         result = mimo_worker.execute(
             self.cfg(), self.workspace, "resume legacy",
             session_id="sess-legacy-1", timeout=15)

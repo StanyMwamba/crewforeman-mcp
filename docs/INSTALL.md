@@ -87,9 +87,7 @@ or a venv; a bare `python3 -m pip install .` may refuse with
 The Linux file-write boundary is Landlock, applied by an unprivileged launcher.
 It needs Ubuntu 24.04 or newer with kernel 6.2+ (Landlock ABI 3) and enabled
 Landlock support. There is no extra install step, no root and no `sudo`: the
-launcher restricts itself and then executes `dsh`. Kernel ABI 1-2 runs in
-degraded mode and does not claim truncate protection; `os_sandbox=require`
-refuses to start instead. Network is not restricted. CI proves this boundary
+launcher restricts itself and then executes `dsh`. With `linux_sandbox: "landlock"` an ABI 1-2 kernel runs degraded and does not claim truncate protection; the default `auto` falls back to `bwrap`, else the run is `UNSANDBOXED`. `os_sandbox` `require` is a cross-platform mode (not a Linux feature) that refuses to start instead. Network is not restricted. CI proves this boundary
 on `ubuntu-24.04`: the workflow pins that runner because `ubuntu-latest` is
 Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build.
 
@@ -199,8 +197,7 @@ record, checkpoint or trace, and the generated provider/model overlay carries
 - `MOONSHOT_API_KEY` - Kimi/Moonshot; some setups name it `KIMI_API_KEY`.
   Use whichever name your provider entry puts in `api_key_env`.
 - `OPENAI_API_KEY` - OpenAI models.
-- `MIMO_API_KEY` - the MiMo Code `xiaomi` provider when its key is not
-  already stored by `mimo providers login`.
+- `MIMO_API_KEY` - optional fallback for the MiMo Code `xiaomi` provider, read only when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Token Plan `tp-` keys are UNTESTED with `mimo`; `mimo providers login` is the verified instruction and this project documents no key formats or base URLs. Optional `mimo serve` mode starts a loopback-only server bound to 127.0.0.1 with a per-server password (`MIMOCODE_SERVER_PASSWORD`); the connector itself is stdio-only and opens no port.
 
 Add only the variables for vendors you actually use. If you run jobs through
 the Harness, its credentials file normally already holds them, so you can
@@ -405,9 +402,10 @@ crosscheck checker crew (see [TEAMS.md](TEAMS.md),
 Each MiMo child runs under a per-run `mimocode.jsonc` generated from the
 sandbox preset (read-only reviewers cannot edit or run mutating commands);
 `--dangerously-skip-permissions` is never passed unless the documented
-`mimo_skip_permissions` opt-in is set. Permissions, concurrency detection
-(`workflow.maxConcurrentAgents`) and MiMo pricing are documented in
-[OPERATIONS.md](OPERATIONS.md); known limits are in
+`mimo_skip_permissions` opt-in is set. Login, routing, permissions,
+concurrency detection (`workflow.maxConcurrentAgents`), MiMo pricing and
+the OS sandbox state (`mimo_os_sandbox`) are documented in
+[MIMO.md](MIMO.md) and [OPERATIONS.md](OPERATIONS.md); known limits are in
 [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Troubleshooting
