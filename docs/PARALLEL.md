@@ -106,6 +106,77 @@ MiMo children are not sized by the Harness probe: their ceiling is
 `min(16, 2 x CPU cores)`), with limit backoff recorded - see
 [OPERATIONS.md](OPERATIONS.md).
 
+## Parallel MiMo + dsh (3.15.1)
+
+3.15.1 runs both vendors at once, on top of the write-set rules above.
+MiMo Code (`mimo`) and DeepSeek Harness (`dsh`) are equal workers; each is
+documented in [MIMO.md](MIMO.md) and [OPERATIONS.md](OPERATIONS.md).
+
+### Per-vendor running slots
+
+MiMo and `dsh` jobs draw from separate running-slot budgets: a running MiMo
+job never blocks a `dsh` job and a running `dsh` job never blocks a MiMo
+job. Each vendor is capped only by its own detected limit - MiMo's
+`workflow.maxConcurrentAgents` (MiMo's documented default is min(16, 2 x
+CPU cores) when unset; see [MIMO.md](MIMO.md)), `dsh`'s detected agent
+limit - with overrides `mimo_max_concurrent_agents` and
+`dsh_max_concurrent_agents`. Same-vendor caps still apply unchanged, and
+limit backoff is tracked per vendor.
+
+### Cross-vendor parallel worktrees
+
+Same-repo jobs with disjoint write sets run in parallel git worktrees
+whatever the vendor: a MiMo job and a `dsh` job in one repo follow the same
+admission table as two jobs from one vendor - confidence, overlap and
+serial-peer checks, diff containment, and re-integration all behave exactly
+as described above. The write-set decision itself stays vendor-blind.
+
+### Mixed-team jobs (`workers`)
+
+`workers` splits one job's team across vendors, which run simultaneously on
+disjoint `PLAN.json` slices:
+
+```json
+{"workers": [{"provider": "mimo", "agents": 8},
+             {"provider": "deepseek", "agents": 8}]}
+```
+
+Each entry is `{"provider": ..., "agents": ...}` and nothing else. Providers
+are alias-normalised (`mimo`/`xiaomi` to `mimo`; `deepseek`/`dsh`/`harness`
+to `deepseek`; `muse`/`muse_code`/`muse-code`/`meta` to `muse`;
+`codex` to `codex`); each vendor may appear once and `agents` is a
+non-negative integer. Every phase (planner, builder, crews, finisher,
+rescue, revision, crosscheck) runs the selected worker: there is no
+silent fallback to another vendor, and builder quarantine is tracked per
+vendor. A job without `workers` is the unchanged single-vendor job. Slices
+are distributed round-robin so the two vendor groups never touch the same
+write set. Crosscheck runs inside each vendor environment at the same time:
+MiMo crews build and cross-check the MiMo parts and `dsh` crews build and
+cross-check the `dsh` parts, a checker never leaving its own vendor (see
+[CROSSCHECK.md](CROSSCHECK.md)). Then ONE independent final review covers
+the combined result - the configured reviewer, never switched per file;
+a cross-vendor final review is an explicit configuration choice.
+
+### Dual-vendor lifecycle
+
+Status shows each worker's vendor, agent count and last tool (persisted
+durably while workers run, so `crewforeman_status` exposes
+`workers_status` / `worker_resume` / `unfinished_slices` mid-run, not
+only after the join). Cancel stops both process trees. Resume restores
+each unfinished worker with its ORIGINAL slice assignment and its own
+checkpoint/session (MiMo resumes with `-s <session>`); finished workers
+are dropped, so an unfinished slice never changes vendor and no worker
+is ever left empty. One failing worker
+does not kill the other: the combined status is `partial` when at least one
+vendor succeeded and `error` only when every vendor failed; the surviving
+vendor keeps its slice.
+
+### Per-vendor usage and cost
+
+Run records and status carry per-vendor token and cost rows (MiMo priced
+from MiMo tables, `dsh` from its own); concurrency limits and backoff are
+tracked per vendor.
+
 ## Troubleshooting
 
 - Job stayed serial: inspect `pipeline.unavailable_reason` or

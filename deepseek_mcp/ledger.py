@@ -34,7 +34,7 @@ def _entry(run):
     return {
         "date": created or today_key(),
         "run_id": run.get("id"),
-        "cost": None if cost is None else round(float(cost), 6),
+        "cost": None if cost is None else round((0.0 if str(cost).strip().lower() == "subscription" else float(cost)), 6),
     }
 
 

@@ -59,7 +59,7 @@ class HarnessRoutingParamsTests(unittest.TestCase):
     def test_no_sibling_tool_exposes_crosscheck_crew_params(self):
         response = server.dispatch("tools/list", cfg=self.cfg())
         for tool in response["result"]["tools"]:
-            if tool["name"] == "harness_deepseek":
+            if tool["name"] in ("harness_deepseek", "crewforeman"):
                 continue
             props = tool["inputSchema"].get("properties") or {}
             self.assertNotIn("crosscheck_crew_provider", props, tool["name"])

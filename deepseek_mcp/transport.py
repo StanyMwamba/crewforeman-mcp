@@ -253,7 +253,7 @@ class SdkClient:
 
     def __init__(self, dsh_bin, workspace, env=None, timeout=600.0,
                  popen_factory=None, log=None, command=None,
-                 usage_observer=None):
+                 usage_observer=None, on_spawn=None):
         self.dsh_bin = dsh_bin
         self.workspace = workspace
         self.timeout = float(timeout)
@@ -261,6 +261,10 @@ class SdkClient:
         self.log = log
         self._popen_factory = popen_factory or subprocess.Popen
         self._usage_observer = usage_observer
+        # R4A5-W2-SDK-REG: registration hook for the detached-cancel
+        # path.  The SDK child runs in its own session, so without this
+        # callback its tree is invisible to crewforeman_cancel.
+        self._on_spawn = on_spawn
         self._budget_stop_reason = None
         # ``command`` is the complete argv when the caller already wrapped it
         # (for example with the macOS Seatbelt sandbox).  The default keeps
@@ -309,6 +313,16 @@ class SdkClient:
             self._proc = self._popen_factory(self._cmd, **kwargs)
         except (OSError, ValueError) as exc:
             raise SdkUnavailable(redact("cannot start dsh: %s" % (exc,)))
+        # R4A5-W2-SDK-REG: same registration mechanism as every other
+        # spawn -- hand the live Popen to the caller's proc callback so
+        # the durable vendor registry names this tree.  Best-effort and
+        # never raises: a reporting failure must not break the run.
+        try:
+            _hook = getattr(self, "_on_spawn", None)
+            if callable(_hook) and self._proc is not None:
+                _hook(self._proc)
+        except Exception:
+            pass
         self._stdin = getattr(self._proc, "stdin", None)
         self._reader = threading.Thread(
             target=self._read_loop, name="dsh-sdk-stdout", daemon=True)
@@ -750,3 +764,44 @@ class SdkClient:
                 platforms.terminate_tree(pid, timeout=2.0)
         except (OSError, ValueError):
             pass
+
+
+# --- Transport labels (3.15.1, C.4) --------------------------------------
+# DSH runs record ``transport`` as ``headless``/``sdk``/``auto``.  MiMo Code
+# runs execute through the ``mimo`` binary, not ``dsh``, so their records must
+# say ``mimo`` — labelling them ``headless`` is a verified bug (C.4).
+# mimo_worker.py stamps its own records; these helpers are the single place
+# where status/progress/model_policy validate or render that label.
+
+DSH_TRANSPORTS = ("headless", "sdk", "auto")
+VENDOR_TRANSPORTS = ("mimo",)
+_MIMO_MARKERS = ("mimo", "xiaomi")
+
+
+def is_mimo_vendor(vendor):
+    """True when *vendor* names the MiMo Code vendor (``mimo``/``xiaomi``)."""
+    text = str(vendor or "").strip().lower()
+    return any(marker in text for marker in _MIMO_MARKERS)
+
+
+def transport_label(transport=None, vendor=None):
+    """Return the honest transport label for a run.
+
+    A MiMo vendor always yields ``"mimo"``, even when the caller passed a
+    DSH transport such as ``"headless"`` — the vendor decides the label.
+    """
+    if is_mimo_vendor(vendor):
+        return "mimo"
+    text = str(transport or "").strip().lower()
+    if is_mimo_vendor(text):
+        return "mimo"
+    if text in DSH_TRANSPORTS:
+        return text
+    return text or "headless"
+
+
+def record_transport(record):
+    """Honest transport label for a run record dict (``.get``-tolerant)."""
+    if not isinstance(record, dict):
+        return "headless"
+    return transport_label(record.get("transport"), record.get("vendor"))

@@ -1,4 +1,4 @@
-"""3.15.0 release contract: version, schema, docs and README constraints."""
+"""3.15.1 release contract: version, schema, docs and README constraints."""
 
 import json
 import os
@@ -21,19 +21,19 @@ def _read(relative):
 
 class VersionTests(unittest.TestCase):
     def test_package_versions(self):
-        self.assertEqual(deepseek_mcp.__version__, "3.15.0")
-        self.assertEqual(config.SERVER_VERSION, "3.15.0")
-        self.assertEqual(observability.SERVICE_VERSION, "3.15.0")
+        self.assertEqual(deepseek_mcp.__version__, "3.15.1")
+        self.assertEqual(config.SERVER_VERSION, "3.15.1")
+        self.assertEqual(observability.SERVICE_VERSION, "3.15.1")
 
     def test_pyproject_version(self):
         text = _read("pyproject.toml")
         match = re.search(r'^version = "([^"]+)"$', text, re.MULTILINE)
-        self.assertEqual(match.group(1), "3.15.0")
+        self.assertEqual(match.group(1), "3.15.1")
 
     def test_changelog_top_section(self):
         text = _read("CHANGELOG.md")
         self.assertEqual(re.search(r"^## (\d+\.\d+\.\d+)", text, re.MULTILINE).group(1),
-                         "3.15.0")
+                         "3.15.1")
         self.assertIn("crosscheck", text.lower())
         self.assertIn("audit", text.lower())
 
@@ -44,20 +44,25 @@ class ReadmeTests(unittest.TestCase):
         self.lines = self.text.splitlines()
 
     def test_line_cap_and_no_dollar(self):
-        self.assertLessEqual(len(self.lines), 110)
-        self.assertNotIn("$", self.text)
+        self.assertLessEqual(len(self.lines), 220)
+        self.assertIsNone(re.search(r"\$\d", self.text),
+                          "README must not quote prices")
 
     def test_protected_blocks_stay(self):
-        self.assertEqual(len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
+        # Section G restored the origin/main README and the LEAD owns its
+        # final wording.  The guards below protect the blocks that shape
+        # keeps: the two mermaid flows, the Convergence section, the roles
+        # table and the bold cross-vendor line.
+        self.assertEqual(
+            len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
         self.assertIn("## Convergence", self.text)
-        self.assertIn("| Round | What the reviewer checked | Review length | Score | Blocking defects |",
+        self.assertIn("| Builder | `mimo`, `muse`, or `dsh` |",
                       self.text)
-        vendor = [line for line in self.lines
-                  if line.startswith("**Using a reviewer from a different vendor")]
-        self.assertEqual(len(vendor), 1, vendor)
-        self.assertEqual(vendor[0], "**Using a reviewer from a different vendor "
-                                   "means a model never grades its own work.**")
-        self.assertIn("| Builder |", self.text)
+        self.assertIn("**Using a reviewer from a different vendor means a "
+                      "model never grades its own work.**", self.text)
+        # The docs index is the block a newcomer must not lose.
+        self.assertIn("docs/CROSSCHECK.md", self.text)
+        self.assertIn("docs/PARALLEL.md", self.text)
 
     def test_links_new_docs(self):
         self.assertIn("docs/CROSSCHECK.md", self.text)

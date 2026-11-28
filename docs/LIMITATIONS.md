@@ -16,9 +16,7 @@ red, or a claim has not been run yet, the claim is narrowed, never widened.
   unprivileged launcher when the kernel reports Landlock ABI 3 or newer. The
   same file-write, rename and delete claims apply, and the boundary suite runs
   on `ubuntu-24.04` (CI pins that runner because `ubuntu-latest` is Ubuntu
-  26.04, where `actions/setup-python` has no Python 3.9 build). ABI 1-2 hosts
-  run in degraded mode and say so; the run does
-  not claim the truncate protection it cannot provide. Network access is not
+  26.04, where `actions/setup-python` has no Python 3.9 build). With `linux_sandbox` set to `landlock`, ABI 1-2 kernels run degraded and do not claim the truncate protection they cannot provide; the default `auto` falls back to `bwrap`, else the run is `UNSANDBOXED`. Network access is not
   restricted.
 - **Windows:** CrewForeman runs builders with a write-restricted token and an
   ACE for the restricting SID on the workspace and its temp directory. The
@@ -125,11 +123,7 @@ red, or a claim has not been run yet, the claim is narrowed, never widened.
   workspace path (it is the path on the remote server when attaching).
   Attached runs speak the same JSONL event stream as a direct run
   (verified).
-- **`mimocode.jsonc` is MiMo's permission system, not an OS sandbox.** The
-  permission map - delivered via `MIMOCODE_CONFIG_CONTENT` in the child (or
-  server) environment, never written into the workspace - scopes what the
-  MiMo worker may do inside its own rules; the OS file-write boundary
-  (Seatbelt / Landlock / restricted token) is a separate layer described
+- **`mimocode.jsonc` is MiMo's permission system, not an OS sandbox. Since 3.15.1 the connector wraps `mimo` in the same OS boundary used for `dsh` when `os_sandbox` is enabled (Seatbelt / Landlock / write-restricted token); the permission rules stay a second layer, and the run record reports the real state of both layers - never an enforced boundary that was not applied.
   under Platform boundaries. The skip-permissions opt-in disables even the
   MiMo-side checks and is dangerous. In attach mode one server is bound to
   one preset; a mismatched attach is refused.
@@ -152,7 +146,7 @@ red, or a claim has not been run yet, the claim is narrowed, never widened.
 | Traces | Export is optional and best effort. A broken OTLP/Langfuse endpoint is logged; it never fails the run. | Traces and timelines remain on disk under the state directory. |
 | Retention | Cleanup is off by default (`retention_days=0`) and never removes the newest `keep_runs`/`keep_jobs`. | Use `deepseek_maintenance` with `dry_run` first. |
 | Browser | `take_screenshot` needs an installed Chrome/Edge or an OS screenshot helper and, on macOS, Screen Recording permission. | Returns `unsupported` with the missing dependency; it does not install anything. |
-| Transport | The server is local stdio only. There is no network listener, authentication layer or multi-user mode. | Run one server process per client; use the client's own access control. |
+| Transport | The connector itself is stdio-only and opens no port; optional `mimo serve` mode starts a loopback-only server bound to 127.0.0.1 with a per-server password (`MIMOCODE_SERVER_PASSWORD`). There is no authentication layer or multi-user mode. | Run one server process per client; use the client's own access control. |
 | Keys | The server reads `DEEPSEEK_API_KEY` from its environment and never writes it to run records. | Configure the key in the MCP client's `env` block, not in prompts. |
 
 - MiMo Code 0.1.17 itself adds a `"$schema"` key to an existing project `mimocode.jsonc` when it loads it (observed with plain `mimo debug config`). CrewForeman never writes that file; the settings are kept, only the key is added by the CLI.

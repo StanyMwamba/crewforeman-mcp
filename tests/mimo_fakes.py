@@ -128,8 +128,11 @@ event: ``"write probe done"``.
 State capture: every run/serve records a ``mimocode_config_env`` summary in
 ``FAKE_MIMO_STATE`` -- ``{"present": true/false, "edit":
 "allow"|"deny"|null, "bash": <the map or string or null>}`` (presence and
-resolved rules ONLY; the full env value is never dumped).
-``password_env`` recording is unchanged.
+resolved rules ONLY; the full env value is never dumped) -- plus
+``auto_approve_delete_env: true`` when ``MIMOCODE_AUTO_APPROVE_DELETE`` is
+set in the child env (presence only; the real CLI inherits its env and the
+variable makes it approve deletes, so the worker must gate it on a wrapped
+child).  ``password_env`` recording is unchanged.
 
 Streams are generated FROM the recorded fixture files in
 ``tests/fixtures/mimo/`` (baked into the generated script at
@@ -394,6 +397,7 @@ VALUE_FLAGS = {
     "--format": "format", "--dir": "dir", "-m": "model", "--model": "model",
     "--variant": "variant", "-s": "session", "--session": "session",
     "--attach": "attach", "--hostname": "hostname", "--port": "port",
+    "-f": "prompt_file", "--file": "prompt_file",
 }
 BOOL_FLAGS = {"--dangerously-skip-permissions": "skip_permissions",
               "--yolo": "skip_permissions"}
@@ -438,10 +442,20 @@ def parse_cli(argv):
                 opts["task"] = positionals[1]
         else:
             opts["task"] = positionals[0]
+    if not opts.get("task") and opts.get("prompt_file"):
+        # Long prompts arrive via -f/--file (the real CLI reads the
+        # file); resolve it so slice simulation sees the real task.
+        try:
+            with open(opts["prompt_file"], "r", encoding="utf-8",
+                      errors="replace") as handle:
+                opts["task"] = handle.read(65536)
+        except OSError:
+            pass
     return opts
 
 
 def emit(payload):
+    _account_usage(payload)
     try:
         print(json.dumps(payload), flush=True)
     except (BrokenPipeError, OSError):
@@ -450,9 +464,79 @@ def emit(payload):
 
 def emit_raw(line):
     try:
+        _account_usage(json.loads(line))
+    except Exception:
+        pass
+    try:
         print(line, flush=True)
     except (BrokenPipeError, OSError):
         sys.exit(0)
+
+
+# ---- 3.15.1 fake-realism (I.1-I.4): argv capture, per-run usage, tree mode.
+USAGE = {"tokens_in": 0, "tokens_out": 0, "estimated_cost_usd": 0.0}
+_USAGE_ARMED = False
+
+
+def run_seed():
+    """Per-run seed so usage numbers are never run-invariant (I.3)."""
+    import hashlib
+    raw = (os.environ.get("FAKE_MIMO_NONCE") or "") + str(os.getpid())
+    return int(hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6], 16)
+
+
+def _account_usage(event):
+    """Accumulate step-finish part.tokens/part.cost (the real CLI's usage)."""
+    if not isinstance(event, dict):
+        return
+    part = event.get("part")
+    if not isinstance(part, dict):
+        return
+    if event.get("type") != "step_finish" and part.get("type") != "step-finish":
+        return
+    tokens = part.get("tokens") or {}
+    # Mirrors mimo_worker's aggregation: tokens_in = input, tokens_out =
+    # output (cache read/write and reasoning are tracked separately there).
+    USAGE["tokens_in"] += int(tokens.get("input") or 0)
+    USAGE["tokens_out"] += int(tokens.get("output") or 0)
+    USAGE["estimated_cost_usd"] = round(
+        USAGE["estimated_cost_usd"] + float(part.get("cost") or 0.0), 6)
+
+
+def record_argv():
+    """I.1: append this invocation's argv (JSONL; argv[0] = launched binary)."""
+    target = os.environ.get("FAKE_MIMO_ARGV")
+    if not target:
+        return
+    try:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(sys.argv) + "\n")
+    except OSError:
+        pass
+
+
+def record_usage():
+    """I.3: per-vendor usage ledger (JSONL; one record per invocation)."""
+    if not _USAGE_ARMED:
+        return
+    record = {"vendor": "mimo", "pid": os.getpid(),
+              "tokens_in": USAGE["tokens_in"],
+              "tokens_out": USAGE["tokens_out"],
+              "estimated_cost_usd": USAGE["estimated_cost_usd"],
+              "cost_usd": USAGE["estimated_cost_usd"],
+              "ended_ms": int(time.time() * 1000)}
+    line = json.dumps(record) + "\n"
+    written = set()
+    for name in ("FAKE_MIMO_USAGE", "FAKE_MIMO_USAGE_LOG"):
+        target = os.environ.get(name)
+        if not target or target in written:
+            continue
+        written.add(target)
+        try:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError:
+            pass
 
 
 def default_session():
@@ -461,6 +545,33 @@ def default_session():
         return json.loads(RUN_EVENTS[0]).get("sessionID") or "ses_fake_mimo"
     except Exception:
         return "ses_fake_mimo"
+
+
+def _rescale_usage(event):
+    """Rescale replayed fixture usage by the per-run seed (FAKE_MIMO_NONCE).
+
+    Without the nonce the ok stream stays fixture-verbatim (the recording's
+    exact tokens/costs); with it the numbers become run-unique so invented
+    aggregates are detectable (I.3).
+    """
+    part = event.get("part")
+    if not isinstance(part, dict):
+        return
+    if event.get("type") != "step_finish" and part.get("type") != "step-finish":
+        return
+    factor = 1 + run_seed() % 7
+    tokens = part.get("tokens")
+    if isinstance(tokens, dict):
+        for key in ("input", "output", "reasoning", "total"):
+            if isinstance(tokens.get(key), int):
+                tokens[key] = tokens[key] * factor
+        cache = tokens.get("cache")
+        if isinstance(cache, dict):
+            for key in ("read", "write"):
+                if isinstance(cache.get(key), int):
+                    cache[key] = cache[key] * factor
+    if isinstance(part.get("cost"), (int, float)):
+        part["cost"] = round(part["cost"] * factor, 6)
 
 
 def replay(lines, session=None, summary=None):
@@ -472,14 +583,19 @@ def replay(lines, session=None, summary=None):
     to error status (rest verbatim).  Lines needing no change are printed
     byte-identically.
     """
+    rescale = bool(os.environ.get("FAKE_MIMO_NONCE")
+                   or os.environ.get("FAKE_MIMO_USAGE")
+                   or os.environ.get("FAKE_MIMO_USAGE_LOG"))
     for raw in lines:
         event = None
-        if session or summary:
+        if session or summary or rescale:
             try:
                 event = json.loads(raw)
             except Exception:
                 event = None
         if isinstance(event, dict):
+            if rescale:
+                _rescale_usage(event)
             flipped = apply_permission(event, summary)
             if session:
                 if "sessionID" in event:
@@ -487,7 +603,7 @@ def replay(lines, session=None, summary=None):
                 part = event.get("part")
                 if isinstance(part, dict) and "sessionID" in part:
                     part["sessionID"] = session
-            if flipped or session:
+            if flipped or session or rescale:
                 emit(event)
                 continue
         emit_raw(raw)
@@ -516,11 +632,15 @@ def step_start_event(session, seq):
 
 
 def step_tokens(step):
-    """Synthetic per-step usage; total always equals the parts' sum."""
-    input_t = 60 + 10 * step
-    output_t = 30 + 8 * step
-    reasoning_t = 5 + step
-    cache_read = 15 + 5 * step
+    """Synthetic per-step usage; total always equals the parts' sum.
+
+    Scaled by a per-run seed so the numbers vary per run (I.3).
+    """
+    scale = 1 + run_seed() % 5
+    input_t = (60 + 10 * step) * scale
+    output_t = (30 + 8 * step) * scale
+    reasoning_t = (5 + step) * scale
+    cache_read = (15 + 5 * step) * scale
     cache_write = 0
     return {"total": input_t + output_t + reasoning_t + cache_read + cache_write,
             "input": input_t, "output": output_t, "reasoning": reasoning_t,
@@ -534,7 +654,7 @@ def step_finish_event(step, reason, session, seq):
                      "messageID": "msg_fake_%06d" % seq,
                      "sessionID": session, "type": "step-finish",
                      "tokens": step_tokens(step),
-                     "cost": round(0.001 * step, 6)}}
+                     "cost": round(0.001 * step * (1 + run_seed() % 7), 6)}}
 
 
 def tool_event(tool, tool_input, output, title, session, seq):
@@ -644,6 +764,123 @@ def run_write_probe(opts, summary):
     emit(text_event("write probe done", session, 2))
 
 
+def slice_file_names(task):
+    """Output files this worker's slice names (WRITE_FILE: / writes: lists)."""
+    names = []
+    for line in (task or "").splitlines():
+        if "WRITE_FILE:" in line:
+            tail = line.split("WRITE_FILE:", 1)[1]
+        else:
+            idx = line.find("writes:")
+            if idx < 0:
+                continue
+            tail = line[idx + len("writes:"):].replace(")", " ")
+        for piece in tail.split(","):
+            name = piece.strip().strip("`'\"")
+            if not name or " " in name or name.startswith("-"):
+                continue
+            if ".." in name or name.startswith("/") or name.startswith("\\"):
+                continue
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def write_slice_files(opts):
+    """I.2: materialise this worker's slice files (disjoint write sets)."""
+    names = slice_file_names(opts.get("task") or "")
+    if not names:
+        return
+    workspace = Path(opts["dir"] or os.getcwd())
+    ledger = os.environ.get("FAKE_MIMO_WRITES")
+    for name in names:
+        target = workspace / name
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# fake mimo slice %s\n" % name, encoding="utf-8")
+        except OSError:
+            continue
+        if ledger:
+            try:
+                with open(ledger, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(
+                        {"vendor": "mimo", "pid": os.getpid(),
+                         "path": str(target)}) + "\n")
+            except OSError:
+                pass
+
+
+def spawn_tree_grandchild(opts):
+    """I.4: detached grandchild (own process group) that outlives this fake.
+
+    Real ``mimo run`` is a node wrapper + vendor binary; the vendor binary
+    can land in its own process group, so a group-only kill misses it.  The
+    grandchild sleeps stubbornly (ignores SIGTERM) and is only reaped by a
+    true tree kill.
+    """
+    import subprocess
+    stubborn = (
+        "import os, signal, time\n"
+        "try:\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "try:\n"
+        "    os.setsid()\n"
+        "except Exception:\n"
+        "    pass\n"
+        "time.sleep(120)\n"
+    )
+    kwargs = {"start_new_session": True} if os.name != "nt" else {}
+    # stdio to DEVNULL: the grandchild must not hold the fake's stdout pipe
+    # open (readers would block until the tree kill reaps it).
+    grandchild = subprocess.Popen([sys.executable, "-c", stubborn],
+                                  stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, **kwargs)
+    # Reaped-by-design: the tree kill is what the tests exercise.
+    grandchild.returncode = 0
+    paths = [p for p in (os.environ.get("FAKE_MIMO_GRANDCHILD_PIDFILE"),
+                         os.environ.get("FAKE_MIMO_GRANDCHILD_PID")) if p]
+    if not paths:
+        paths = [str(Path(opts["dir"] or os.getcwd()) / "grandchild.pid")]
+    for path in paths:
+        try:
+            Path(path).write_text(str(grandchild.pid), encoding="utf-8")
+        except OSError:
+            pass
+    try:
+        pgid = os.getpgid(grandchild.pid)
+    except OSError:
+        pgid = grandchild.pid
+    path = state_path(opts)
+    state = load_state(path)
+    state["tree"] = {"parent_pid": os.getpid(),
+                     "grandchild_pid": grandchild.pid,
+                     "grandchild_pgid": pgid}
+    save_state(path, state)
+    return grandchild
+
+
+def run_tree(opts):
+    """tree mode: spawn the escaping grandchild, stream, then exit normally.
+
+    The fake itself may exit; the grandchild persists until a tree kill.
+    """
+    spawn_tree_grandchild(opts)
+    session = opts.get("session") or default_session()
+    emit(text_event("tree worker running", session, 1))
+    duration = 30.0
+    raw = os.environ.get("FAKE_MIMO_SLEEP")
+    if raw:
+        try:
+            duration = float(raw)
+        except ValueError:
+            duration = 30.0
+    time.sleep(duration)
+    sys.exit(0)
+
+
 def maybe_session_record(opts):
     sessions = os.environ.get("FAKE_MIMO_SESSIONS")
     if not sessions:
@@ -664,6 +901,13 @@ def maybe_session_record(opts):
 
 def run_serve(opts):
     from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    # W1-C: serve/attach spawns the same escaping grandchild when asked, so
+    # serve cancel must tree-kill too (I.4).
+    if (os.environ.get("FAKE_MIMO_SERVE_MODE") == "tree"
+            or os.environ.get("FAKE_MIMO_MODE") == "tree"
+            or DEFAULT_MODE == "tree"):
+        spawn_tree_grandchild(opts)
 
     host = (opts.get("hostname") or os.environ.get("FAKE_MIMO_SERVE_HOST")
             or "127.0.0.1")
@@ -809,14 +1053,48 @@ def record_config_env(opts, summary):
     save_state(path, state)
 
 
+def record_auto_approve_env(opts):
+    """Record MIMOCODE_AUTO_APPROVE_DELETE presence; never its value.
+
+    Real ``mimo`` (serve and run alike) inherits its environment, and
+    ``MIMOCODE_AUTO_APPROVE_DELETE=1`` makes it approve deletes -- the
+    worker may set it only inside an enforced OS sandbox (BRIEF 3.15.1 H
+    item 1).  The fake records presence so tests can assert the worker
+    gated it: set when the child is wrapped, absent otherwise (including
+    when the parent environment had it set, which the worker must strip).
+    """
+    path = state_path(opts)
+    state = load_state(path)
+    if os.environ.get("MIMOCODE_AUTO_APPROVE_DELETE"):
+        state["auto_approve_delete_env"] = True
+    else:
+        state.pop("auto_approve_delete_env", None)
+    save_state(path, state)
+
+
 def main():
     opts = parse_cli(sys.argv)
-    if os.environ.get("FAKE_MIMO_ARGV"):
-        try:
-            Path(os.environ["FAKE_MIMO_ARGV"]).write_text(
-                json.dumps(sys.argv), encoding="utf-8")
-        except OSError:
-            pass
+    record_argv()
+    if os.environ.get("FAKE_MIMO_VENDOR_MARKER"):
+        emit({"type": "vendor", "vendor": "mimo"})
+    # `mimo session list --format json` (resume validation): the real CLI
+    # prints a JSON array of {"id": ...} session records.  The registry is
+    # FAKE_MIMO_KNOWN_SESSIONS (comma-separated top-level/lead session ids).
+    if len(sys.argv) > 1 and sys.argv[1] == "session":
+        known = [item for item in
+                 (os.environ.get("FAKE_MIMO_KNOWN_SESSIONS") or "").split(",")
+                 if item]
+        print(json.dumps([{"id": item} for item in known]), flush=True)
+        sys.exit(0)
+    # `mimo debug paths`: the real CLI answers with name/path lines and no
+    # model traffic (mimo_worker resolves its state dirs from this).
+    if len(sys.argv) > 1 and sys.argv[1] == "debug":
+        for name, rel in (("data", "~/.local/share/mimocode"),
+                          ("state", "~/.local/state/mimocode"),
+                          ("cache", "~/.cache/mimocode"),
+                          ("config", "~/.config/mimocode")):
+            print("%s %s" % (name, os.path.expanduser(rel)), flush=True)
+        sys.exit(0)
     # Real CLI has no --host flag: it prints usage/help and exits non-zero
     # without starting a server.
     for arg in sys.argv[1:]:
@@ -830,6 +1108,16 @@ def main():
     # behaviour (absent/empty = no enforcement) and capture the summary.
     summary = config_env_summary()
     record_config_env(opts, summary)
+    # Presence (never value) of the delete auto-approve variable, for both
+    # run and serve behaviours -- the worker gates it on a wrapped child.
+    record_auto_approve_env(opts)
+    global _USAGE_ARMED
+    _USAGE_ARMED = True
+    # I.4 tree mode (env FAKE_MIMO_MODE=tree / argv --tree): spawn the
+    # escaping grandchild before the normal stream; serve keeps its own path
+    # (run_serve spawns the grandchild when serve-tree is requested).
+    if (mode == "tree" or "--tree" in sys.argv) and opts["subcommand"] != "serve":
+        run_tree(opts)
     if opts["subcommand"] == "serve" or mode == "serve":
         run_serve(opts)
     # Run-side (incl. --attach): note password-env presence, never the value.
@@ -868,6 +1156,7 @@ def main():
         # The real attach-ready recording (text part "READY").
         replay(READY_EVENTS, opts.get("session"), summary)
         sys.exit(0)
+    write_slice_files(opts)
     if mode == "slow":
         run_slow(opts)
         sys.exit(0)
@@ -889,6 +1178,11 @@ if __name__ == "__main__":
         main()
     except (BrokenPipeError, KeyboardInterrupt):
         sys.exit(0)
+    finally:
+        try:
+            record_usage()
+        except Exception:
+            pass
 '''
 
 
@@ -960,6 +1254,11 @@ def base_env(root, fake_mimo=None, **extra):
         "DSH_REVIEWER_VENDOR": "Kimi (Moonshot)",
         # The unit suite is not a sandbox test.
         "DSH_OS_SANDBOX": "0",
+        # Same for MiMo's own OS boundary (mimo_os_sandbox defaults to
+        # auto): the fake `mimo` must be able to write its argv/state
+        # capture files outside the workspace, and H.3's wrapping is
+        # covered by tests/test_h151_mimo_os_sandbox.py.
+        "MIMO_OS_SANDBOX": "off",
         "MIMO_BIN": str(fake_mimo) if fake_mimo else "mimo",
         "FAKE_MIMO_ARGV": str(root / "fake-mimo-argv.json"),
         # "" defers to the mode baked by write_fake_mimo; non-empty overrides.
@@ -969,6 +1268,15 @@ def base_env(root, fake_mimo=None, **extra):
         "FAKE_MIMO_STATE": str(root / "fake-mimo-state.json"),
         "FAKE_MIMO_SESSIONS": str(root / "fake-mimo-sessions"),
         "FAKE_MIMO_SERVE_URL": str(root / "fake-mimo-serve-url.json"),
+        # 3.15.1 fake-realism knobs (W1-B/W1-C/W1-D): default off ("") so no
+        # ambient value leaks in; tests opt in by setting a path/flag.
+        "FAKE_MIMO_GRANDCHILD_PIDFILE": "",
+        "FAKE_MIMO_GRANDCHILD_PID": "",
+        "FAKE_MIMO_USAGE": "",
+        "FAKE_MIMO_USAGE_LOG": "",
+        "FAKE_MIMO_VENDOR_MARKER": "",
+        "FAKE_MIMO_NONCE": "",
+        "FAKE_MIMO_WRITES": "",
         # "" clears any inherited config: no permission enforcement.
         "MIMOCODE_CONFIG_CONTENT": "",
     }

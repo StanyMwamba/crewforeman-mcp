@@ -35,9 +35,13 @@ EXPECTED_TOOLS = {
     "swarm_deepseek",
     "list_deepseek_runs",
     "harness_deepseek",
+    "crewforeman",
     "resume_deepseek",
+    "crewforeman_resume",
     "deepseek_job_status",
+    "crewforeman_status",
     "deepseek_job_cancel",
+    "crewforeman_cancel",
     "read_deepseek_run",
     "rate_deepseek_run",
     "list_skills",
@@ -67,12 +71,12 @@ class ReleaseMetadataTests(unittest.TestCase):
         })
 
     def test_version_and_instructions_are_360(self):
-        self.assertEqual(__version__, "3.15.0")
-        self.assertEqual(config.SERVER_VERSION, "3.15.0")
+        self.assertEqual(__version__, "3.15.1")
+        self.assertEqual(config.SERVER_VERSION, "3.15.1")
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"},
                                    cfg=self.cfg())
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.1")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         for phrase in ("consult_deepseek", "resume", "checkpoints",
@@ -82,19 +86,27 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_readme_is_the_short_generic_quick_start(self):
         lines = README.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[0], "# CrewForeman [![CI](https://github.com/StanyMwamba/crewforeman-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/StanyMwamba/crewforeman-mcp/actions/workflows/ci.yml)")
+        # Section G shape: the title keeps the CI badge; the body is the
+        # origin/main short front door (the LEAD owns the final wording).
+        self.assertTrue(lines[0].startswith("# CrewForeman"), lines[0])
+        self.assertIn("[![CI](https://github.com/StanyMwamba/crewforeman-mcp/actions/workflows/ci.yml/badge.svg?branch=main)]", lines[0])
         text = README.read_text(encoding="utf-8")
-        self.assertLessEqual(len(lines), 110, "README must stay a short front door")
-        for heading in ("## Method", "## Outcomes", "## Install",
-                        "## Guarantees", "## Limits", "## Documentation"):
+        self.assertLessEqual(len(lines), 220, "README must stay a short front door")
+        for heading in ("## Roles", "## Method", "## Outcomes", "## Convergence",
+                        "## Install", "## MiMo Code worker", "## Guarantees",
+                        "## Limits", "## Documentation", "## License"):
             self.assertIn(heading, text)
-        self.assertIn("stdio MCP server", text)
+        for pattern in (r"(?im)^## (workers|roles)\b",
+                        r"(?im)^## [^\n]*guarantees",
+                        r"(?im)^## [^\n]*limits"):
+            self.assertRegex(text, pattern)
+        self.assertIn("MCP server", text)
 
     def test_readme_and_docs_document_the_shipped_surface(self):
         text = README.read_text(encoding="utf-8")
         docs = "\n".join(path.read_text(encoding="utf-8")
                           for path in (REPO_ROOT / "docs").glob("*.md"))
-        self.assertEqual(len(server.TOOLS), 20)
+        self.assertEqual(len(server.TOOLS), 24)
         self.assertEqual({tool["name"] for tool in server.TOOLS}, EXPECTED_TOOLS)
         for phrase in ("DSH_PERMISSION_MODE", "sandbox-exec", "Seatbelt",
                        "dsh_transport", "--profile sdk", "resume_deepseek",

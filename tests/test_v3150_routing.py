@@ -260,42 +260,48 @@ class CrewTargetTests(unittest.TestCase):
             {"provider", "model", "vendor", "builder_vendor",
              "different_vendor", "source"})
 
-    def test_auto_deepseek_builder_picks_mimo_crew(self):
+    def test_auto_deepseek_builder_picks_deepseek_crew(self):
+        # 3.15.1 rule: auto crosscheck stays inside the builder's vendor.
         out = select_crew_target(Config({}), {}, {"vendor": "DeepSeek"})
-        self.assertEqual(out["provider"], "mimo")
-        self.assertEqual(out["model"], DEFAULT_MIMO_MODEL)
-        self.assertEqual(out["vendor"], MIMO_VENDOR)
-        self.assertEqual(out["builder_vendor"], "DeepSeek")
-        self.assertTrue(out["different_vendor"])
-        self.assertEqual(out["source"], "auto")
-
-    def test_auto_mimo_builder_picks_deepseek_crew(self):
-        out = select_crew_target(Config({}), {}, {"vendor": MIMO_VENDOR})
         self.assertEqual(out["provider"], DEFAULT_PROVIDER)
         self.assertEqual(out["model"], DEFAULT_MODEL)
         self.assertEqual(out["vendor"], "DeepSeek")
+        self.assertEqual(out["builder_vendor"], "DeepSeek")
+        self.assertFalse(out["different_vendor"])
+        self.assertEqual(out["source"], "auto")
+
+    def test_auto_mimo_builder_picks_mimo_crew(self):
+        out = select_crew_target(Config({}), {}, {"vendor": MIMO_VENDOR})
+        self.assertEqual(out["provider"], "mimo")
+        self.assertEqual(out["model"], DEFAULT_MIMO_MODEL)
+        self.assertEqual(out["vendor"], MIMO_VENDOR)
         self.assertEqual(out["builder_vendor"], MIMO_VENDOR)
-        self.assertTrue(out["different_vendor"])
+        self.assertFalse(out["different_vendor"])
         self.assertEqual(out["source"], "auto")
 
     def test_auto_reads_builder_vendor_from_provider_model(self):
         out = select_crew_target(
             Config({}), {},
             {"provider": "deepseek-official", "model": "deepseek-flash"})
-        self.assertEqual(out["vendor"], MIMO_VENDOR)
+        self.assertEqual(out["vendor"], "DeepSeek")
         self.assertEqual(out["builder_vendor"], "DeepSeek")
+        self.assertFalse(out["different_vendor"])
         self.assertEqual(out["source"], "auto")
         out = select_crew_target(
             Config({}), {},
             {"provider": "mimo", "model": "xiaomi/mimo-v2.6-pro"})
-        self.assertEqual(out["vendor"], "DeepSeek")
+        self.assertEqual(out["vendor"], MIMO_VENDOR)
         self.assertEqual(out["builder_vendor"], MIMO_VENDOR)
+        self.assertFalse(out["different_vendor"])
 
     def test_auto_mimo_default_model_config_is_honoured(self):
+        # 3.15.1: the mimo default model is honoured on the auto same-vendor
+        # path (MiMo builder -> MiMo checker crew).
         cfg = Config({"mimo_default_model": "xiaomi/mimo-v2.6-flash"})
-        out = select_crew_target(cfg, {}, {"vendor": "DeepSeek"})
+        out = select_crew_target(cfg, {}, {"vendor": MIMO_VENDOR})
         self.assertEqual(out["model"], "xiaomi/mimo-v2.6-flash")
         self.assertEqual(out["vendor"], MIMO_VENDOR)
+        self.assertFalse(out["different_vendor"])
 
     def test_explicit_different_vendor_is_honored(self):
         args = {
@@ -310,25 +316,44 @@ class CrewTargetTests(unittest.TestCase):
         self.assertEqual(out["builder_vendor"], "DeepSeek")
         self.assertTrue(out["different_vendor"])
 
-    def test_explicit_same_vendor_raises_conflict(self):
+    def test_explicit_same_vendor_is_allowed(self):
+        # 3.15.1 rule: same-vendor crosscheck is the default and an explicit
+        # same-vendor pair is allowed inside one environment.
         args = {
             "crosscheck_crew_provider": "deepseek-official",
             "crosscheck_crew_model": "deepseek-flash",
         }
-        with self.assertRaises(CrosscheckCrewVendorConflict) as raised:
-            select_crew_target(Config({}), args, {"vendor": "DeepSeek"})
-        self.assertEqual(raised.exception.reason,
-                         "crosscheck_crew_same_vendor")
-        self.assertIsInstance(raised.exception, ValueError)
+        out = select_crew_target(Config({}), args, {"vendor": "DeepSeek"})
+        self.assertEqual(out["source"], "explicit")
+        self.assertEqual(out["provider"], "deepseek-official")
+        self.assertEqual(out["model"], "deepseek-flash")
+        self.assertEqual(out["vendor"], "DeepSeek")
+        self.assertFalse(out["different_vendor"])
         mimo_args = {
             "crosscheck_crew_provider": "mimo",
             "crosscheck_crew_model": "xiaomi/mimo-v2.6-pro",
         }
-        with self.assertRaises(CrosscheckCrewVendorConflict):
-            select_crew_target(Config({}), mimo_args, {"vendor": MIMO_VENDOR})
-        with self.assertRaises(CrosscheckCrewVendorConflict):
-            select_crew_target(
-                Config({}), mimo_args, {"model": "mimo-v2.6-pro"})
+        out = select_crew_target(Config({}), mimo_args, {"vendor": MIMO_VENDOR})
+        self.assertEqual(out["vendor"], MIMO_VENDOR)
+        self.assertFalse(out["different_vendor"])
+        out = select_crew_target(
+            Config({}), mimo_args, {"model": "mimo-v2.6-pro"})
+        self.assertEqual(out["source"], "explicit")
+        self.assertFalse(out["different_vendor"])
+
+    def test_explicit_provider_model_vendor_mismatch_raises(self):
+        # The 3.15.1 refusal path survives: a genuine provider/model vendor
+        # mismatch cannot be honoured.
+        args = {
+            "crosscheck_crew_provider": "mimo",
+            "crosscheck_crew_model": "deepseek-flash",
+        }
+        with self.assertRaises(CrosscheckCrewVendorConflict) as raised:
+            select_crew_target(Config({}), args, {"vendor": "DeepSeek"})
+        self.assertEqual(
+            raised.exception.reason,
+            "crosscheck_crew_provider_model_vendor_mismatch")
+        self.assertIsInstance(raised.exception, ValueError)
 
     def test_explicit_config_keys_win_without_args(self):
         cfg = Config({

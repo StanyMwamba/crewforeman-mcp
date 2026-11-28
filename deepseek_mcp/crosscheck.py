@@ -84,9 +84,13 @@ class CrosscheckPlanError(CrosscheckError):
 
 
 class CrosscheckCrewVendorConflict(CrosscheckError):
-    """The explicit checker crew is the builder's own vendor.
+    """The explicit checker-crew request cannot be honoured (misconfigured).
 
-    "The checker crew is a different vendor" is enforced, not advisory.
+    Since 3.15.1 a same-vendor checker crew is the default and is allowed;
+    this error no longer fires for a same-vendor crew.  It fires only for
+    genuine misconfiguration: an explicit
+    ``crosscheck_crew_provider``/``crosscheck_crew_model`` pair whose provider
+    and model resolve to different vendors, which cannot be honoured.
     """
 
     code = "crosscheck_crew_same_vendor"
@@ -443,20 +447,6 @@ def _deepseek_defaults(cfg):
     return provider, model
 
 
-def _first_different_crew(cfg, builder_vendor):
-    """First configured/different known vendor, else a builtin default."""
-    for entry in _configured_provider_entries(cfg):
-        if not entry["name"] or not entry["models"]:
-            continue
-        if entry["vendor"] in ("unknown", builder_vendor):
-            continue
-        return entry["name"], entry["models"][0]
-    for provider, model in (_deepseek_defaults(cfg), _mimo_defaults(cfg)):
-        if _crew_vendor_of(provider, model) != builder_vendor:
-            return provider, model
-    return _mimo_defaults(cfg)
-
-
 def _default_model_for(cfg, provider):
     vendor = _crew_canonical(provider)
     if vendor == _model_policy.MIMO_VENDOR:
@@ -508,17 +498,24 @@ def _validate_crew_pair(provider, model):
 
 
 def select_crew_target(cfg, args, builder_target=None):
-    """Pick the crosscheck checker-crew provider/model (3.15 contract).
+    """Pick the crosscheck checker-crew provider/model (3.15.1 contract).
 
     Returns ``{"provider", "model", "vendor", "builder_vendor",
     "different_vendor", "source"}``.  Explicit
     ``crosscheck_crew_provider``/``crosscheck_crew_model`` tool args win over
     the same config keys (source ``"explicit"``); the pair is validated with
-    model_policy's rules.  Auto (source ``"auto"``) picks a vendor different
-    from the builder's: Xiaomi (MiMo) with ``xiaomi/mimo-v2.6-pro`` for a
-    DeepSeek builder, the model-policy DeepSeek defaults for a MiMo builder,
-    else the first configured/different known vendor.  An explicit choice from
-    the builder's own vendor raises :class:`CrosscheckCrewVendorConflict`.
+    model_policy's rules.  Auto (source ``"auto"``) picks a checker crew from
+    the builder's own vendor: same-vendor crosscheck inside one vendor
+    environment is the default and is allowed (MiMo crews inside ``mimo``,
+    DeepSeek crews inside ``dsh``).  MiMo and ``dsh`` are different
+    environments (tools, sandbox, session store, limits), so crosscheck
+    stays inside each vendor's environment.  A cross-vendor checker crew is
+    an explicit opt-in only: set
+    ``crosscheck_crew_provider``/``crosscheck_crew_model`` to a different
+    vendor.  :class:`CrosscheckCrewVendorConflict` is never raised for a
+    same-vendor crew; it fires only when an explicitly requested pair is a
+    genuine misconfiguration (its provider and model resolve to different
+    vendors) and cannot be honoured.
     Pure function: no I/O, no network.
     """
     if _model_policy is None or _reviewer_vendor is None:
@@ -538,11 +535,15 @@ def select_crew_target(cfg, args, builder_target=None):
             provider = _default_provider_for(cfg, model)
         if not provider:
             raise CrosscheckConfigError("crosscheck_crew_provider is empty")
+        prov_vendor = _crew_canonical(provider)
+        model_vendor = _crew_canonical(model)
+        if (prov_vendor not in (None, "", "unknown")
+                and model_vendor not in (None, "", "unknown")
+                and prov_vendor != model_vendor):
+            raise CrosscheckCrewVendorConflict(
+                "crosscheck_crew_provider_model_vendor_mismatch")
         provider, model = _validate_crew_pair(provider, model)
         vendor = _crew_vendor_of(provider, model)
-        if (builder_vendor != "unknown" and vendor != "unknown"
-                and vendor == builder_vendor):
-            raise CrosscheckCrewVendorConflict()
         return {
             "provider": provider,
             "model": model,
@@ -551,18 +552,17 @@ def select_crew_target(cfg, args, builder_target=None):
             "different_vendor": vendor != builder_vendor,
             "source": "explicit",
         }
-    if builder_vendor == "DeepSeek":
+    if builder_vendor == _model_policy.MIMO_VENDOR:
         provider, model = _mimo_defaults(cfg)
-    elif builder_vendor == _model_policy.MIMO_VENDOR:
-        provider, model = _deepseek_defaults(cfg)
     else:
-        provider, model = _first_different_crew(cfg, builder_vendor)
+        provider, model = _deepseek_defaults(cfg)
+    vendor = _crew_vendor_of(provider, model)
     return {
         "provider": provider,
         "model": model,
-        "vendor": _crew_vendor_of(provider, model),
+        "vendor": vendor,
         "builder_vendor": builder_vendor,
-        "different_vendor": True,
+        "different_vendor": vendor != builder_vendor,
         "source": "auto",
     }
 
@@ -1600,10 +1600,16 @@ def summarise_findings(findings):
 # artifact parsing and records
 
 
-def load_artifact(workspace):
-    """Read CROSSCHECK.json defensively; never raises."""
-    path = os.path.join(str(workspace or ""), CROSSCHECK_FILE)
-    result = {"status": "absent", "data": {}, "path": CROSSCHECK_FILE,
+def load_artifact(workspace, filename=None):
+    """Read a crosscheck evidence file defensively; never raises.
+
+    ``filename`` selects a per-vendor file (see
+    :func:`vendor_artifact_name`); the shared :data:`CROSSCHECK_FILE`
+    stays the default.
+    """
+    name = filename or CROSSCHECK_FILE
+    path = os.path.join(str(workspace or ""), name)
+    result = {"status": "absent", "data": {}, "path": name,
               "error": None}
     try:
         with open(path, "rb") as handle:
@@ -1988,8 +1994,145 @@ def build_contract(cc, parts_info, pairing_map, prompt):
     return "\n".join(lines)
 
 
-def build_fix_task(cc, record, evaluation, round_no, prompt):
-    """Focused revision task for one crosscheck round below threshold."""
+def vendor_artifact_name(vendor):
+    """Per-vendor evidence file (``CROSSCHECK.<vendor>.json``).
+
+    Concurrent fix rounds must not share one writable artifact: each
+    vendor writes its own file and the connector merges them before the
+    single independent review.  Unknown vendors fall back to the shared
+    :data:`CROSSCHECK_FILE`.
+    """
+    text = "".join(
+        ch for ch in str(vendor or "").strip().lower() if ch.isalnum())
+    if not text:
+        return CROSSCHECK_FILE
+    return "CROSSCHECK.%s.json" % text
+
+
+def _namespaced_row(entry, namespace):
+    """Copy *entry* with a vendor-prefixed ``id`` (collision repair)."""
+    try:
+        row = dict(entry)
+        row["id"] = "%s:%s" % (namespace, entry.get("id"))
+        row["vendor"] = row.get("vendor") or namespace
+        return row
+    except Exception:
+        return entry
+
+
+def merge_vendor_artifacts(items, namespaces=None):
+    """Combine per-vendor evidence dicts into one artifact dict.
+
+    Parts, findings, requirements and rounds merge by ``id`` (first
+    record wins on collision); scalar blocks (``tests``, ``pairing``)
+    merge by key; status fields prefer the first non-empty value.  The
+    result feeds :func:`merge_artifact` exactly like one shared file,
+    so the single independent review sees every vendor's evidence.
+    Never raises.
+
+    ``namespaces`` (a vendor name per item, or None) repairs id
+    collisions instead of silently dropping the losers: when two
+    vendors reuse the same local id (both emit ``F1``/``R1``/``p1``),
+    the first keeps its id and each later colliding row is kept under
+    ``"<vendor>:<id>"``.  Without namespaces the behaviour is exactly
+    the historical first-record-wins.
+    """
+    combined = {"parts": [], "crews": [], "findings": [],
+                "requirements": [], "rounds": [], "rescues": []}
+    try:
+        order = ("parts", "crews", "findings", "requirements", "rounds",
+                 "rescues")
+        spaces = list(namespaces or []) if namespaces is not None else []
+        for index, artifact in enumerate(items or []):
+            if not isinstance(artifact, dict):
+                continue
+            namespace = (str(spaces[index]).strip().lower()
+                         if index < len(spaces) and spaces[index] else "")
+            try:
+                namespace = "".join(
+                    ch for ch in namespace if ch.isalnum())
+            except Exception:
+                namespace = ""
+            for key in order:
+                value = artifact.get(key)
+                if isinstance(value, dict) and key in ("parts", "crews"):
+                    value = [item for item in value.values()
+                             if isinstance(item, dict)]
+                if not isinstance(value, list):
+                    continue
+                seen = set()
+                for entry in combined[key]:
+                    if isinstance(entry, dict) and entry.get("id") is not None:
+                        seen.add(str(entry.get("id")))
+                for entry in value:
+                    if not isinstance(entry, dict):
+                        continue
+                    ident = entry.get("id")
+                    if ident is None or str(ident) not in seen:
+                        combined[key].append(entry)
+                        if ident is not None:
+                            seen.add(str(ident))
+                    elif namespace:
+                        renamed = _namespaced_row(entry, namespace)
+                        if str(renamed.get("id")) not in seen:
+                            combined[key].append(renamed)
+                            seen.add(str(renamed.get("id")))
+            for key in ("tests", "pairing"):
+                value = artifact.get(key)
+                if isinstance(value, dict):
+                    merged = dict(combined.get(key) or {})
+                    for name, entry in value.items():
+                        merged.setdefault(name, entry)
+                    combined[key] = merged
+            for key in ("status", "status_detail", "error"):
+                if not combined.get(key) and artifact.get(key):
+                    combined[key] = _truncate(artifact.get(key), 1000)
+    except Exception:
+        pass
+    return combined
+
+
+def build_vendor_contract(cc, parts_info, pairing_map, prompt, part_ids,
+                          vendor):
+    """Vendor-local builder contract for one mixed-team worker.
+
+    Same shape as :func:`build_contract` but carrying only the worker's
+    OWN parts and pairings, the per-vendor evidence file (see
+    :func:`vendor_artifact_name`), and an explicit scope section naming
+    the owned parts.  The brief-level requirement checklist stays
+    global -- brief requirement ids gain their part attribution only in
+    crew evidence (see ``part_id`` on requirements), where fix rounds
+    scope them per vendor.  Falls back to the global contract when no
+    owned part matches, so a mapping miss never blocks a dispatch.
+    """
+    wanted = {str(item) for item in part_ids or []}
+    parts = [part for part in (parts_info or {}).get("parts") or []
+             if isinstance(part, dict) and str(part.get("id")) in wanted]
+    if not parts:
+        return build_contract(cc, parts_info, pairing_map, prompt)
+    pairing = {key: value for key, value in (pairing_map or {}).items()
+               if str(key) in wanted}
+    text = build_contract(cc, {"parts": parts}, pairing, prompt)
+    artifact = vendor_artifact_name(vendor)
+    if artifact != CROSSCHECK_FILE:
+        text = text.replace(CROSSCHECK_FILE, artifact)
+    owned = ", ".join(str(part.get("id")) for part in parts)
+    text += ("\n\n### Vendor scope (mixed team)\n"
+             "Your parts: %s. Build and cross-check ONLY these parts; "
+             "do not build, check, or report other vendors' parts. "
+             "Write your evidence to `%s` (never the shared `%s`)."
+             % (owned, artifact, CROSSCHECK_FILE))
+    return text
+
+
+def build_fix_task(cc, record, evaluation, round_no, prompt,
+                   artifact_name=None):
+    """Focused revision task for one crosscheck round below threshold.
+
+    ``artifact_name`` scopes the evidence file the round must update
+    (per-vendor files for concurrent mixed rounds, the shared
+    :data:`CROSSCHECK_FILE` otherwise).
+    """
     parts = record.get("parts") or []
     open_items = []
     for item in record.get("findings") or []:
@@ -2029,14 +2172,15 @@ def build_fix_task(cc, record, evaluation, round_no, prompt):
         open_items = ["- raise the crosscheck score to %.2f: %s"
                       % (evaluation.get("threshold", DEFAULT_THRESHOLD),
                          ", ".join(evaluation.get("reasons") or ["evidence missing"]))]
+    target = artifact_name or CROSSCHECK_FILE
     lines = [
         "Crosscheck gate round %d did not reach %.2f/10 (score %.2f)."
         % (round_no, evaluation.get("threshold", DEFAULT_THRESHOLD),
            evaluation.get("score", 0.0)),
         "This is a focused fix round. Keep the existing parts, crews and "
         "write sets; do not widen a part's write set. Fix the items below, "
-        "re-run the evidence commands, and update CROSSCHECK.json with fixed "
-        "status, evidence and confirmations.",
+        "re-run the evidence commands, and update %s with fixed "
+        "status, evidence and confirmations." % target,
         "",
         "## Fix list",
     ]
@@ -2044,7 +2188,7 @@ def build_fix_task(cc, record, evaluation, round_no, prompt):
     lines += [
         "",
         "Do not stop at a plan. Change the files, run the tests, then write "
-        "the updated CROSSCHECK.json and return.",
+        "the updated %s and return." % target,
     ]
     return "\n".join(lines)
 

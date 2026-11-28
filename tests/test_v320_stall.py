@@ -14,6 +14,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from deepseek_mcp import harness
@@ -194,6 +195,13 @@ class HarnessStallIntegrationTests(unittest.TestCase):
         # cleanup being instant.
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(self._cleanup_tmp, self.tmp)
+        # Belt-and-braces: if a writer ever goes CWD-relative again, remove the
+        # stray repo/deliverable.md this test created (a pre-existing file is
+        # left alone).
+        self._stray_deliverable = (
+            Path(__file__).resolve().parent.parent / "deliverable.md")
+        self._stray_existed = os.path.lexists(self._stray_deliverable)
+        self.addCleanup(self._cleanup_stray_deliverable)
         self.root = Path(self.tmp)
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
@@ -206,6 +214,19 @@ class HarnessStallIntegrationTests(unittest.TestCase):
             if not os.path.exists(path):
                 return
             time.sleep(0.1)
+
+    def _cleanup_stray_deliverable(self):
+        try:
+            if not self._stray_existed and os.path.lexists(
+                    self._stray_deliverable):
+                if (self._stray_deliverable.is_dir()
+                        and not self._stray_deliverable.is_symlink()):
+                    shutil.rmtree(self._stray_deliverable,
+                                  ignore_errors=True)
+                else:
+                    self._stray_deliverable.unlink()
+        except OSError:
+            pass
 
     def _write_fake_dsh(self, body, name="fake-dsh"):
         path = self.root / name
@@ -339,7 +360,7 @@ class HarnessStallIntegrationTests(unittest.TestCase):
             import sys
             from pathlib import Path
 
-            Path("deliverable.md").write_text("# done\\n", encoding="utf-8")
+            Path(os.environ["FAKE_DSH_WORKSPACE"], "deliverable.md").write_text("# done\\n", encoding="utf-8")
             # Keep the inherited-stdout grandchild out of the workspace: on
             # Windows a live process cwd blocks TemporaryDirectory cleanup.
             # The product sets TEMP to its workspace tmpdir, so
@@ -354,14 +375,18 @@ class HarnessStallIntegrationTests(unittest.TestCase):
         """, name="fake-dsh-normal-grandchild")
         cfg = self._cfg(script)
         started = time.time()
-        _text, run, _path = harness.run_harness({
-            "prompt": "Do a small task",
-            "subagents": 0,
-            "quality": False,
-            "independent_review": False,
-            "max_seconds": 20,
-            "workspace": str(self.workspace),
-        }, cfg)
+        with mock.patch.dict(
+                os.environ,
+                {"FAKE_DSH_WORKSPACE": str(self.workspace)},
+                clear=False):
+            _text, run, _path = harness.run_harness({
+                "prompt": "Do a small task",
+                "subagents": 0,
+                "quality": False,
+                "independent_review": False,
+                "max_seconds": 20,
+                "workspace": str(self.workspace),
+            }, cfg)
         elapsed = time.time() - started
 
         self.assertLess(elapsed, 8.0,

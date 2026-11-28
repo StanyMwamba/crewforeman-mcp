@@ -1499,6 +1499,7 @@ them every job keeps the 3.14.3 behaviour byte-for-byte.
 | `mimo_variant` | empty | Optional `--variant` value; `MIMO_VARIANT` |
 | `mimo_skip_permissions` | `false` | Dangerous opt-in (see below); `DSH_MIMO_SKIP_PERMISSIONS` |
 | `mimo_sandbox` | empty | Force a preset; empty means the per-role default; `DSH_MIMO_SANDBOX` |
+| `dsh_max_concurrent_agents` | `0` | `0` auto-detects the `dsh` agent limit; `DSH_MAX_CONCURRENT_AGENTS` / `DEEPSEEK_MAX_CONCURRENT_AGENTS` |
 | `mimo_max_concurrent_agents` | `0` | `0` auto-detects; `DSH_MIMO_MAX_CONCURRENT_AGENTS` |
 | `mimo_use_serve` | `false` | Share one serve/attach server; `DSH_MIMO_USE_SERVE` |
 | `mimo_serve_host` / `mimo_serve_port` | `127.0.0.1` / `0` | Serve listener; `DSH_MIMO_SERVE_HOST` / `DSH_MIMO_SERVE_PORT` |
@@ -1538,6 +1539,8 @@ same content to `<workspace>/mimocode.jsonc`; `execute` exposes it as
 `DEEPSEEK_MIMO_SKIP_PERMISSIONS`), and it is dangerous: it disables MiMo's
 permission checks entirely. Leave it `false` unless you accept that risk.
 
+The optional `mimo serve` listener is loopback-only (bound to `127.0.0.1`) and protected by a per-server password (`MIMOCODE_SERVER_PASSWORD`); the connector itself is stdio-only and opens no port.
+
 In **attach mode** (`mimo serve` + `mimo run --attach`) the tools run
 inside the server process, so the same `MIMOCODE_CONFIG_CONTENT` is set on
 the **server** environment and the server is bound to that one preset: a
@@ -1551,7 +1554,7 @@ written) from the global `~/.config/mimocode/mimocode.jsonc` and the
 project `mimocode.jsonc`. When neither sets it, MiMo's documented default
 is `min(16, 2 x CPU cores)`; the effective limit is the **maximum** of the
 values found (global, project, built-in default), and an explicit
-`mimo_max_concurrent_agents` overrides all of them. Detection caches under
+`mimo_max_concurrent_agents` overrides all of them. Since 3.15.1 `mimo` children are wrapped in the same OS boundary as `dsh` children whenever `os_sandbox` is enabled; `mimocode.jsonc` permissions remain a second layer and the run record reports the real state. Detection caches under
 the state directory - never in `~/.config` - and a limit or 429 error
 records a backoff event there and suggests a reduced concurrency (for
 example `limit // 2`), which the caller records in the run.

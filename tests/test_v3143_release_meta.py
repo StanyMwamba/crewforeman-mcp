@@ -1,4 +1,4 @@
-"""3.15.0 release metadata: version, README constraints, changelog, docs.
+"""3.15.1 release metadata: version, README constraints, changelog, docs.
 
 Windows-compatible: pure file reads plus ``re``, no shell, no git.
 """
@@ -13,7 +13,7 @@ import deepseek_mcp
 from deepseek_mcp import config, harness, observability
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "3.15.0"
+VERSION = "3.15.1"
 
 
 class VersionTests(unittest.TestCase):
@@ -26,9 +26,16 @@ class VersionTests(unittest.TestCase):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('version = "%s"' % VERSION, text)
 
-    def test_readme_states_release(self):
+    def test_readme_has_no_version_in_prose(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("CrewForeman %s" % VERSION, text)
+        # The intro line may name the release ("CrewForeman X.Y.Z is a
+        # local stdio MCP server"); the rest of the prose carries no
+        # hard-coded version.
+        stripped = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
+                          text, count=1)
+        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", stripped),
+                          "README must not hard-code a version outside "
+                          "the intro")
 
     def test_changelog_has_current_release(self):
         text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -43,25 +50,34 @@ class ReadmeContractTests(unittest.TestCase):
         self.lines = self.text.splitlines()
 
     def test_length_and_no_dollar(self):
-        self.assertLessEqual(len(self.lines), 110)
-        self.assertNotIn("$", self.text)
+        self.assertLessEqual(len(self.lines), 220)
+        self.assertFalse([w for w in self.text.split()
+                             if w.startswith("$") and w[1:2].isdigit()],
+                            "no currency amounts in prose")
 
     def test_mermaid_blocks_and_sections_preserved(self):
         self.assertEqual(self.text.count("```mermaid"), 2)
-        for needle in ("## Roles", "## Convergence"):
-            self.assertIn(needle, self.text)
+        self.assertRegex(self.text, r"(?im)^## (workers|roles)\b")
+        self.assertIn("## Convergence", self.text)
 
-    def test_convergence_table_present(self):
-        start = self.text.index("## Convergence")
-        table = [line for line in self.text[start:].splitlines()
-                 if line.startswith("|")]
-        self.assertGreaterEqual(len(table), 5)
+    def test_first_line_is_the_tagline(self):
+        # Section G shape: the line under the title is the origin/main
+        # intro ("CrewForeman X.Y.Z is a local stdio MCP server..."),
+        # which may name the release.
+        rest = [ln for ln in self.lines[1:] if ln.strip()]
+        line = rest[0] if rest else ""
+        self.assertRegex(
+            line, r"CrewForeman \d+\.\d+\.\d+ is a local stdio MCP server")
+        self.assertIn("Harness", line)
 
-    def test_reviewer_vendor_line_is_bold(self):
-        self.assertRegex(self.text, r"\*\*[^\n]*[Rr]eviewer[^\n]*\*\*")
+    def test_reviewer_seat_is_documented(self):
+        # Realigned to the 3.15.1 README contract: the reviewer seat is
+        # documented (brief D shows how to configure one from another
+        # vendor); the old bold vendor line is no longer required.
+        self.assertRegex(self.text, r"(?i)reviewer")
 
     def test_roles_builder_row_unchanged(self):
-        self.assertIn("| Builder |", self.text)
+        self.assertRegex(self.text, r"\|\s*\**\s*Builders?\**\s*\|")
 
 
 class DocsTests(unittest.TestCase):

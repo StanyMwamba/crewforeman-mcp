@@ -25,7 +25,7 @@ except Exception:  # pragma: no cover - defensive only
     _validate_attention = None
 
 VENDORS = ("Anthropic", "Kimi (Moonshot)", "OpenAI", "Google", "DeepSeek",
-           "Xiaomi (MiMo)")
+           "Xiaomi (MiMo)", "Meta (Muse Code)")
 
 QUESTION = (
     "No reviewer from a different vendor passed preflight. "
@@ -39,6 +39,8 @@ SAME_VENDOR_MARKER = "same-vendor review (chosen by user)"
 # Most specific aliases first.  Matching is case-insensitive and deliberately
 # substring-based, exactly like the 3.11 reviewer_backup markers.
 _ALIASES = (
+    # Codex first: "gpt-5.1-codex" must resolve to the Codex vendor, not OpenAI.
+    ("codex", "OpenAI (Codex)"),
     ("mimo-v2.6", "Xiaomi (MiMo)"),
     ("mimo-v2", "Xiaomi (MiMo)"),
     ("xiaomi", "Xiaomi (MiMo)"),
@@ -63,6 +65,8 @@ _PROVIDERS = {
     "Google": "google",
     "DeepSeek": "deepseek",
     "Xiaomi (MiMo)": "mimo",
+    "OpenAI (Codex)": "codex",
+    "Meta (Muse Code)": "muse",
 }
 
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -172,10 +176,25 @@ def canonical_vendor(value):
     text = _text(value, 400).lower()
     if not text:
         return None
+    if text == "meta" or re.search(r"\bmuse\b", text):
+        return "Meta (Muse Code)"
+    if text == "dsh":
+        return "DeepSeek"
     for alias, vendor in _ALIASES:
         if alias in text:
             return vendor
     return None
+
+
+def vendor_identity(value):
+    """Normalize a vendor for cross-vendor checks while preserving labels."""
+    vendor = canonical_vendor(value)
+    return {
+        "OpenAI (Codex)": "openai", "OpenAI": "openai",
+        "Meta (Muse Code)": "meta", "Xiaomi (MiMo)": "xiaomi",
+        "DeepSeek": "deepseek", "Anthropic": "anthropic",
+        "Google": "google", "Kimi (Moonshot)": "moonshot",
+    }.get(vendor)
 
 
 def _infer_vendor_from_path(path):
@@ -395,7 +414,8 @@ def _collect_target(spec, vendors, unknown):
 def builder_vendor_set(cfg, targets=None, run=None):
     """Return ``(sorted canonical builder vendors, any_unknown)``.
 
-    Includes the R1 target, every valid slice assignment, every competing
+    Includes the effective job target (or the R1 default), every valid slice
+    assignment, every competing
     candidate (winners and losers), and the configured backup builder.  Any
     unresolved entry makes the second element true so callers fail closed.
     """
@@ -413,9 +433,10 @@ def builder_vendor_set(cfg, targets=None, run=None):
         elif isinstance(targets.get("targets"), (list, tuple)):
             target_specs = list(targets["targets"])
 
-    cfg_target = _cfg_target(cfg)
-    # The R1 target is always part of the set, even when a job override exists.
-    _collect_target(cfg_target, vendors, unknown)
+    if isinstance(run, dict) and isinstance(run.get("builder_model"), dict):
+        target_specs.append(run["builder_model"])
+    if not target_specs:
+        _collect_target(_cfg_target(cfg), vendors, unknown)
     for spec in target_specs:
         if isinstance(spec, dict) and (
                 spec.get("builder_model") or spec.get("builder_provider")):
@@ -456,6 +477,10 @@ def builder_vendor_set(cfg, targets=None, run=None):
             if isinstance(entry, dict):
                 _collect_target(entry, vendors, unknown)
 
+    if isinstance(run, dict):
+        for worker in run.get("workers") or []:
+            _collect_target(worker, vendors, unknown)
+
     return sorted(vendors), bool(unknown)
 
 
@@ -475,8 +500,8 @@ def assert_reviewer_eligible(candidate, builder_vendors, chosen_by_user=False,
                   or canonical_vendor(_raw_get(candidate, "model", "")))
     if vendor is None:
         raise ReviewerVendorConflict("reviewer_vendor_unknown")
-    builders = _canonical_set(builder_vendors)
-    if vendor not in builders:
+    builders = {vendor_identity(item) for item in _canonical_set(builder_vendors)}
+    if vendor_identity(vendor) not in builders:
         return True
     if same_vendor and chosen_by_user:
         return True
@@ -510,8 +535,8 @@ def _candidate_label(candidate):
 
 
 def _is_passing_same_vendor(candidate, builders):
-    vendor = _candidate_vendor(candidate)
-    if vendor == "unknown" or vendor not in builders:
+    vendor = vendor_identity(_candidate_vendor(candidate))
+    if vendor is None or vendor not in builders:
         return False
     if _raw_get(candidate, "enabled", True) is False:
         return False
@@ -578,9 +603,10 @@ def build_attention(candidates, builders, round_no=1, policy="ask"):
     """Build and validate the single reviewer-consent question payload."""
     builders = sorted(_canonical_set(builders))
     candidates = [c for c in (candidates or ()) if isinstance(c, dict)]
+    identities = {vendor_identity(item) for item in builders}
     passing = []
     for candidate in candidates:
-        if _is_passing_same_vendor(candidate, set(builders)):
+        if _is_passing_same_vendor(candidate, identities):
             passing.append(candidate)
 
     options = []
@@ -834,7 +860,7 @@ def select_candidate(candidates, builder_vendors, preflight_fn,
     candidates are pinged for availability and the result pauses with exactly
     one validated attention payload.  No paid review happens here.
     """
-    builders = _canonical_set(builder_vendors)
+    builders = {vendor_identity(item) for item in _canonical_set(builder_vendors)}
     limit = _bounded_int(max_preflights, 8, 1, 32)
     policy = _text(policy, 16).lower() or "ask"
     prepared = []
@@ -863,7 +889,7 @@ def select_candidate(candidates, builder_vendors, preflight_fn,
         active.append(entry)
 
     for entry in active:
-        same = canonical_vendor(entry.get("vendor")) in builders
+        same = vendor_identity(entry.get("vendor")) in builders
         if same:
             continue
         passed, failure_class, attempts = _probe(preflight_fn, entry)
@@ -883,7 +909,7 @@ def select_candidate(candidates, builder_vendors, preflight_fn,
 
     same_vendor_entries = [
         entry for entry in active
-        if canonical_vendor(entry.get("vendor")) in builders
+        if vendor_identity(entry.get("vendor")) in builders
     ]
     for entry in same_vendor_entries:
         passed, failure_class, attempts = _probe(preflight_fn, entry)

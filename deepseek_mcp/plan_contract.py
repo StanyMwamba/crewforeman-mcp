@@ -1120,3 +1120,81 @@ def check_plan_contract(workspace, cfg, run, before, after, builder_started, tas
         .replace("+00:00", "Z"),
     }
     return _bounded_record(record)
+
+
+# ---------------------------------------------------------------------------
+# workers field (v3.15.1, brief A.2): split a job's team across vendors that
+# run simultaneously.  Shape:
+#     [{"provider": "mimo", "agents": 8}, {"provider": "deepseek", "agents": 8}]
+# Jobs without the field are unchanged (single-vendor behaviour).
+# ---------------------------------------------------------------------------
+
+VENDOR_ALIASES = {
+    "mimo": "mimo", "xiaomi": "mimo",
+    "deepseek": "deepseek", "dsh": "deepseek",
+    "harness": "deepseek", "": "deepseek",
+    "muse": "muse", "muse_code": "muse", "muse-code": "muse",
+    "meta": "muse",
+    "codex": "codex",
+}
+VENDOR_CANONICAL = ("mimo", "deepseek", "muse", "codex")
+
+
+def normalize_workers(value):
+    """Return ``(normalised, errors)`` for a job ``workers`` field.
+
+    ``None`` (field absent) means today's single-vendor behaviour and is
+    returned unchanged as ``None``.  Otherwise ``value`` must be a list of
+    ``{"provider": str, "agents": int >= 0}`` entries.  Providers are
+    alias-normalised (``mimo``/``xiaomi`` -> ``mimo``; ``deepseek``/``dsh``/
+    ``harness``/``""`` -> ``deepseek``; ``muse``/``muse_code``/``muse-code``/
+    ``meta`` -> ``muse``; ``codex`` -> ``codex``).  Each vendor may appear
+    once.
+    Unknown keys and non-int/negative ``agents`` are rejected.  The result
+    is JSON-round-trippable: normalising an already-normalised list is
+    idempotent.
+    """
+    if value is None:
+        return None, []
+    errors = []
+    if not isinstance(value, list):
+        return None, ["workers must be a list of {provider, agents} objects"]
+    normalised = []
+    seen = set()
+    for index, entry in enumerate(value):
+        prefix = "workers[%d]" % index
+        if not isinstance(entry, dict):
+            errors.append("%s must be an object" % prefix)
+            continue
+        unknown = sorted(set(entry) - {"provider", "agents"})
+        if unknown:
+            errors.append("%s has unknown keys: %s" % (prefix, ", ".join(unknown)))
+        if "provider" not in entry:
+            errors.append("%s: provider is required" % prefix)
+            continue
+        raw_provider = entry.get("provider")
+        if not isinstance(raw_provider, str):
+            errors.append("%s: provider must be a string" % prefix)
+            continue
+        provider = VENDOR_ALIASES.get(raw_provider.strip().lower())
+        if provider is None:
+            errors.append(
+                "%s: unknown provider %r "
+                "(use mimo/xiaomi, deepseek/dsh, muse/meta or codex)"
+                % (prefix, raw_provider))
+            continue
+        raw_agents = entry.get("agents")
+        if isinstance(raw_agents, bool) or not isinstance(raw_agents, int):
+            errors.append("%s: agents must be an integer >= 0" % prefix)
+            continue
+        if raw_agents < 0:
+            errors.append("%s: agents must be an integer >= 0" % prefix)
+            continue
+        if provider in seen:
+            errors.append("%s: duplicate provider %r" % (prefix, provider))
+            continue
+        seen.add(provider)
+        normalised.append({"provider": provider, "agents": raw_agents})
+    if errors:
+        return None, errors
+    return normalised, []

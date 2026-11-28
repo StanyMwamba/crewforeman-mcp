@@ -192,7 +192,7 @@ builders, so the "never grade your own work" rule keeps holding, and the
 
 The adapter runs `mimo run "<task>" --format json --dir <folder> -m
 <provider/model>` and maps the live event stream to the normal progress,
-events and run record. Parallel MiMo agents can share one `mimo serve`
+events and run record. Since 3.15.1 `mimo` children run inside the same OS boundary as `dsh` children when `os_sandbox` is enabled; the per-run `mimocode.jsonc` permissions stay a second layer and run records report the real state. Parallel MiMo agents can share one `mimo serve`
 server (`mimo_use_serve`) with `mimo run --attach <url>`. Every child gets
 a per-run `mimocode.jsonc` mapped from the sandbox preset (a read-only
 reviewer cannot edit or run mutating commands) and never a blanket

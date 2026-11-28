@@ -8,6 +8,7 @@ import concurrent.futures as cf
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -116,18 +117,18 @@ TOOLS = [
             "limit": {"type": "integer", "description": "How many runs to list (default 10)."}}},
     },
     {
-        "name": "harness_deepseek",
+        "name": "crewforeman",
         "execution": {"taskSupport": "optional"},
         "description": (
-            "Run a task through DeepSeek Harness in headless mode. Unlike ask/swarm (text only), Harness "
+            "Run a task through a CrewForeman worker (MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) in headless mode. Unlike ask/swarm (text only), worker "
             "agents can use tools: read and write files in the workspace folder, run bash and code, search "
-            "the web, and start Harness subagents in parallel (workflow). Use for tasks that need to build, "
+            "the web, and start worker subagents in parallel (workflow). Use for tasks that need to build, "
             "run or check something. When `subagents` is omitted the connector classifies the task and "
             "starts small: 0 agents for a simple question, 4 for code, and 6/8/12 for creative or research "
             "work by size, never above `default_subagents` (16) or `subagent_soft_cap` (32), with waves "
             "capped at the detected Harness concurrency, then escalates only after a low review score. "
             "Explicit counts are kept exactly. The quality loop (default on for real work) uses pipelined, "
-            "learning waves with sub-leader summaries, then the connector starts a SEPARATE fresh Harness "
+            "learning waves with sub-leader summaries, then the connector starts a SEPARATE fresh worker "
             "reviewer (new session, same workspace, read-only policy) that scores the deliverables 0-10, "
             "lists blocking defects with evidence and returns a report the connector writes to REVIEW.md. "
             "Its score is the official quality_score; the builder's score is kept as self_score. Below "
@@ -136,7 +137,7 @@ TOOLS = [
             "rounds). A child-session aware watchdog keeps a silent workflow wave alive, TMPDIR is "
             "workspace-local for browser safety, a bounded render probe tells builders which Chrome works, "
             "one safe retry handles fast transient failures, and creative work is reviewed for visual "
-            "impact as well as accuracy. Harness session token usage and estimated cost are recorded. "
+            "impact as well as accuracy. Worker session token usage and estimated cost are recorded. "
             "Runs in the background; files it creates stay in the workspace. Do not send confidential or "
             "personal data."
         ),
@@ -147,7 +148,7 @@ TOOLS = [
                 "Absolute folder the agents work in (default ~/DeepSeek-MCP/harness-workspace). "
                 "Put input files there; outputs are written there.")},
             "subagents": {"type": "integer", "description": (
-                "Harness subagents (via its workflow tool). Omit to choose automatically: 0 for simple "
+                "Worker subagents (dsh: workflow tool; mimo: actor/task; muse: delegation). Omit to choose automatically: 0 for simple "
                 "questions, 4 for code, 6/8/12 for creative or research work by size, never above "
                 "default_subagents (16) or subagent_soft_cap (32); each wave is capped at the detected "
                 "concurrency. A strong smaller history bucket can match its count; upward nudges are at "
@@ -165,6 +166,21 @@ TOOLS = [
                 "used with builder_model 'xiaomi/mimo-v2.6-pro'). Empty "
                 "inherits builder_provider config, "
                 "then dsh_provider.")},
+            "workers": {"type": "array", "items": {"type": "object"},
+                        "description": (
+                "Optional mixed-team split: e.g. [{'provider': 'mimo', "
+                "'agents': 8}, {'provider': 'deepseek', 'agents': 8}]. Each "
+                "entry runs simultaneously in its own worker (MiMo Code "
+                "`mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) on "
+                "disjoint slices from PLAN.json; the connector merges, "
+                "gates and reviews the combined result. Omit for a single "
+                "worker chosen by builder_provider. Listed on both the "
+                "crewforeman and harness_deepseek tool names.")},
+            "muse_contributor_ok": {"type": "boolean", "description": (
+                "Allow '-contributor' Muse models for this job (default "
+                "false). Contributor mode may share prompts with Meta; "
+                "without this opt-in such models are refused with a clear "
+                "message. Inherits muse_contributor_ok config.")},
             "slice_models": {"type": "object", "description": (
                 "Optional slice-name -> 'provider/model' (or object with provider "
                 "and model) map for a mixed-model team. Capped by "
@@ -176,8 +192,9 @@ TOOLS = [
             "reviewer_model": {"type": "string", "description": (
                 "Optional per-job reviewer model id (for example "
                 "'xiaomi/mimo-v2.6-pro' with reviewer_provider 'mimo' for "
-                "MiMo Code). The connector routes it "
-                "through a generated overlay; existing dsh_bin wrappers remain "
+                "MiMo Code). The connector routes dsh targets "
+                "through a generated overlay (worker targets run their own "
+                "binary); existing dsh_bin wrappers remain "
                 "the legacy path.")},
             "reviewer_provider": {"type": "string", "description": (
                 "Optional per-job reviewer provider name, used with "
@@ -260,13 +277,13 @@ TOOLS = [
             "quality_rounds": {"type": "integer", "description": (
                 "Maximum independent review/revision rounds (default 3, minimum 1).")},
             "independent_review": {"type": "boolean", "description": (
-                "Run a separate fresh Harness reviewer after the builder and revise below 8.5/10 or on "
+                "Run a separate fresh reviewer after the builder and revise below 8.5/10 or on "
                 "blocking defects. Default true for real work (subagents > 0).")},
             "skill": {"type": "string", "description": (
                 "Optional skill key or alias from the registry. Omit to auto-detect by "
                 "confidence; use 'none' to disable injection.")},
             "max_seconds": {"type": "number", "description": (
-                "Optional time limit per Harness process. A run that stops by time limit (or by "
+                "Optional time limit per worker process. A run that stops by time limit (or by "
                 "the stall watchdog) with existing output files may get one short finisher run "
                 "(up to 480 s more) that completes the deliverables.")},
             "sandbox": {"type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"],
@@ -341,15 +358,15 @@ TOOLS = [
         }, "required": ["prompt"]},
     },
     {
-        "name": "resume_deepseek",
+        "name": "crewforeman_resume",
         "description": (
-            "Resume a Harness run from its durable checkpoint. A completed builder (and an "
+            "Resume a CrewForeman run (worker: MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) from its durable checkpoint. A completed builder (and an "
             "accepted independent review) is reused; an interrupted phase continues from the "
-            "saved DSH session where possible. Use the run id shown in the original result."
+            "saved worker session where possible. Use the run id shown in the original result."
         ),
         "execution": {"taskSupport": "optional"},
         "inputSchema": {"type": "object", "properties": {
-            "run_id": {"type": "string", "description": "Saved Harness run id."},
+            "run_id": {"type": "string", "description": "Saved CrewForeman run id."},
             "answer": {"type": "string", "description": (
                 "Optional answer to the one validated question reported by "
                 "deepseek_job_status.")},
@@ -368,8 +385,8 @@ TOOLS = [
             "action": {"type": "string", "enum": ["start", "stop", "status"]}}, "required": ["action"]},
     },
     {
-        "name": "deepseek_job_status",
-        "description": ("Check a DeepSeek job that was still running when its call returned, and get its "
+        "name": "crewforeman_status",
+        "description": ("Check a CrewForeman job (worker: MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) that was still running when its call returned, and get its "
                         "result once finished. Without run_id, lists recent background jobs."),
         "inputSchema": {"type": "object", "properties": {
             "run_id": {"type": "string"},
@@ -381,8 +398,8 @@ TOOLS = [
         }},
     },
     {
-        "name": "deepseek_job_cancel",
-        "description": ("Stop a running DeepSeek background job and its Harness process group. "
+        "name": "crewforeman_cancel",
+        "description": ("Stop a running CrewForeman background job and its worker process group (worker: MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`). "
                         "Cancellation is best-effort and idempotent."),
         "inputSchema": {"type": "object", "properties": {
             "run_id": {"type": "string", "description": "Background job id."},
@@ -508,6 +525,124 @@ TOOLS = [
             "required": ["action"]},
     },
 ]
+
+# Section J tool rename: the vendor-neutral `crewforeman*` names above are
+# canonical. The old DeepSeek-named tools stay listed as deprecated aliases
+# so existing clients keep working; `ask_deepseek`/`consult_deepseek` keep
+# their names (they really call the DeepSeek API).
+TOOL_RENAMES = {
+    "harness_deepseek": "crewforeman",
+    "deepseek_job_status": "crewforeman_status",
+    "deepseek_job_cancel": "crewforeman_cancel",
+    "resume_deepseek": "crewforeman_resume",
+}
+
+
+def _register_deprecated_aliases():
+    """Append the old tool names as deprecated, fully working aliases."""
+    by_name = {tool["name"]: tool for tool in TOOLS}
+    for old_name, new_name in TOOL_RENAMES.items():
+        if old_name in by_name or new_name not in by_name:
+            continue
+        canonical = by_name[new_name]
+        alias = dict(canonical)
+        alias["name"] = old_name
+        alias["description"] = ("Deprecated, use %s instead. %s"
+                                % (new_name, canonical.get("description") or ""))
+        TOOLS.append(alias)
+        by_name[old_name] = alias
+
+
+_register_deprecated_aliases()
+
+
+# Vendor-neutral wording for user-facing job text. Jobs that run on the
+# DeepSeek Harness (`dsh`) worker keep the historical "DeepSeek job"
+# wording; any other worker (MiMo, mixed teams, future vendors) is reported
+# as "CrewForeman job <id> ... (worker: <environment>, model: <model>)".
+_VENDOR_CANONICAL = {"mimo": "mimo", "xiaomi": "mimo",
+                     "muse": "muse", "muse_code": "muse", "meta": "muse",
+                     "codex": "codex",
+                     "deepseek": "deepseek", "deepseek-official": "deepseek",
+                     "dsh": "deepseek", "harness": "deepseek", "": "deepseek"}
+_JOB_SEGMENT_RE = re.compile(r"\[[^\[\]]*\]")
+
+
+def _cfg_value(cfg, name, default=""):
+    try:
+        get = getattr(cfg, "get", None)
+        if callable(get):
+            return get(name, default)
+        return getattr(cfg, name, default)
+    except Exception:
+        return default
+
+
+def _job_worker_model(args, cfg=None):
+    """Resolve ``(environment, model, is_dsh)`` for job text wording."""
+    args = args or {}
+    providers = []
+    workers = args.get("workers")
+    if isinstance(workers, list):
+        for entry in workers:
+            if isinstance(entry, dict) and entry.get("provider") is not None:
+                providers.append(str(entry.get("provider")).strip().lower())
+    if providers:
+        canonical = sorted({_VENDOR_CANONICAL.get(item, item)
+                            for item in providers})
+        environment = "+".join(canonical)
+        is_dsh = all(item == "deepseek" for item in canonical)
+    else:
+        raw = args.get("builder_provider")
+        if raw is None:
+            raw = _cfg_value(cfg, "builder_provider", "")
+        provider = str(raw or "").strip().lower()
+        if not provider:
+            provider = str(_cfg_value(cfg, "dsh_provider", "")
+                           or "").strip().lower()
+        canonical = _VENDOR_CANONICAL.get(provider, provider)
+        environment = canonical or "dsh"
+        is_dsh = canonical == "deepseek"
+    model = args.get("builder_model") or _cfg_value(cfg, "builder_model", "")
+    model = str(model).strip() or "unknown"
+    return environment, model, is_dsh
+
+
+def _spec_args_for_run(cfg, run_id):
+    """Best-effort job args for a run id (worker/model lookup only)."""
+    try:
+        jobs_dir = Path(str(_cfg_value(cfg, "jobs_dir", ""))).expanduser()
+        spec_path = jobs_dir / (run_id + ".job.json")
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    args = spec.get("args") if isinstance(spec, dict) else None
+    return args if isinstance(args, dict) else {}
+
+
+def _crewforeman_job_text(text, args=None, cfg=None):
+    """Rewrite DeepSeek job wording for non-dsh workers (section J)."""
+    if not isinstance(text, str):
+        return text
+    if "DeepSeek job" not in text and "DeepSeek Harness run" not in text:
+        return text
+    environment, model, is_dsh = _job_worker_model(args or {}, cfg)
+    if is_dsh:
+        return text
+    text = (text.replace("DeepSeek Harness run", "CrewForeman job")
+                .replace("DeepSeek job", "CrewForeman job"))
+    suffix = " (worker: %s, model: %s)" % (environment, model)
+    if suffix in text:
+        return text
+
+    def _tag(segment):
+        match = segment.group(0)
+        if "CrewForeman job" in match and "worker:" not in match:
+            return match[:-1] + suffix + "]"
+        return match
+
+    return _JOB_SEGMENT_RE.sub(_tag, text)
+
 
 MAC_TOOL_NAMES = ("keep_awake", "take_screenshot", "restart_client_app")
 
@@ -751,7 +886,7 @@ def tool_consult(args, cfg=None):
         if item.get("cost") is None:
             cost_known = False
         else:
-            total_cost += float(item["cost"])
+            total_cost += (0.0 if str(item["cost"]).strip().lower() == "subscription" else float(item["cost"]))
         usage = item.get("usage") or {}
         tin += int(usage.get("input_tokens") or 0)
         tout += int(usage.get("output_tokens") or 0)
@@ -1138,7 +1273,17 @@ def tool_harness(args, cfg=None):
     else:
         text, _run, _path = harness.run_harness(
             args, cfg, progress_cb=progress_cb, cancel_check=cancel_check)
-    return _safe_warning(text, cfg)
+    display_args = args
+    resume_id = (args.get("resume_run_id") or "").strip()
+    if resume_id and not args.get("builder_provider") and not args.get("workers"):
+        # The resumed run's worker comes from its own spec, not the resume call.
+        spec_args = _spec_args_for_run(cfg, resume_id)
+        if spec_args:
+            merged = dict(spec_args)
+            merged.update({key: value for key, value in args.items()
+                           if value is not None})
+            display_args = merged
+    return _crewforeman_job_text(_safe_warning(text, cfg), display_args, cfg)
 
 
 # --------------------------------------------------------------- skills tools
@@ -1458,6 +1603,15 @@ def tool_maintenance(args, cfg=None):
     if action == "clear_health":
         component = (args.get("component") or "").strip() or None
         cleared = board.clear(component)
+        if component == "builder":
+            # Per-vendor builder quarantine (brief P): clearing "builder"
+            # also clears the worker-namespaced builder components.
+            for _namespaced in ("builder:mimo", "builder:muse",
+                                "builder:codex"):
+                try:
+                    cleared += board.clear(_namespaced)
+                except Exception:
+                    pass
         scope = component or "all components"
         return ("Health cleared: %d quarantined component(s) reset (%s).\n%s"
                 % (cleared, scope, "\n".join(board.status_lines())))
@@ -1508,7 +1662,13 @@ def tool_maintenance(args, cfg=None):
 
 
 def tool_status(args, cfg=None):
-    return jobs.tool_status(args, _cfg(cfg))
+    cfg = _cfg(cfg)
+    text = jobs.tool_status(args, cfg)
+    if not isinstance(text, str):
+        return text
+    run_id = (args.get("run_id") or "").strip()
+    display_args = _spec_args_for_run(cfg, run_id) if run_id else {}
+    return _crewforeman_job_text(text, display_args, cfg)
 
 
 def tool_resume(args, cfg=None):
@@ -1547,11 +1707,15 @@ def bg_swarm(args, cfg=None):
 
 
 def bg_harness(args, cfg=None):
-    return jobs.start_job("harness_deepseek", args, cfg=cfg, **_job_options())
+    # The internal job tool name stays `harness_deepseek` so admission,
+    # dedupe and queue behaviour are byte-identical under the new name.
+    text = jobs.start_job("harness_deepseek", args, cfg=cfg, **_job_options())
+    return _crewforeman_job_text(text, args, cfg)
 
 
 def bg_resume(args, cfg=None):
-    return jobs.start_job("resume_deepseek", args, cfg=cfg, **_job_options())
+    text = jobs.start_job("resume_deepseek", args, cfg=cfg, **_job_options())
+    return _crewforeman_job_text(text, args, cfg)
 
 
 TOOL_IMPL = {
@@ -1560,6 +1724,10 @@ TOOL_IMPL = {
     "swarm_deepseek": tool_swarm,
     "list_deepseek_runs": tool_list,
     "read_deepseek_run": tool_read,
+    "crewforeman_status": tool_status,
+    "crewforeman_cancel": tool_cancel,
+    "crewforeman": tool_harness,
+    "crewforeman_resume": tool_resume,
     "deepseek_job_status": tool_status,
     "deepseek_job_cancel": tool_cancel,
     "harness_deepseek": tool_harness,
@@ -1581,6 +1749,8 @@ HANDLERS = {
     "ask_deepseek": bg_ask,
     "consult_deepseek": bg_consult,
     "swarm_deepseek": bg_swarm,
+    "crewforeman": bg_harness,
+    "crewforeman_resume": bg_resume,
     "harness_deepseek": bg_harness,
     "resume_deepseek": bg_resume,
     "keep_awake": tool_keep_awake,
@@ -1588,6 +1758,8 @@ HANDLERS = {
     "restart_client_app": tool_restart_client,
     "list_deepseek_runs": tool_list,
     "read_deepseek_run": tool_read,
+    "crewforeman_status": tool_status,
+    "crewforeman_cancel": tool_cancel,
     "deepseek_job_status": tool_status,
     "deepseek_job_cancel": tool_cancel,
     "rate_deepseek_run": tool_rate,
@@ -1753,7 +1925,9 @@ def _job_state(run_id, cfg):
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return state if isinstance(state, dict) else None
+    if isinstance(state, dict):
+        return jobs.observe_job_state(state, run_id, cfg)
+    return None
 
 
 def _task_journal(work_id, cfg):
@@ -1802,6 +1976,13 @@ def _refresh_task_from_job(store, task_id, cfg):
             run = None
     projection = events.project(run, state, journal, result_record)
     status = str((state or {}).get("status") or "").lower()
+    if ((state or {}).get("outcome_pending_exit")
+            or (status == "running" and (question or projection["terminal"])
+                and jobs.job_process_active(state, run_id, cfg))):
+        if task.get("status") == "input_required":
+            return store.update(task_id, status="working", question=None,
+                                options=[], statusMessage=None)
+        return task
     current_terminal = events.terminal_after_latest_admission(journal)
     terminal_event = current_terminal
 
@@ -2071,7 +2252,7 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
                 "text models and the separately installed DeepSeek Harness. Use "
                 "ask_deepseek for one cheap text call; consult_deepseek for "
                 "independent answers from configured OpenAI-compatible models; "
-                "swarm_deepseek is experimental. Use harness_deepseek for work that "
+                "swarm_deepseek is experimental. Use crewforeman for work that "
                 "must build, run or check files: it applies permission presets, "
                 "sizes the team, runs bounded waves, checkpoints every phase, resumes from "
                 "them, "

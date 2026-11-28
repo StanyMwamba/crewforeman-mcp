@@ -22,6 +22,31 @@ class VendorMessageTests(unittest.TestCase):
         self.assertNotIn("DeepSeek", message)
         self.assertNotIn("platform.deepseek.com", message)
 
+    def test_billing_remedies_name_the_execution_vendor(self):
+        cfg = Config({"dsh_provider": "kimi", "dsh_model": "kimi-k2"})
+        for provider, model, label, billing_host in (
+            ("muse", "muse-ember-1.0", "Meta/Muse", "dev.meta.ai"),
+            ("meta", "muse-ember-1.0-contributor", "Meta/Muse", "dev.meta.ai"),
+            ("codex", "", "OpenAI", None),
+            ("anthropic", "claude-sonnet-5-5", "Anthropic", None),
+            ("google", "gemini-2.5-pro", "Google", None),
+            ("openrouter", "openrouter/deepseek/deepseek-r1", "OpenRouter",
+             "openrouter.ai"),
+            ("mimo", "mimo-v2", "MiMo", "platform.xiaomimimo.com"),
+            ("dsh", "deepseek-r1", "DeepSeek", "platform.deepseek.com"),
+            ("kimi", "kimi-k2", "Kimi (Moonshot)", "platform.moonshot.cn"),
+        ):
+            with self.subTest(provider=provider, model=model):
+                message = harness.provider_error_message(
+                    {"provider": provider, "model": model,
+                     "error": "402 Billing verification failed (billing_error)"},
+                    cfg, role="builder")
+                self.assertIn(label, message)
+                if billing_host:
+                    self.assertIn(billing_host, message)
+                if provider != "kimi":
+                    self.assertNotIn("Moonshot", message)
+
     def test_deepseek_insufficient_balance_keeps_deepseek_remedy(self):
         message = harness.provider_error_message(
             {"error": "Insufficient Balance", "model": "deepseek-flash"})

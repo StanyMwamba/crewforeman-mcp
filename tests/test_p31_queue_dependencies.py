@@ -415,9 +415,13 @@ class SafetyNetTests(_StoreCase):
 class SchemaTests(unittest.TestCase):
     def test_tool_names_unchanged_and_params_additive(self):
         names = [tool["name"] for tool in server.TOOLS]
-        self.assertEqual(len(names), 20)
+        # Section J: vendor-neutral canonicals plus the old names kept as
+        # deprecated aliases (same schema/handler, "Deprecated, use ..." note).
+        self.assertEqual(len(names), 24)
         self.assertEqual(sorted(names), sorted([
             "approve_skill", "ask_deepseek", "consult_deepseek",
+            "crewforeman", "crewforeman_cancel", "crewforeman_resume",
+            "crewforeman_status",
             "deepseek_job_cancel", "deepseek_job_status",
             "deepseek_maintenance", "harness_deepseek", "keep_awake",
             "list_deepseek_runs", "list_skills", "rate_deepseek_run",
@@ -425,9 +429,9 @@ class SchemaTests(unittest.TestCase):
             "restart_client_app", "resume_deepseek", "retire_skill",
             "rollback_skill", "swarm_deepseek", "take_screenshot",
         ]))
-        self.assertIn("harness_deepseek", names)
+        self.assertIn("crewforeman", names)
         harness = next(tool for tool in server.TOOLS
-                       if tool["name"] == "harness_deepseek")
+                       if tool["name"] == "crewforeman")
         properties = harness["inputSchema"]["properties"]
         self.assertEqual(properties["urgent"]["type"], "boolean")
         self.assertEqual(properties["depends_on"]["type"], "string")

@@ -206,12 +206,311 @@ def _pid_alive(pid):
     return pid_alive(pid)
 
 
+def proc_start_time(pid):
+    """A stable start-time marker for *pid*, or ``None`` when unavailable.
+
+    The marker is only ever compared for equality with a fresh reading
+    taken on the same host (PID-reuse guard): Linux returns the
+    ``/proc`` starttime ticks, macOS/BSD the ``ps`` ``lstart`` string,
+    Windows the process creation FILETIME.  Sandboxed runners without
+    ``ps``/``/proc`` return ``None``; callers must treat ``None`` as
+    "cannot verify", never as a match.  Never raises.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        # Windows has no /proc or getpgid: use the process creation
+        # time (100ns FILETIME ticks) as the reuse guard so a
+        # recycled pid never verifies against an older registration.
+        # ctypes only; never raises.
+        handle = None
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+
+            class _FileTime(ctypes.Structure):
+                _fields_ = [("low", ctypes.c_uint32),
+                            ("high", ctypes.c_uint32)]
+
+            created, exited, kernel, user = (
+                _FileTime(), _FileTime(), _FileTime(), _FileTime())
+            if not kernel32.GetProcessTimes(
+                    handle, ctypes.byref(created), ctypes.byref(exited),
+                    ctypes.byref(kernel), ctypes.byref(user)):
+                return None
+            value = (int(created.high) << 32) | int(created.low)
+            return "ft %d" % value if value else None
+        except Exception:
+            return None
+        finally:
+            if handle:
+                try:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+    try:
+        with open("/proc/%d/stat" % pid, "r",
+                   encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except (OSError, ValueError):
+        text = ""
+    if text:
+        try:
+            tail = text.rsplit(")", 1)[-1].split()
+            # Field 22 (starttime) is index 20 after the comm field.
+            if len(tail) >= 20 and tail[19].isdigit():
+                return "ticks %s" % tail[19]
+        except (IndexError, ValueError):
+            pass
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5.0, check=False, universal_newlines=True)
+    except Exception:
+        return None
+    try:
+        text = (proc.stdout or "").strip()
+    except Exception:
+        return None
+    return text or None
+
+
+def descendant_pids(pid):
+    """All live descendant pids of *pid* (children, grandchildren, ...).
+
+    A ps-based ppid walk (``ps -axo pid=,ppid=``) that works on darwin and
+    linux (there is no /proc on darwin).  Independent of process group and
+    session: a descendant that called ``setsid``/``setpgid`` is still found.
+    Callers MUST snapshot BEFORE signalling the leader -- once the leader is
+    killed or reaped its children reparent to launchd/init and the ppid trail
+    is lost.  Never includes our own pid.  Never raises.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return []
+    if pid <= 0:
+        return []
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid="],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=5.0).stdout.decode("utf-8", "replace")
+    except Exception:
+        # The ps binary may be missing or its exec denied (sandboxed
+        # runners); fall back to a syscall-based ppid walk that spawns
+        # nothing.  Any fallback failure still returns [].
+        return _descendants_without_ps(pid)
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            child, parent = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(parent, []).append(child)
+    result, stack, seen = [], [pid], {pid}
+    me = os.getpid()
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child in seen or child == me:
+                continue
+            seen.add(child)
+            result.append(child)
+            stack.append(child)
+    return result
+
+
+def _walk_descendant_pids(pid, parents):
+    """Shared ppid-map walk; never includes our own pid, never raises."""
+    children = {}
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+    result, stack, seen = [], [pid], {pid}
+    try:
+        me = os.getpid()
+    except Exception:
+        me = -1
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child in seen or child == me:
+                continue
+            seen.add(child)
+            result.append(child)
+            stack.append(child)
+    return result
+
+
+def _libproc_ppid_map():
+    """{pid: ppid} via libproc (darwin, no subprocess). Raises on failure."""
+    import ctypes
+    import struct
+    PROC_ALL_PIDS, PROC_PIDTBSDINFO = 1, 3
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    lib.proc_listpids.restype = ctypes.c_int
+    lib.proc_listpids.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+    lib.proc_pidinfo.restype = ctypes.c_int
+    lib.proc_pidinfo.argtypes = [
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+        ctypes.c_void_p, ctypes.c_int]
+    size = lib.proc_listpids(PROC_ALL_PIDS, 0, None, 0)
+    if size <= 0:
+        raise OSError("proc_listpids probe failed")
+    buf = (ctypes.c_int * (size // 4 + 8))()
+    got = lib.proc_listpids(PROC_ALL_PIDS, 0, buf, ctypes.sizeof(buf))
+    if got <= 0:
+        raise OSError("proc_listpids failed")
+    mapping = {}
+    info = ctypes.create_string_buffer(1024)
+    for index in range(got // 4):
+        item = int(buf[index])
+        if item <= 0:
+            continue
+        if lib.proc_pidinfo(
+                item, PROC_PIDTBSDINFO, 0, info, 1024) < 32:
+            continue
+        real, ppid = struct.unpack_from("ii", bytes(info.raw), 12)
+        if real != item or ppid <= 0:  # layout self-check; skip foreign pids
+            continue
+        mapping[item] = ppid
+    return mapping
+
+
+def _procfs_ppid_map():
+    """{pid: ppid} via /proc (linux, no subprocess). Raises on failure."""
+    mapping = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as handle:
+                data = handle.read().decode("utf-8", "replace")
+            ppid = int(data.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if ppid > 0:
+            mapping[int(name)] = ppid
+    if not mapping:
+        raise OSError("/proc walk found nothing")
+    return mapping
+
+
+def _descendants_without_ps(pid):
+    """ppid walk without the ``ps`` binary; [] on any failure."""
+    try:
+        if sys.platform == "darwin":
+            mapping = _libproc_ppid_map()
+        elif sys.platform.startswith("linux"):
+            mapping = _procfs_ppid_map()
+        else:
+            return []
+    except Exception:
+        return []
+    try:
+        return _walk_descendant_pids(pid, mapping)
+    except Exception:
+        return []
+
+
+def kill_tree(pid, grace=2.0, force=False, alive=None, descendants=None):
+    """SIGTERM the collected descendants + the pgid, then SIGKILL after grace.
+
+    Shared POSIX tree-kill.  Descendants are collected with
+    :func:`descendant_pids` BEFORE any signal (killing the leader reparents
+    its children and hides the ppid trail) and signalled individually, so a
+    grandchild that moved into its own group/session (``setsid``/``setpgid``)
+    is reached even though ``killpg`` cannot see it.  The leader's process
+    group is signalled too when it leads one -- never our own group.
+
+    ``force=True`` SIGKILLs immediately (cancel paths that have always
+    hard-killed); otherwise SIGTERM is sent first and what survives gets
+    SIGKILL after ``grace`` seconds (the SIGTERM->SIGKILL grace semantics).
+    ``alive`` overrides the liveness probe (e.g. a Popen's ``poll()``, which
+    also reaps zombies); ``descendants`` may pass a pre-taken snapshot.
+    Tolerates pid reuse and zombies: dead pids are skipped and our own pid is
+    never signalled.  Returns a small dict for the run record; never raises.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return {"terminated": False, "reason": "invalid pid"}
+    if pid <= 0 or pid == os.getpid():
+        return {"terminated": False, "reason": "refused unsafe pid"}
+    is_alive = alive if alive is not None else _pid_alive
+    if descendants is None:
+        # Walk only while the leader is provably alive: a reaped pid may have
+        # been reused and walking it would target an unrelated process tree.
+        descendants = descendant_pids(pid) if is_alive(pid) else []
+    pgid = None
+    try:
+        pgid = os.getpgid(pid)
+    except (OSError, ValueError):
+        pgid = None
+    # Only signal a group when the target leads it. Signalling the server's own
+    # group would kill the MCP client process.
+    use_group = pgid is not None and pgid == pid and pgid != os.getpgid(0)
+    method = "killpg" if use_group else "kill"
+
+    def _signal(sig, targets):
+        for target in targets:
+            try:
+                os.kill(target, sig)
+            except (OSError, ValueError):
+                pass
+
+    term_error = None
+    if not force:
+        _signal(signal.SIGTERM, [d for d in descendants if d != pid])
+        try:
+            if use_group:
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError) as exc:
+            # Keep going: descendants that left the group may still be alive
+            # and must not be left to survive just because the leader is gone.
+            term_error = exc
+        deadline = time.time() + max(0.0, float(grace))
+        while time.time() < deadline and is_alive(pid):
+            time.sleep(0.05)
+    if force or is_alive(pid):
+        try:
+            if use_group:
+                os.killpg(pgid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+    # SIGKILL what survived -- per-pid, so a grandchild in its own session is
+    # reached.  Alive-filter first: a pids freed during the grace period may
+    # already belong to someone else.
+    _signal(signal.SIGKILL,
+            [d for d in descendants if d != pid and _pid_alive(d)])
+    if term_error is not None:
+        return {"terminated": False, "method": method, "reason": str(term_error)}
+    return {"terminated": True, "method": method}
+
+
 def terminate_tree(pid, system=None, runner=None, timeout=5.0):
     """Terminate one process and its children; never signal our own group.
 
-    POSIX: SIGTERM to the child's own process group (when it leads one), wait,
-    then SIGKILL. Windows: ``taskkill /PID <pid> /T /F``. Returns a small dict
-    for the run record; never raises.
+    POSIX: SIGTERM to the child's own process group (when it leads one) AND
+    to every ppid-descendant (a grandchild that did ``setsid``/``setpgid``
+    escapes the group), wait, then SIGKILL what survives. Windows:
+    ``taskkill /PID <pid> /T /F``. Returns a small dict for the run record;
+    never raises.
     """
     system = normalize_system(system)
     try:
@@ -230,34 +529,7 @@ def terminate_tree(pid, system=None, runner=None, timeout=5.0):
             return {"terminated": code == 0, "method": "taskkill", "exit_code": code}
         except Exception as exc:
             return {"terminated": False, "method": "taskkill", "reason": str(exc)}
-    pgid = None
-    try:
-        pgid = os.getpgid(pid)
-    except (OSError, ValueError):
-        pgid = None
-    # Only signal a group when the target leads it. Signalling the server's own
-    # group would kill the MCP client process.
-    use_group = pgid is not None and pgid == pid and pgid != os.getpgid(0)
-    try:
-        if use_group:
-            os.killpg(pgid, signal.SIGTERM)
-        else:
-            os.kill(pid, signal.SIGTERM)
-    except (OSError, ValueError) as exc:
-        return {"terminated": False, "method": "killpg" if use_group else "kill",
-                "reason": str(exc)}
-    deadline = time.time() + max(0.0, float(timeout))
-    while time.time() < deadline and _pid_alive(pid):
-        time.sleep(0.05)
-    if _pid_alive(pid):
-        try:
-            if use_group:
-                os.killpg(pgid, signal.SIGKILL)
-            else:
-                os.kill(pid, signal.SIGKILL)
-        except (OSError, ValueError):
-            pass
-    return {"terminated": True, "method": "killpg" if use_group else "kill"}
+    return kill_tree(pid, grace=timeout)
 
 
 def keep_awake_command(system=None, runner=None):

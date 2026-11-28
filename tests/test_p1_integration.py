@@ -269,14 +269,18 @@ class SchemaContractTests(unittest.TestCase):
 
     def test_tool_names_and_additive_schema_fields(self):
         tools = {tool["name"]: tool for tool in server.TOOLS}
-        self.assertEqual(len(tools), 20)
-        self.assertIn("idempotency_key",
-                      tools["harness_deepseek"]["inputSchema"]["properties"])
-        self.assertIn("events_since",
-                      tools["deepseek_job_status"]["inputSchema"]["properties"])
-        resume = tools["resume_deepseek"]["inputSchema"]["properties"]
-        self.assertIn("answer", resume)
-        self.assertIn("option", resume)
+        # Section J: 20 canonical + 4 deprecated aliases sharing one schema.
+        self.assertEqual(len(tools), 24)
+        for name in ("crewforeman", "harness_deepseek"):
+            self.assertIn("idempotency_key",
+                          tools[name]["inputSchema"]["properties"])
+        for name in ("crewforeman_status", "deepseek_job_status"):
+            self.assertIn("events_since",
+                          tools[name]["inputSchema"]["properties"])
+        for name in ("crewforeman_resume", "resume_deepseek"):
+            resume = tools[name]["inputSchema"]["properties"]
+            self.assertIn("answer", resume)
+            self.assertIn("option", resume)
 
     def test_dispatch_returns_json_text_and_structured_content(self):
         run_id = "fixture-run-001"

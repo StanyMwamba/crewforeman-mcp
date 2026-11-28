@@ -445,7 +445,8 @@ def record(candidate, reason_class, status="skipped", main_error="",
     if status not in ("ok", "failed", "skipped"):
         status = "skipped"
     known = bool(cost_known)
-    settled = float(cost_usd) if known and cost_usd is not None else None
+    settled = ((0.0 if str(cost_usd).strip().lower() == "subscription" else float(cost_usd))
+               if known and cost_usd is not None else None)
     try:
         attempts = max(0, int(attempts))
     except (TypeError, ValueError):

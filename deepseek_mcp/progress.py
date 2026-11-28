@@ -282,3 +282,64 @@ class ChildActivity(object):
             self._newest = newest
         return {"changed": changed, "active": active,
                 "sessions": len(current), "newest": newest}
+
+
+# --- Worker progress labels (3.15.1, C.4) --------------------------------
+# The MiMo path used to render ``builder: step step``: a step counter was
+# formatted with both fields defaulting to ``step``.  harness.py renders tool
+# progress as ``"%s: %d tool call(s), last: %s, %d s"``; these helpers give
+# status.py (and any vendor adapter) one correct formatter for both vendors.
+
+DEFAULT_WORKER = "builder"
+
+
+def worker_label(vendor=None, worker=None):
+    """Short vendor-qualified worker name, e.g. ``mimo:builder``."""
+    name = str(worker or DEFAULT_WORKER).strip() or DEFAULT_WORKER
+    vendor_text = str(vendor or "").strip().lower()
+    if vendor_text:
+        return "%s:%s" % (vendor_text, name)
+    return name
+
+
+def format_tool_progress(worker=None, tool_calls=0, last_tool=None,
+                         elapsed=None, agents=None, vendor=None):
+    """One live progress line: vendor, agents, tool calls, last tool.
+
+    Mirrors the harness tool-progress wording so a MiMo worker reads like the
+    dsh path (``mimo:builder: 2 agent(s), 5 tool call(s), last: Read, 12 s``)
+    and never like ``builder: step step``.
+    """
+    try:
+        calls = max(0, int(tool_calls or 0))
+    except (TypeError, ValueError):
+        calls = 0
+    try:
+        agent_count = max(0, int(agents or 0))
+    except (TypeError, ValueError):
+        agent_count = 0
+    parts = ["%s: %d agent(s)" % (worker_label(vendor, worker), agent_count),
+             "%d tool call(s)" % calls]
+    tool = str(last_tool or "").strip()
+    if tool:
+        parts.append("last: %s" % tool)
+    if elapsed is not None:
+        try:
+            parts.append("%d s" % round(float(elapsed)))
+        except (TypeError, ValueError):
+            pass
+    return ", ".join(parts)
+
+
+def format_worker_progress(state):
+    """Format a worker-state dict (``.get``-tolerant) into one live line."""
+    if not isinstance(state, dict):
+        state = {}
+    return format_tool_progress(
+        worker=state.get("worker") or state.get("name"),
+        tool_calls=state.get("tool_calls", state.get("tools", 0)),
+        last_tool=state.get("last_tool"),
+        elapsed=state.get("elapsed"),
+        agents=state.get("agents", 0),
+        vendor=state.get("vendor"),
+    )

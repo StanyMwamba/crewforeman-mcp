@@ -775,7 +775,8 @@ def history_stats(runs, task_type, concurrency=DEFAULT_CONCURRENCY,
 
 def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
                   default_subagents=DEFAULT_SUBAGENTS,
-                  concurrency=DEFAULT_CONCURRENCY, runs=None):
+                  concurrency=DEFAULT_CONCURRENCY, runs=None,
+                  worker=None, limit_source=None):
     """Choose the starting subagent count for one builder run.
 
     Explicit ``subagents`` wins exactly (including 0 and values above the
@@ -794,6 +795,14 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
         concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
     except (TypeError, ValueError):
         concurrency = DEFAULT_CONCURRENCY
+    worker_tag = ""
+    if worker and str(worker).strip().lower() not in ("", "dsh", "deepseek", "harness"):
+        w_name = str(worker).strip().lower()
+        s_name = str(limit_source or "").strip()
+        if s_name:
+            worker_tag = " (%s, %s)" % (w_name, s_name)
+        else:
+            worker_tag = " (%s)" % w_name
 
     if explicit is not None:
         count = max(0, int(explicit))
@@ -806,9 +815,9 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
             reason = (
                 "Caller explicitly requested %d subagent(s); exact count kept. "
                 "Task type %s (%s size: %d words, %d deliverable(s)). Waves at "
-                "concurrency %d: %s." % (
+                "concurrency %d%s: %s." % (
                     count, classification["label"], size["size"], size["words"],
-                    size["deliverables"], concurrency,
+                    size["deliverables"], concurrency, worker_tag,
                     " + ".join(str(item) for item in waves))
             )
             complexity = "explicit"
@@ -820,6 +829,7 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
             "history": {"runs": 0, "best_count": None, "best": None,
                         "groups": [], "target": DEFAULT_QUALITY_TARGET},
             "agent_choice_reason": reason, "model_hint": None,
+            "worker": worker or "dsh", "limit_source": limit_source,
         }
 
     try:
@@ -975,15 +985,16 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
                       "mean cost %s, %d runs)." % (
                           model_hint["model"], model_hint["mean_utility"],
                           cost_text, model_hint["runs"]))
-    pieces.append("Waves at concurrency %d: %s." % (
-        concurrency, " + ".join(str(item) for item in waves)))
+    pieces.append("Waves at concurrency %d%s: %s." % (
+        concurrency, worker_tag, " + ".join(str(item) for item in waves)))
     reason = " ".join(pieces)
     return {
         "subagents": adjusted, "reason": reason, "complexity": task_type,
         "task_type": task_type, "size": size, "start_subagents": start,
         "concurrency": concurrency, "signals": signals, "waves": waves,
         "history": history, "agent_choice_reason": reason,
-        "model_hint": model_hint,
+        "model_hint": model_hint, "worker": worker or "dsh",
+        "limit_source": limit_source,
     }
 
 
@@ -1255,6 +1266,571 @@ def _creative_revision_contract():
     )
 
 
+def _build_mimo_task(prompt, subagents, reason, *, skill=None, quality=True,
+                     quality_rounds=DEFAULT_QUALITY_ROUNDS,
+                     quality_target=DEFAULT_QUALITY_TARGET,
+                     concurrency=DEFAULT_CONCURRENCY,
+                     independent_review=True,
+                     project_map_hint=None, plan_block=None,
+                     failure_note=None, extra_sections=None):
+    """MiMo-native team task text (the ``actor``/``task`` toolset).
+
+    MiMo has no ``workflow``/``parallel()`` tooling: subagents are spawned with
+    the ``actor`` tool (spawn/wait/status/send) and tracked with ``task``. The
+    concurrency limit comes from MiMo's own config (default min(16, 2xCPU)) and
+    arrives here as ``concurrency``. This text therefore never carries the
+    dsh-only workflow/parallel()/children/Chrome rules.
+    """
+    parts = [prompt.strip()]
+    if plan_block:
+        parts.append("\n\n%s\n" % str(plan_block).strip())
+    if project_map_hint:
+        parts.append("\n\n## Persisted project map (connector)\n\n%s\n"
+                     % str(project_map_hint).strip())
+    try:
+        concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
+    except (TypeError, ValueError):
+        concurrency = DEFAULT_CONCURRENCY
+    count = int(subagents) if subagents else 0
+    if count <= 0:
+        parts.append(
+            "\n\nWork method: this is a simple task. Do it directly with a "
+            "single agent; do not start subagents.")
+    else:
+        waves = _wave_sizes(count, concurrency)
+        wave_text = " + ".join(str(size) for size in waves)
+        noun = "subagent" if count == 1 else "subagents"
+        parts.append(
+            "\n\nWork method (concurrency limit first): use %d %s in total, "
+            "split into waves of AT MOST %d (%s). Spawn every subagent with the "
+            "`actor` tool (operation actions: spawn, wait, status, send) and "
+            "track each one as a `task`. Never run more than %d subagents at "
+            "once - %d is the MiMo concurrency limit for this run - and always "
+            "wait for a wave to finish before spawning the next one. Each "
+            "subagent takes a different approach or part of the task; compare "
+            "and combine their results into the single best final answer. "
+            "Chosen automatically: %s. Save final deliverables as files in the "
+            "working folder and list their names in your final answer. Run each "
+            "wave as its own batch of `actor` spawn calls; never interleave two "
+            "waves."
+            % (count, noun, concurrency, wave_text, concurrency, concurrency,
+               reason))
+        if count > 1:
+            first_wave = waves[0] if waves else count
+            section = (
+                "\n\n## Pipelined, learning waves\n"
+                "Run the waves strictly one after another: a wave is finished "
+                "only when its result file is on disk. Do not run the same wave "
+                "again. Every wave after the first must improve on the previous "
+                "one.\n"
+                "Time budget: each builder gets 6 minutes of wall-clock time and "
+                "at most 12 tool calls; the whole wave must return within 7 "
+                "minutes. The first write must be the candidate file (a rough "
+                "draft is fine); then write the result and return. One slow "
+                "child stalls the whole wave: never let a single render command "
+                "or retry loop run unbounded, and do not wait for a perfect "
+                "candidate before saving it.\n"
+                "1. Wave 1: spawn %d builder subagents in ONE `actor` batch "
+                "(never more than %d alive at once). Each builder writes a "
+                "distinct candidate file (or part) FIRST and returns a "
+                "one-paragraph result with its file path. Every builder must "
+                "return within its 6-minute budget even if QA is incomplete; a "
+                "builder that cannot finish must still write its candidate file "
+                "and report the limitation. Save every builder's result and "
+                "path to `wave-1-results.md` as soon as the wave returns, "
+                "before starting the next wave.\n"
+                % (first_wave, concurrency))
+            section += (
+                "2. When wave 1 returns and `wave-1-results.md` exists, spawn a "
+                "SUB-LEADER subagent with `actor` in its own call. Give it the "
+                "wave-1 file paths (not contents) and ask for a compact "
+                "structured summary in `wave-1-summary.md`: `{wave, "
+                "best_candidate_path, strengths, defects, discarded_approaches, "
+                "next_seed}`. The lead reads only summaries, never all "
+                "drafts.\n")
+            if len(waves) > 1:
+                section += (
+                    "3. Wave 2: after `wave-1-summary.md` is saved, spawn wave 2 "
+                    "with a NEW `actor` batch seeded with the summary's "
+                    "`best_candidate_path` plus its defect list. Tell every "
+                    "wave-2 builder to improve that candidate and fix those "
+                    "defects, not start over. Spawn at most %d builders and "
+                    "never more than %d at once; save each wave's results to "
+                    "`wave-2-results.md` before starting the next wave.\n"
+                    % (waves[1], concurrency)) + (
+                    "4. Repeat for each later wave: one new `actor` batch; seed "
+                    "it with the best candidate and defect list; keep the best "
+                    "candidate forward; save `wave-<n>-results.md` before the "
+                    "next wave.\n"
+                    "5. If a wave hangs or errors, do not restart it and do not "
+                    "re-run an earlier wave. Record it as hung, keep the files "
+                    "it already wrote, and continue with the waves already "
+                    "finished; a hung wave must never block the run.\n")
+            else:
+                section += (
+                    "3. This run has a single wave: use the ONE `actor` batch "
+                    "above, then the SUB-LEADER summary. If that batch hangs, "
+                    "do not restart it; keep any candidate files it wrote, and "
+                    "use the summary to consolidate the best candidate and fix "
+                    "every listed defect before writing the final deliverables. "
+                    "Save the wave's results to `wave-1-results.md`.\n")
+            section += (
+                "Finally, keep each summary to roughly 200 words. The final "
+                "answer must name the best candidate path and list every "
+                "deliverable file.")
+            parts.append(section)
+            parts.append(
+                "\n\n## Team artifacts (connector-owned overlap/waste checks)\n"
+                "Before building, write `SLICES.md` in the working folder: one "
+                "section per wave and, under it, one entry per slice naming its "
+                "exact `Writes:` list of files. Keep write-sets disjoint inside "
+                "a wave; shared files are reported as a warning, never a "
+                "block.\n"
+                "At the end, write `WASTE_REPORT.md` with `Agents launched: N`, "
+                "`Agents used: N` and `Agents discarded: N` so the connector "
+                "can size the next team.\n")
+
+    if failure_note:
+        parts.append("\n\n%s\n" % str(failure_note).strip())
+    if extra_sections:
+        for section in extra_sections:
+            text = str(section or "").strip()
+            if text:
+                parts.append("\n\n%s\n" % text)
+
+    parts.append(
+        "\n\n## Execution safety (hard requirement)\n"
+        "- Every server, network, render or other potentially blocking command "
+        "MUST run under a hard shell timeout, e.g. `timeout 60 <cmd> ...` (on "
+        "macOS without coreutils, use `gtimeout 60 ...` or "
+        "`perl -e 'alarm 60; exec @ARGV' -- ...`). A tool-level timeout "
+        "(`timeoutMs`) is not enough: it does not reliably end the process "
+        "group, so the command can keep the child alive after the tool reports "
+        "a timeout.\n"
+        "- Write the candidate file FIRST, then do optional QA. No unbounded "
+        "retry loops. Make at most 2 render attempts in total; if both fail, "
+        "keep the source candidate and record `render unavailable: <reason>` "
+        "in the result file.\n")
+    if count <= 1:
+        parts.append(
+            "\n\n## Time budget (hard requirement)\n"
+            "Finish within 6 minutes of wall-clock time and at most 12 tool "
+            "calls. Write the deliverable file FIRST (a rough draft is fine), "
+            "then run only the checks needed to make it correct, and return. "
+            "Do not wait for a perfect result and do not retry a failed command "
+            "more than twice.\n")
+
+    if skill and skill.get("content"):
+        parts.append(
+            "\n\n## Skill checklist: %s\n"
+            "Apply this checklist explicitly. Check every item and report "
+            "anything that cannot be met.\n\n%s"
+            % (skill.get("title") or skill.get("key"), skill["content"].strip()))
+
+    try:
+        rounds = max(1, int(quality_rounds))
+    except Exception:
+        rounds = DEFAULT_QUALITY_ROUNDS
+
+    if quality:
+        parts.append(
+            "\n\n## Mandatory quality loop (builder self-check)\n"
+            "Do not stop at the first plausible draft. Run this loop:\n"
+            "(a) Restate the brief as a numbered checklist of requirements and "
+            "acceptance criteria before doing the work.\n"
+            "(b) Have subagents produce independent candidates (different "
+            "approaches or parts).\n"
+            "(c) Run automatic checks appropriate to the deliverable: build, "
+            "tests and lint for code; completeness, length and tone for "
+            "documents; schema and row counts for data; overflow, clipping and "
+            "readability for rendered output (under the hard timeout above, at "
+            "most two render attempts).\n"
+            "(d) Use a separate REVIEWER subagent that did not create the "
+            "candidate. It must inspect the output and score it 0-10 against "
+            "the checklist, listing concrete defects with evidence file paths. "
+            "A blocking defect is any missing required fact, broken artifact, "
+            "incorrect result or safety violation; it cannot be averaged away "
+            "by a high score.\n"
+            "(e) Revise and repeat until the score is >= %.1f/10 and there are "
+            "zero blocking defects, or until %d revision %s have been used. Do "
+            "not let the reviewer review its own work.\n"
+            "(f) Write QUALITY_REPORT.md in the working folder with: the "
+            "checklist, scores per round, defects found and fixed, evidence "
+            "file paths, and the final score. Return the final score in your "
+            "answer as 'Final quality score: X/10'. This is your self-score "
+            "only; the connector will run an independent reviewer "
+            "afterwards.\n"
+            % (quality_target, rounds, "round" if rounds == 1 else "rounds"))
+
+    if independent_review and count > 0:
+        parts.append(
+            "\n\n## Independent verification by the connector\n"
+            "After you finish, a separate fresh MiMo reviewer agent (new "
+            "session, same workspace, read-only intent) will review the "
+            "deliverable files against the original brief and this skill "
+            "checklist. It will not trust your QUALITY_REPORT.md conclusions. "
+            "It may run tests and inspect rendered output, then return its own "
+            "0-10 score, blocking defects with evidence, and a fix list; the "
+            "connector persists that report as REVIEW.md. If its score is "
+            "below %.1f or it finds a blocking defect, a revision run will "
+            "address only that fix list and the connector will review again "
+            "(up to %d review round(s)). Therefore: make the deliverables "
+            "self-contained, put evidence paths in QUALITY_REPORT.md, and list "
+            "every output file in your final answer.\n"
+            % (quality_target, rounds))
+
+    if quality:
+        parts.append(
+            "\n\nSave all deliverables (including QUALITY_REPORT.md) in the "
+            "working folder. In the final answer list every file written and "
+            "include the final quality score.")
+    else:
+        parts.append(
+            "\n\nSave all deliverables in the working folder. In the final "
+            "answer list every file written.")
+    return "".join(parts)
+
+
+def _build_muse_task(prompt, subagents, reason, *, skill=None, quality=True,
+                     quality_rounds=DEFAULT_QUALITY_ROUNDS,
+                     quality_target=DEFAULT_QUALITY_TARGET,
+                     concurrency=DEFAULT_CONCURRENCY,
+                     independent_review=True,
+                     project_map_hint=None, plan_block=None,
+                     failure_note=None, extra_sections=None):
+    """Muse-native team task text (trusted-workspace agent delegation).
+
+    Muse Code has no ``workflow``/``parallel()`` tooling and no
+    children/capability rules: subagents are delegated agents that run
+    in the trusted workspace.  The concurrency limit comes from Muse's
+    own detection (``muse_max_concurrent_agents`` override or the
+    ``min(16, 2xCPU)`` default) and arrives here as ``concurrency``.
+    This text therefore never carries the dsh-only
+    workflow/parallel()/children/Chrome rules.
+    """
+    parts = [prompt.strip()]
+    if plan_block:
+        parts.append("\n\n%s\n" % str(plan_block).strip())
+    if project_map_hint:
+        parts.append("\n\n## Persisted project map (connector)\n\n%s\n"
+                     % str(project_map_hint).strip())
+    try:
+        concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
+    except (TypeError, ValueError):
+        concurrency = DEFAULT_CONCURRENCY
+    count = int(subagents) if subagents else 0
+    if count <= 0:
+        parts.append(
+            "\n\nWork method: this is a simple task. Do it directly with a "
+            "single agent; do not delegate to subagents.")
+    else:
+        waves = _wave_sizes(count, concurrency)
+        wave_text = " + ".join(str(size) for size in waves)
+        noun = "subagent" if count == 1 else "subagents"
+        parts.append(
+            "\n\nWork method (concurrency limit first): use %d %s in total, "
+            "split into waves of AT MOST %d (%s). Delegate every subagent "
+            "as a Muse agent in this trusted workspace and wait for each "
+            "wave to finish before starting the next one; never run more "
+            "than %d subagents at once - %d is the Muse concurrency limit "
+            "for this run. Each subagent takes a different approach or "
+            "part of the task; compare and combine their results into the "
+            "single best final answer. "
+            "Chosen automatically: %s. Save final deliverables as files in the "
+            "working folder and list their names in your final answer. Run "
+            "each wave as its own delegation batch; never interleave two "
+            "waves."
+            % (count, noun, concurrency, wave_text, concurrency, concurrency,
+               reason))
+        if count > 1:
+            first_wave = waves[0] if waves else count
+            section = (
+                "\n\n## Pipelined, learning waves\n"
+                "Run the waves strictly one after another: a wave is finished "
+                "only when its result file is on disk. Do not run the same wave "
+                "again. Every wave after the first must improve on the previous "
+                "one.\n"
+                "Time budget: each builder gets 6 minutes of wall-clock time and "
+                "at most 12 tool calls; the whole wave must return within 7 "
+                "minutes. The first write must be the candidate file (a rough "
+                "draft is fine); then write the result and return. One slow "
+                "child stalls the whole wave: never let a single render command "
+                "or retry loop run unbounded, and do not wait for a perfect "
+                "candidate before saving it.\n"
+                "1. Wave 1: delegate to %d builder subagents in ONE batch "
+                "(never more than %d alive at once). Each builder writes a "
+                "distinct candidate file (or part) FIRST and returns a "
+                "one-paragraph result with its file path. Every builder must "
+                "return within its 6-minute budget even if QA is incomplete; a "
+                "builder that cannot finish must still write its candidate file "
+                "and report the limitation. Save every builder's result and "
+                "path to `wave-1-results.md` as soon as the wave returns, "
+                "before starting the next wave.\n"
+                % (first_wave, concurrency))
+            section += (
+                "2. When wave 1 returns and `wave-1-results.md` exists, delegate "
+                "a SUB-LEADER subagent in its own call. Give it the "
+                "wave-1 file paths (not contents) and ask for a compact "
+                "structured summary in `wave-1-summary.md`: `{wave, "
+                "best_candidate_path, strengths, defects, discarded_approaches, "
+                "next_seed}`. The lead reads only summaries, never all "
+                "drafts.\n")
+            if len(waves) > 1:
+                section += (
+                    "3. Wave 2: after `wave-1-summary.md` is saved, start wave 2 "
+                    "with a NEW delegation batch seeded with the summary's "
+                    "`best_candidate_path` plus its defect list. Tell every "
+                    "wave-2 builder to improve that candidate and fix those "
+                    "defects, not start over. Delegate to at most %d builders and "
+                    "never more than %d at once; save each wave's results to "
+                    "`wave-2-results.md` before starting the next wave.\n"
+                    % (waves[1], concurrency)) + (
+                    "4. Repeat for each later wave: one new delegation batch; seed "
+                    "it with the best candidate and defect list; keep the best "
+                    "candidate forward; save `wave-<n>-results.md` before the "
+                    "next wave.\n"
+                    "5. If a wave hangs or errors, do not restart it and do not "
+                    "re-run an earlier wave. Record it as hung, keep the files "
+                    "it already wrote, and continue with the waves already "
+                    "finished; a hung wave must never block the run.\n")
+            else:
+                section += (
+                    "3. This run has a single wave: use the ONE delegation batch "
+                    "above, then the SUB-LEADER summary. If that batch hangs, "
+                    "do not restart it; keep any candidate files it wrote, and "
+                    "use the summary to consolidate the best candidate and fix "
+                    "every listed defect before writing the final deliverables. "
+                    "Save the wave's results to `wave-1-results.md`.\n")
+            section += (
+                "Finally, keep each summary to roughly 200 words. The final "
+                "answer must name the best candidate path and list every "
+                "deliverable file.")
+            parts.append(section)
+            parts.append(
+                "\n\n## Team artifacts (connector-owned overlap/waste checks)\n"
+                "Before building, write `SLICES.md` in the working folder: one "
+                "section per wave and, under it, one entry per slice naming its "
+                "exact `Writes:` list of files. Keep write-sets disjoint inside "
+                "a wave; shared files are reported as a warning, never a "
+                "block.\n"
+                "At the end, write `WASTE_REPORT.md` with `Agents launched: N`, "
+                "`Agents used: N` and `Agents discarded: N` so the connector "
+                "can size the next team.\n")
+
+    if failure_note:
+        parts.append("\n\n%s\n" % str(failure_note).strip())
+    if extra_sections:
+        for section in extra_sections:
+            text = str(section or "").strip()
+            if text:
+                parts.append("\n\n%s\n" % text)
+
+    parts.append(
+        "\n\n## Execution safety (hard requirement)\n"
+        "- Every server, network, render or other potentially blocking command "
+        "MUST run under a hard shell timeout, e.g. `timeout 60 <cmd> ...` (on "
+        "macOS without coreutils, use `gtimeout 60 ...` or "
+        "`perl -e 'alarm 60; exec @ARGV' -- ...`). A tool-level timeout "
+        "(`timeoutMs`) is not enough: it does not reliably end the process "
+        "group, so the command can keep the child alive after the tool reports "
+        "a timeout.\n"
+        "- Write the candidate file FIRST, then do optional QA. No unbounded "
+        "retry loops. Make at most 2 render attempts in total; if both fail, "
+        "keep the source candidate and record `render unavailable: <reason>` "
+        "in the result file.\n")
+    if count <= 1:
+        parts.append(
+            "\n\n## Time budget (hard requirement)\n"
+            "Finish within 6 minutes of wall-clock time and at most 12 tool "
+            "calls. Write the deliverable file FIRST (a rough draft is fine), "
+            "then run only the checks needed to make it correct, and return. "
+            "Do not wait for a perfect result and do not retry a failed command "
+            "more than twice.\n")
+
+    if skill and skill.get("content"):
+        parts.append(
+            "\n\n## Skill checklist: %s\n"
+            "Apply this checklist explicitly. Check every item and report "
+            "anything that cannot be met.\n\n%s"
+            % (skill.get("title") or skill.get("key"), skill["content"].strip()))
+
+    try:
+        rounds = max(1, int(quality_rounds))
+    except Exception:
+        rounds = DEFAULT_QUALITY_ROUNDS
+
+    if quality:
+        parts.append(
+            "\n\n## Mandatory quality loop (builder self-check)\n"
+            "Do not stop at the first plausible draft. Run this loop:\n"
+            "(a) Restate the brief as a numbered checklist of requirements and "
+            "acceptance criteria before doing the work.\n"
+            "(b) Have subagents produce independent candidates (different "
+            "approaches or parts).\n"
+            "(c) Run automatic checks appropriate to the deliverable: build, "
+            "tests and lint for code; completeness, length and tone for "
+            "documents; schema and row counts for data; overflow, clipping and "
+            "readability for rendered output (under the hard timeout above, at "
+            "most two render attempts).\n"
+            "(d) Use a separate REVIEWER subagent that did not create the "
+            "candidate. It must inspect the output and score it 0-10 against "
+            "the checklist, listing concrete defects with evidence file paths. "
+            "A blocking defect is any missing required fact, broken artifact, "
+            "incorrect result or safety violation; it cannot be averaged away "
+            "by a high score.\n"
+            "(e) Revise and repeat until the score is >= %.1f/10 and there are "
+            "zero blocking defects, or until %d revision %s have been used. Do "
+            "not let the reviewer review its own work.\n"
+            "(f) Write QUALITY_REPORT.md in the working folder with: the "
+            "checklist, scores per round, defects found and fixed, evidence "
+            "file paths, and the final score. Return the final score in your "
+            "answer as 'Final quality score: X/10'. This is your self-score "
+            "only; the connector will run an independent reviewer "
+            "afterwards.\n"
+            % (quality_target, rounds, "round" if rounds == 1 else "rounds"))
+
+    if independent_review and count > 0:
+        parts.append(
+            "\n\n## Independent verification by the connector\n"
+            "After you finish, a separate fresh Muse reviewer agent (new "
+            "session, same workspace, read-only intent) will review the "
+            "deliverable files against the original brief and this skill "
+            "checklist. It will not trust your QUALITY_REPORT.md conclusions. "
+            "It may run tests and inspect rendered output, then return its own "
+            "0-10 score, blocking defects with evidence, and a fix list; the "
+            "connector persists that report as REVIEW.md. If its score is "
+            "below %.1f or it finds a blocking defect, a revision run will "
+            "address only that fix list and the connector will review again "
+            "(up to %d review round(s)). Therefore: make the deliverables "
+            "self-contained, put evidence paths in QUALITY_REPORT.md, and list "
+            "every output file in your final answer.\n"
+            % (quality_target, rounds))
+
+    if quality:
+        parts.append(
+            "\n\nSave all deliverables (including QUALITY_REPORT.md) in the "
+            "working folder. In the final answer list every file written and "
+            "include the final quality score.")
+    else:
+        parts.append(
+            "\n\nSave all deliverables in the working folder. In the final "
+            "answer list every file written.")
+    return "".join(parts)
+
+
+def _build_codex_task(prompt, subagents, reason, *, skill=None, quality=True,
+                       quality_rounds=DEFAULT_QUALITY_ROUNDS,
+                       quality_target=DEFAULT_QUALITY_TARGET,
+                       concurrency=DEFAULT_CONCURRENCY,
+                       independent_review=True,
+                       project_map_hint=None, plan_block=None,
+                       failure_note=None, extra_sections=None):
+    """Codex-native team task text (workspace-only rules and Codex thread limit).
+
+    Codex runs inside ``--sandbox workspace-write`` rooted at the workspace
+    directory.  It has no dsh ``workflow``/``parallel()`` tooling.  Prompts
+    must explicitly forbid copying the repository to ``/tmp`` or ``/private/tmp``
+    or deleting ``node_modules``, lockfiles, dependencies, or anything outside
+    the workspace, and must cap concurrent sub-agents at the Codex limit so it
+    does not hit ``collab spawn failed: agent thread limit reached``.
+    """
+    parts = [prompt.strip()]
+    if plan_block:
+        parts.append("\n\n%s\n" % str(plan_block).strip())
+    if project_map_hint:
+        parts.append("\n\n## Persisted project map (connector)\n\n%s\n"
+                     % str(project_map_hint).strip())
+    try:
+        concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
+    except (TypeError, ValueError):
+        concurrency = DEFAULT_CONCURRENCY
+    count = int(subagents) if subagents else 0
+    if count <= 0:
+        parts.append(
+            "\n\nWork method: this is a simple task. Do it directly with a "
+            "single agent; do not spawn sub-agents.")
+    else:
+        waves = _wave_sizes(count, concurrency)
+        wave_text = " + ".join(str(size) for size in waves)
+        noun = "subagent" if count == 1 else "subagents"
+        parts.append(
+            "\n\nWork method (concurrency limit first): use %d %s in total, "
+            "split into waves of AT MOST %d (%s). Never run more than %d "
+            "sub-agents at once - %d is the Codex concurrency limit for this "
+            "run (exceeding it fails with `collab spawn failed: agent thread "
+            "limit reached`) - and always wait for a wave to finish before "
+            "starting the next one. Chosen automatically: %s. Save final "
+            "deliverables as files in the working folder and list their "
+            "names in your final answer."
+            % (count, noun, concurrency, wave_text, concurrency, concurrency,
+               reason))
+    parts.append(
+        "\n\n## Workspace boundary (hard requirement)\n"
+        "- Work ONLY inside the current workspace directory (`--cd`). Every "
+        "edit and deliverable file MUST be written in place in this workspace "
+        "so the connector and independent reviewer can see it.\n"
+        "- NEVER copy or clone the repository to `/tmp`, `/private/tmp`, or "
+        "another directory to do your work there (files written in `/tmp` are "
+        "invisible to the connector and will be lost).\n"
+        "- NEVER delete `node_modules`, virtualenvs, lockfiles, dependencies, "
+        "or any file outside the workspace (`rm -rf node_modules` or "
+        "`rm -rf /tmp/...` is forbidden).\n")
+    if failure_note:
+        parts.append("\n\n%s\n" % str(failure_note).strip())
+    if extra_sections:
+        for section in extra_sections:
+            text = str(section or "").strip()
+            if text:
+                parts.append("\n\n%s\n" % text)
+    parts.append(
+        "\n\n## Execution safety (hard requirement)\n"
+        "- Every server, network, render or other potentially blocking command "
+        "MUST run under a hard shell timeout, e.g. `timeout 60 <cmd> ...` (on "
+        "macOS without coreutils, use `gtimeout 60 ...` or "
+        "`perl -e 'alarm 60; exec @ARGV' -- ...`).\n"
+        "- Write the candidate file FIRST, then do optional QA. No unbounded "
+        "retry loops.\n")
+    if skill and skill.get("content"):
+        parts.append(
+            "\n\n## Skill checklist: %s\n"
+            "Apply this checklist explicitly. Check every item and report "
+            "anything that cannot be met.\n\n%s"
+            % (skill.get("title") or skill.get("key"), skill["content"].strip()))
+    try:
+        rounds = max(1, int(quality_rounds))
+    except Exception:
+        rounds = DEFAULT_QUALITY_ROUNDS
+    if quality:
+        parts.append(
+            "\n\n## Mandatory quality loop (builder self-check)\n"
+            "Do not stop at the first plausible draft. Restate the brief as a "
+            "checklist, run the relevant tests/checks on the files in the "
+            "workspace, fix any defects until the score is >= %.1f/10 with "
+            "zero blocking defects (up to %d revision %s), and write "
+            "QUALITY_REPORT.md in the working folder with the checklist, "
+            "evidence file paths, and 'Final quality score: X/10'.\n"
+            % (quality_target, rounds, "round" if rounds == 1 else "rounds"))
+    if independent_review and count > 0:
+        parts.append(
+            "\n\n## Independent verification by the connector\n"
+            "After you finish, a separate independent reviewer will inspect "
+            "the deliverable files in this workspace against the original "
+            "brief and persist REVIEW.md (target >= %.1f/10, up to %d review "
+            "round(s)). Make the deliverables self-contained in the workspace "
+            "and list every output file in your final answer.\n"
+            % (quality_target, rounds))
+    if quality:
+        parts.append(
+            "\n\nSave all deliverables (including QUALITY_REPORT.md) in the "
+            "working folder. In the final answer list every file written and "
+            "include the final quality score.")
+    else:
+        parts.append(
+            "\n\nSave all deliverables in the working folder. In the final "
+            "answer list every file written.")
+    return "".join(parts)
+
+
 def build_harness_task(prompt, subagents, reason, skill=None, quality=True,
                        quality_rounds=DEFAULT_QUALITY_ROUNDS,
                        quality_target=DEFAULT_QUALITY_TARGET,
@@ -1263,8 +1839,38 @@ def build_harness_task(prompt, subagents, reason, skill=None, quality=True,
                        task_type=None, builder_practices=True,
                        project_map_hint=None, plan_block=None,
                        failure_note=None, extra_sections=None,
-                       crosscheck=False):
-    """Return the full task text sent to ``dsh --profile headless``."""
+                       crosscheck=False, vendor="dsh"):
+    """Return the full task text sent to the builder binary.
+
+    ``vendor="mimo"`` (alias ``"xiaomi"``) returns the MiMo-native variant
+    (``actor``/``task`` waves and MiMo reviewer wording); ``vendor="muse"``
+    (alias ``"meta"``) returns the Muse-native variant (trusted-workspace
+    agent delegation and Muse reviewer wording); ``vendor="codex"``
+    (alias ``"openai"``) returns the Codex-native variant (workspace-only
+    rules and Codex concurrency cap); every other vendor keeps the dsh
+    output byte-for-byte identical.
+    """
+    if str(vendor or "dsh").lower() in ("mimo", "xiaomi"):
+        return _build_mimo_task(
+            prompt, subagents, reason, skill=skill, quality=quality,
+            quality_rounds=quality_rounds, quality_target=quality_target,
+            concurrency=concurrency, independent_review=independent_review,
+            project_map_hint=project_map_hint, plan_block=plan_block,
+            failure_note=failure_note, extra_sections=extra_sections)
+    if str(vendor or "dsh").lower() in ("muse", "meta"):
+        return _build_muse_task(
+            prompt, subagents, reason, skill=skill, quality=quality,
+            quality_rounds=quality_rounds, quality_target=quality_target,
+            concurrency=concurrency, independent_review=independent_review,
+            project_map_hint=project_map_hint, plan_block=plan_block,
+            failure_note=failure_note, extra_sections=extra_sections)
+    if str(vendor or "dsh").lower() in ("codex", "openai"):
+        return _build_codex_task(
+            prompt, subagents, reason, skill=skill, quality=quality,
+            quality_rounds=quality_rounds, quality_target=quality_target,
+            concurrency=concurrency, independent_review=independent_review,
+            project_map_hint=project_map_hint, plan_block=plan_block,
+            failure_note=failure_note, extra_sections=extra_sections)
     parts = [prompt.strip()]
     if plan_block:
         parts.append("\n\n%s\n" % str(plan_block).strip())

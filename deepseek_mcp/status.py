@@ -10,6 +10,8 @@ Python 3.9 compatible; standard library only.
 """
 
 from . import model_usage as model_usage_mod
+from . import progress as progress_mod
+from . import transport as transport_mod
 
 STATUSES = (
     "ok",
@@ -143,3 +145,66 @@ def usage_status(model_usage=None):
         "unpriced_models": list(usage.get("unpriced_models") or []),
         "by_vendor": model_usage_mod.by_vendor_of(usage),
     }
+
+
+# --- Live per-worker status and per-vendor usage (3.15.1, A.3 + C.4) -----
+
+
+def run_transport(record):
+    """Honest transport label for a run record (``mimo`` for MiMo runs)."""
+    return transport_mod.record_transport(record)
+
+
+def worker_status_line(state):
+    """One live status line: vendor, agents, last tool (never 'step step')."""
+    return progress_mod.format_worker_progress(state)
+
+
+def live_status_lines(workers):
+    """Render every worker's live line; non-dict entries are skipped."""
+    lines = []
+    for item in (workers or []):
+        if isinstance(item, dict):
+            lines.append(worker_status_line(item))
+    return lines
+
+
+def vendor_usage(record):
+    """Per-vendor usage/cost plus per-vendor concurrency limits.
+
+    ``record`` is a run record or job-status dict.  Fields other slices add
+    (``usage_by_vendor``/``by_vendor``, ``vendor_limits``, ``concurrency``)
+    are read with ``.get()`` so their absence is not an error.
+    """
+    if not isinstance(record, dict):
+        record = {}
+    usage = record.get("usage_by_vendor") or record.get("by_vendor")
+    if not isinstance(usage, dict):
+        usage = {}
+    nested = record.get("usage")
+    if not usage and isinstance(nested, dict):
+        usage = nested.get("by_vendor") or {}
+    limits = record.get("vendor_limits") or record.get("concurrency_limits")
+    if not isinstance(limits, dict):
+        limits = {}
+    concurrency = record.get("concurrency")
+    if not isinstance(concurrency, dict):
+        concurrency = {}
+    out = {}
+    vendors = set(list(usage.keys()) + list(limits.keys())
+                  + list(concurrency.keys()))
+    for vendor in sorted(vendors):
+        entry = usage.get(vendor) or {}
+        if not isinstance(entry, dict):
+            entry = {}
+        limit = limits.get(vendor)
+        if limit is None:
+            limit = concurrency.get(vendor)
+        out[vendor] = {
+            "input_tokens": entry.get("input_tokens", 0),
+            "output_tokens": entry.get("output_tokens", 0),
+            "cost_usd": entry.get("cost_usd", entry.get("cost", 0)),
+            "models": entry.get("models", {}),
+            "limit": limit,
+        }
+    return out

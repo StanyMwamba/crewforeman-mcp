@@ -19,7 +19,7 @@ from deepseek_mcp import harness, jobs, status
 
 def _run(**overrides):
     run = {
-        "id": "20261112-132614-77fa54",
+        "id": "20990103-120001-abcdef",
         "status": "ok_unreviewed",
         "phase": "review-1_paused",
         "review_status": "paused",

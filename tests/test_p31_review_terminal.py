@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from deepseek_mcp import jobs, status, work
 
-RUN_ID = "20261106-221837-45f2a3"
+RUN_ID = "20990101-120001-abcdef"
 
 
 class ReviewTerminalTests(unittest.TestCase):

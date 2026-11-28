@@ -19,6 +19,7 @@ network.
 """
 
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -100,6 +101,13 @@ class NormalExitPipeTests(unittest.TestCase):
         self.sessions = self.root / "sessions"
         self.pidfile = self.root / "grandchild.pid"
         self._grandchild_pid = None
+        # Belt-and-braces: if a writer ever goes CWD-relative again, remove the
+        # stray repo/deliverable.md this test created (a pre-existing file is
+        # left alone).
+        self._stray_deliverable = (
+            Path(__file__).resolve().parent.parent / "deliverable.md")
+        self._stray_existed = os.path.lexists(self._stray_deliverable)
+        self.addCleanup(self._cleanup_stray_deliverable)
         # LIFO: this runs before TemporaryDirectory.cleanup, while the pidfile
         # that holds the grandchild pid still exists.
         self.addCleanup(self._kill_grandchild)
@@ -129,7 +137,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # present in the config env used by load_config.
             with mock.patch.dict(
                     os.environ,
-                    {"PIPE_TEST_PIDFILE": str(self.pidfile)},
+                    {"PIPE_TEST_PIDFILE": str(self.pidfile), "FAKE_DSH_WORKSPACE": str(self.workspace)},
                     clear=False), mock.patch.object(
                         harness, "EXIT_GROUP_DRAIN_SECONDS",
                         self.TEST_GROUP_DRAIN_SECONDS):
@@ -175,6 +183,19 @@ class NormalExitPipeTests(unittest.TestCase):
             return True
         return self._wait_gone(pid)
 
+    def _cleanup_stray_deliverable(self):
+        try:
+            if not self._stray_existed and os.path.lexists(
+                    self._stray_deliverable):
+                if (self._stray_deliverable.is_dir()
+                        and not self._stray_deliverable.is_symlink()):
+                    shutil.rmtree(self._stray_deliverable,
+                                  ignore_errors=True)
+                else:
+                    self._stray_deliverable.unlink()
+        except OSError:
+            pass
+
     def _assert_deliverable(self, run):
         self.assertIn("deliverable.md", run.get("output_files") or [])
         deliverable = self.workspace / "deliverable.md"
@@ -189,7 +210,7 @@ class NormalExitPipeTests(unittest.TestCase):
             import sys
             from pathlib import Path
 
-            Path("deliverable.md").write_text(
+            Path(os.environ["FAKE_DSH_WORKSPACE"], "deliverable.md").write_text(
                 "# Deliverable\\n\\nNon-empty builder output.\\n",
                 encoding="utf-8")
 
@@ -238,7 +259,7 @@ class NormalExitPipeTests(unittest.TestCase):
             import sys
             from pathlib import Path
 
-            Path("deliverable.md").write_text(
+            Path(os.environ["FAKE_DSH_WORKSPACE"], "deliverable.md").write_text(
                 "# Deliverable\\n\\nNon-empty builder output.\\n",
                 encoding="utf-8")
             grandchild = subprocess.Popen(
@@ -327,7 +348,7 @@ class NormalExitPipeTests(unittest.TestCase):
             import sys
             from pathlib import Path
 
-            Path("deliverable.md").write_text(
+            Path(os.environ["FAKE_DSH_WORKSPACE"], "deliverable.md").write_text(
                 "# Deliverable\\n\\nNon-empty builder output.\\n",
                 encoding="utf-8")
 
