@@ -30,7 +30,7 @@ class WorkerBoundaries(unittest.TestCase):
         self.assertNotIn("DEEPSEEK_API_KEY", env)
         self.assertNotIn("DATABASE_URL", env)
 
-    def test_retry_merge_refuses_existing_hardlink(self):
+    def test_merge_replaces_only_the_assigned_hardlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             worker = root / "worker"
@@ -44,8 +44,9 @@ class WorkerBoundaries(unittest.TestCase):
                 self.skipTest(str(exc))
             (worker / "assigned").write_text("changed")
             copied, errors = harness._merge_worker_files(worker, ["assigned"], workspace)
-            self.assertEqual(copied, [])
-            self.assertEqual(errors, ["assigned"])
+            self.assertEqual(copied, ["assigned"])
+            self.assertEqual(errors, [])
+            self.assertEqual((workspace / "assigned").read_text(), "changed")
             self.assertEqual((workspace / "original").read_text(), "original")
 
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):

@@ -84,10 +84,10 @@ class ClaimExclusionTests(unittest.TestCase):
             json.dump(_me(), handle)
         self.assertFalse(_w2_claim_takeover(self.cp, _me(), 1800.0))
 
-    def test_malformed_claim_taken_over(self):
+    def test_malformed_claim_refused(self):
         with open(self.cp, "w") as handle:
             handle.write("not-json{{{")
-        self.assertTrue(_w2_claim_takeover(self.cp, _me(), 1800.0))
+        self.assertFalse(_w2_claim_takeover(self.cp, _me(), 1800.0))
 
     def test_missing_claim_taken_over(self):
         self.assertTrue(_w2_claim_takeover(self.cp, _me(), 1800.0))

@@ -141,7 +141,7 @@ class MergeRestoreTests(unittest.TestCase):
         (worker / "b.md").write_text("new-b\n")
         (ws / "a.md").write_text("orig-a\n")
         (ws / "b.md").write_text("orig-b\n")
-        real_copy2 = shutil.copy2
+        real_copy2 = harness._replace_file_copy
 
         def _faulting_copy2(src, dst, *args, **kwargs):
             # Fault ONLY the workspace-destined forward copy: staging and
@@ -157,13 +157,13 @@ class MergeRestoreTests(unittest.TestCase):
             return real_copy2(src, dst, *args, **kwargs)
 
         import deepseek_mcp.harness as hmod
-        saved = hmod.shutil.copy2
-        hmod.shutil.copy2 = _faulting_copy2
+        saved = hmod._replace_file_copy
+        hmod._replace_file_copy = _faulting_copy2
         try:
             copied, failed = harness._merge_worker_files(
                 str(worker), ["a.md", "b.md"], str(ws))
         finally:
-            hmod.shutil.copy2 = saved
+            hmod._replace_file_copy = saved
         self.assertEqual(copied, [])
         self.assertEqual(failed, ["b.md"])
         self.assertEqual((ws / "a.md").read_text(), "orig-a\n",

@@ -4904,7 +4904,7 @@ def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="bui
     ``mimo_worker.execute`` with ``-m`` naming the model directly.
     """
     target = model_spec
-    if target is None and not (str(role or label).startswith("review") and dsh_bin):
+    if target is None and not (str(role or label).startswith("review") and (dsh_bin or patch)):
         try:
             target = model_policy.resolve_target(cfg)
         except Exception:
@@ -6724,10 +6724,13 @@ def _review_model_spec(cfg, candidate):
         target = _native_review_target(cfg, provider)
     if target is None:
         if candidate.get("legacy_wrapper"):
-            binary = candidate.get("dsh_bin")
+            binary = candidate.get("dsh_bin") or cfg.get("dsh_bin")
             for name, predicate in (("codex", _is_codex_bin), ("mimo", _is_mimo_bin),
                                     ("muse", _is_muse_bin)):
                 if predicate(binary):
+                    if candidate.get("patch"):
+                        raise model_policy.BuilderModelError(
+                            "reviewer_patch_unsupported", "A native reviewer cannot load a Harness patch")
                     if (reviewer_vendor.vendor_identity(name)
                             != reviewer_vendor.vendor_identity(candidate.get("vendor"))):
                         raise model_policy.BuilderModelError(
@@ -8075,7 +8078,7 @@ def _merge_worker_files(worker_root, rels, workspace):
             # swapped in by a racing writer) would otherwise make copy2
             # follow it outside the tree.
             if os.path.lexists(dst) and (
-                    _is_reparse(dst) or os.stat(dst, follow_symlinks=False).st_nlink > 1
+                    _is_reparse(dst)
                     or not _resolved_within(dst, main_real)):
                 failed.append(text)
                 continue
@@ -9318,8 +9321,7 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
     for rel, _full, dest, _new_bytes, _existed in changed:
         try:
             if os.path.lexists(dest) and (
-                    (_is_reparse(dest) or not os.path.isfile(dest)
-                         or os.stat(dest, follow_symlinks=False).st_nlink > 1)):
+                    (_is_reparse(dest) or not os.path.isfile(dest))):
                 raise MixedJobUnsplittable(
                     "refused: crosscheck fix for %r merge target %r "
                     "is not a regular file" % (vendor, rel))
@@ -10110,10 +10112,12 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
             try:
                 with open(claim_path) as _fh:
                     _cur = json.load(_fh)
-            except Exception:
+            except FileNotFoundError:
                 _cur = {}
+            except (OSError, ValueError):
+                return False
             if not isinstance(_cur, dict):
-                _cur = {}
+                return False
             try:
                 holder_pid = _cur.get("pid")
                 if holder_pid == (me or {}).get("pid"):
@@ -10124,7 +10128,7 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
                 if _alive:
                     return False
             except Exception:
-                pass
+                return False
             try:
                 os.remove(claim_path)
             except Exception:
@@ -10826,12 +10830,18 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                      or not _w2_owner_ok(str(_rr)))
         except Exception:
             _gone = True
+        retry_root = None
         try:
             retry_root = tempfile.mkdtemp(prefix="crewforeman-worker-w%d-" % idx)
             _copy_workspace_isolated(str(workspace), retry_root)
             baseline = _snapshot_worker_files(retry_root)
             _w2_write_owner(retry_root, _w2_run_id)
         except Exception as exc:
+            if retry_root:
+                shutil.rmtree(retry_root, ignore_errors=True)
+            _settle_or_release_retry(
+                run, _ledger, "builder-retry", _radm, None, _budget,
+                operation_id=(_radm or {}).get("reservation", {}).get("id"))
             failures[idx] = exc
             reg.record_failure("w%d" % idx, exc)
             _publish_live()
@@ -10845,7 +10855,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 run["checkout_data_loss"] = list(_w2_loss)
         worker_roots[idx] = retry_root
         baselines[idx] = baseline
-        _w2_records["w%d" % idx] = {"root": retry_root, "baseline": baseline}
+        _w2_records["w%d" % idx] = {"root": retry_root, "baseline": baseline, "owner_run_id": _w2_run_id}
         run["worker_checkouts"] = dict(_w2_records)
         _w2_reused.discard("w%d" % idx)
         _persist_mixed_live(run, cfg)
@@ -10919,7 +10929,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             except Exception:
                 pass
 
-        def _w2_owner_ok(_root):
+        def _w2_owner_ok(_root, owner_run_id=None):
             try:
                 if _is_reparse(_root):
                     return False
@@ -10932,7 +10942,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 with open(str(_root) + _W2_OWNER_SUFFIX) as marker:
                     owner = json.load(marker)
                 return (isinstance(owner, dict) and owner.get("root") == str(_root)
-                        and owner.get("identity") == [identity.st_dev, identity.st_ino])
+                        and owner.get("identity") == [identity.st_dev, identity.st_ino]
+                        and (owner_run_id is None or owner.get("run_id") == owner_run_id))
             except Exception:
                 return False
 
@@ -10980,7 +10991,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                         and (not os.path.isdir(os.path.join(_root, ".git"))
                              or _is_reparse(os.path.join(_root, ".git")))):
                     return None
-                if not _w2_owner_ok(_root):
+                if not _w2_owner_ok(_root, entry.get("owner_run_id")):
                     return None
             except Exception:
                 return None
@@ -11079,7 +11090,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _w2_hit = _w2_valid_restored(_w2_restored.get(_w2_key))
             if _w2_hit is not None:
                 _root, _w2_base = _w2_hit
-                if not _w2_claim(_root, _w2_run_id) or not _w2_owner_ok(_root):
+                owner_run_id = _w2_restored[_w2_key].get("owner_run_id")
+                if not _w2_claim(_root, _w2_run_id) or not _w2_owner_ok(_root, owner_run_id):
                     _w2_loss.append(
                         {"worker": _w2_key,
                          "reason": ("another resume holds this private "
@@ -11102,8 +11114,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                             pass
                     worker_roots.append(_root)
                     baselines.append(_w2_base)
-                    _w2_records[_w2_key] = {"root": _root,
-                                            "baseline": _w2_base}
+                    _w2_records[_w2_key] = {"root": _root, "baseline": _w2_base,
+                                            "owner_run_id": owner_run_id}
                     _w2_reused.add(_w2_key)
                     continue
             elif _w2_key in _w2_restored:
@@ -11136,6 +11148,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             try:
                 _w2_records[_w2_key] = {
                     "root": _root,
+                    "owner_run_id": _w2_run_id,
                     "baseline": json.loads(json.dumps(_w2_fresh,
                                                       default=str))}
             except Exception:
@@ -11182,6 +11195,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             try:
                 _w2_records[_w2_key] = {
                     "root": _w2_new,
+                    "owner_run_id": _w2_run_id,
                     "baseline": json.loads(json.dumps(_w2_snap,
                                                       default=str))}
             except Exception:
@@ -17792,6 +17806,7 @@ def _mixed_resume_args(saved):
         for _ck, _cv in _saved_checkouts.items():
             if isinstance(_cv, dict) and _cv.get("root"):
                 checkouts[str(_ck)] = {"root": _cv.get("root"),
+                                       "owner_run_id": _cv.get("owner_run_id", saved.get("id")),
                                        "baseline": (_cv.get("baseline")
                                                     or {})}
     workers = []
