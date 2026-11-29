@@ -82,8 +82,7 @@ class ReadmeClaimTests(unittest.TestCase):
     def test_trace_claim_is_scoped_to_harness_runs(self):
         text = _flat(README)
         self.assertIn(
-            "run is saved as Markdown and JSON with token usage, "
-            "estimated cost and the review trail",
+            "Local run records include findings, token usage, and estimated cost.",
             text)
         self.assertNotIn("every paid call gets a run record", text)
 
