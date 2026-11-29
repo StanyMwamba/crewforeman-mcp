@@ -68,7 +68,7 @@ def redact_secrets(text):
     text = str(text or "")
     for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY",
                  "MIMO_API_KEY", "MUSE_API_KEY", "MIMOCODE_SERVER_PASSWORD"):
-        key = os.environ.get(name)
+        key = (os.environ.get(name) or "").strip()
         if key:
             text = text.replace(key, "[redacted-api-key]")
     text = _SECRET_RE.sub("[redacted-api-key]", text)

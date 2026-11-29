@@ -12,10 +12,11 @@ from deepseek_mcp import api, harness, reviewer_vendor, worker_env
 class WorkerBoundaries(unittest.TestCase):
     def test_child_credentials_are_provider_specific(self):
         sample = {key: "fixture-" + key.lower() for key in
-                  ("MUSE_API_KEY", "MIMO_API_KEY", "OPENAI_API_KEY", "DATABASE_URL")}
+                  ("MUSE_API_KEY", "MIMO_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "DATABASE_URL")}
         with patch.dict(os.environ, sample, clear=True):
+            self.assertNotIn("OPENAI_API_KEY", worker_env.child_env("codex"))
             for provider, key in (("muse", "MUSE_API_KEY"), ("mimo", "MIMO_API_KEY"),
-                                  ("codex", "OPENAI_API_KEY")):
+                                  ("dsh", "DEEPSEEK_API_KEY")):
                 self.assertEqual(worker_env.child_env(provider), {key: sample[key]})
                 self.assertNotIn(sample[key], api.redact_secrets(sample[key]))
 
@@ -54,6 +55,26 @@ class WorkerBoundaries(unittest.TestCase):
         slices = [{"name": name, "write_set": [path]} for name, path in
                   (("first", "Report"), ("second", "report/details"))]
         self.assertFalse(harness.write_sets_disjoint(slices))
+
+    def test_each_assigned_file_requires_content_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = {"provider": "mimo", "slices": [{"write_set": ["first", "second"]}]}
+            for name in ("first", "second"):
+                (root / name).write_text("original")
+            baseline = harness._snapshot_worker_files(root)
+            (root / "first").write_text("revised")
+            os.utime(root / "second", (1, 1))
+            findings = harness._verify_worker_writes(worker, {}, root, baseline)
+            self.assertIn("assigned path has no new content: second", findings)
+
+    def test_checkpoint_restores_full_worker_ownership(self):
+        full = [{"provider": name, "slices": [{"write_set": [name]}]} for name in ("dsh", "mimo")]
+        spec = {"workers": full[:1], "original_workers": full, "unfinished_slices": ["dsh"]}
+        run = harness._synthetic_saved_run({"metadata": {"spec": spec}})
+        self.assertEqual(run["workers"], full[:1])
+        self.assertEqual(set(harness._crosscheck_mixed_vendors(run)), {"dsh", "mimo"})
+        self.assertEqual(len(harness._crosscheck_assignment_cover(run)), 2)
 
     def test_prior_contributors_remain_in_reviewer_eligibility(self):
         run = {"builder_model": {"provider": "dsh"},

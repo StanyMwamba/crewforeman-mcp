@@ -156,7 +156,7 @@ cross-check the `dsh` parts, a checker never leaving its own vendor (see
 [CROSSCHECK.md](CROSSCHECK.md)). Then ONE independent final review covers
 the combined result - the configured reviewer, never switched per file;
 a reviewer from a contributing vendor requires explicit consent.
-Workers seeded from linked worktrees receive working files and a fresh private Git directory.
+Workers and scoped crosscheck sessions receive the working files and fresh, private Git metadata for each repository and submodule. Workspace history, remotes, and hooks stay in the source checkout.
 
 ### Dual-vendor lifecycle
 

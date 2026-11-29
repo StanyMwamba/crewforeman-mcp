@@ -10,7 +10,8 @@ _SYSTEM = frozenset("""
 """.split())
 _KEYS = {
     "git": set(),
-    "codex": {"CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"},
+    "codex": {"CODEX_HOME"},
+    "dsh": {"DEEPSEEK_API_KEY"},
     "mimo": {"MIMO_API_KEY", "MIMOCODE_SERVER_USERNAME"},
     "muse": {"MUSE_API_KEY"},
 }

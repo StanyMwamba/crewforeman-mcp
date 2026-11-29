@@ -118,6 +118,21 @@ class TestVerifyMerge(unittest.TestCase):
             _workers("mimo", "deepseek"), run={},
             slices=[dict(s) for s in slices], exec_kwargs={})
 
+    def test_unsuccessful_attempts_cannot_publish_assigned_files(self):
+        def handler(label, task, workspace):
+            if "mimo" in str(label):
+                (Path(workspace) / "draft.txt").write_text("unfinished")
+                return {"status": "error", "error": "worker failed", "exit_code": 1}
+            (Path(workspace) / "ready.txt").write_text("complete")
+            return _ok_result(["ready.txt"])
+
+        self._install(handler)
+        result = self._dispatch([_slice("draft", ["draft.txt"]), _slice("ready", ["ready.txt"])])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["unfinished_slices"], ["draft"])
+        self.assertFalse((self.workspace / "draft.txt").exists())
+        self.assertEqual((self.workspace / "ready.txt").read_text(), "complete")
+
     def test_unassigned_deletion_rejected(self):
         (self.workspace / "shared.txt").write_text(
             "shared\n", encoding="utf-8")

@@ -4905,7 +4905,7 @@ def _execute_once(cfg, workspace, task, limit=None, progress_cb=None, label="bui
     ``mimo_worker.execute`` with ``-m`` naming the model directly.
     """
     target = model_spec
-    if target is None:
+    if target is None and not (str(role or label).startswith("review") and dsh_bin):
         try:
             target = model_policy.resolve_target(cfg)
         except Exception:
@@ -5798,7 +5798,7 @@ def _job_spec_for_checkpoint(run, args, workspace):
         "mode": run.get("mode"),
         "crosscheck_config": run.get("crosscheck_config"),
     })
-    for key in ("workers", "prior_builder_vendors", "prior_builder_unknown",
+    for key in ("workers", "original_workers", "prior_builder_vendors", "prior_builder_unknown",
                 "builder_models", "builder_vendors"):
         if key in run:
             spec[key] = run[key]
@@ -5940,6 +5940,11 @@ def _synthetic_saved_run(manifest):
         if (not saved.get("reviewer_attention")
                 and isinstance(data.get("reviewer_attention"), dict)):
             saved["reviewer_attention"] = data["reviewer_attention"]
+    for key in ("workers", "original_workers", "prior_builder_vendors",
+                "prior_builder_unknown", "builder_models", "builder_vendors",
+                "planned_slices", "unfinished_slices"):
+        if key in spec:
+            saved[key] = spec[key]
     return saved
 
 
@@ -7583,6 +7588,8 @@ def _snapshot_worker_files(root):
                     rel = path.relative_to(base).as_posix()
                 except Exception:
                     continue
+                if any(part.casefold() == ".git" for part in rel.split("/")):
+                    continue
                 if _is_link:
                     # A link entry is recorded, never resolved and never
                     # skipped: the verifier must see (and refuse) it.
@@ -7672,6 +7679,13 @@ def _workspace_outside_link(workspace):
     return None
 
 
+def _init_worker_git(directory):
+    """Create worker-owned metadata without importing hooks, pointers or remotes."""
+    subprocess.run(["git", "init", "--quiet", "--template=", str(directory)],
+                   env=worker_env.child_env("git"), check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
 def _copy_tree_checked(base, dest):
     """Copy *base* to *dest*, preserving Git and safe in-tree symlinks.
 
@@ -7710,11 +7724,8 @@ def _copy_tree_checked(base, dest):
             try:
                 src = entry.path
                 out = os.path.join(out_dir, entry.name)
-                if entry.name.casefold() == ".git" and not entry.is_dir(follow_symlinks=False):
-                    if src_dir != base or entry.is_symlink() or _is_reparse(src):
-                        raise MixedJobUnsplittable("refused: unsupported Git metadata link")
-                    # The linked worktree's gitfile names its shared index.
-                    # Never expose that pointer to an isolated worker.
+                if entry.name.casefold() == ".git":
+                    _init_worker_git(out_dir)
                     continue
                 if entry.is_symlink():
                     try:
@@ -7792,8 +7803,29 @@ def _copy_tree_checked(base, dest):
                     % (entry.name, exc))
 
 
+def _reset_restored_git(root):
+    """Recreate repository boundaries in a claimed and inactive private tree."""
+    if _is_reparse(root):
+        raise MixedJobUnsplittable("restored checkout root is a reparse point")
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        controls = [name for name in dirs + files if name.casefold() == ".git"]
+        dirs[:] = [name for name in dirs if name not in controls
+                   and not _is_reparse(os.path.join(directory, name))]
+        for name in controls:
+            control = Path(directory) / name
+            if control.is_symlink() or not control.is_dir():
+                control.unlink()
+            elif _is_reparse(control):
+                os.rmdir(control)
+            else:
+                shutil.rmtree(control)
+            _init_worker_git(directory)
+
+
 def _copy_missing_pristine(source, root, rel):
     """Create a missing regular file; never open an existing leaf for write."""
+    if _is_reparse(root):
+        return False
     parts = Path(rel).parts
     if not parts or os.path.isabs(rel) or ".." in parts:
         return False
@@ -7883,14 +7915,6 @@ def _copy_workspace_isolated(workspace, dest):
             % (dest, exc))
     try:
         _copy_tree_checked(base, dest)
-        if os.path.isfile(os.path.join(base, ".git")):
-            # The copy contains the working files, including uncommitted edits.
-            # Give them a fresh local Git directory without reading the
-            # gitfile's external path or importing hooks, remotes or credentials.
-            subprocess.run(["git", "init", "--quiet", "--template=", dest],
-                           env=worker_env.child_env("git"), check=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
     except MixedJobUnsplittable:
         raise
     except Exception as exc:
@@ -7991,8 +8015,8 @@ def _merge_worker_files(worker_root, rels, workspace):
         _backup_dir = None
     for rel in rels or []:
         text = str(rel or "").replace("\\", "/")
-        if not text or os.path.isabs(text) or text.startswith(
-                ("../", "./", "/")):
+        if (not text or os.path.isabs(text) or ".git" in text.casefold().split("/")
+                or text.startswith(("../", "./", "/"))):
             failed.append(text or str(rel or ""))
             continue
         try:
@@ -8229,7 +8253,7 @@ def _worker_own_fresh(worker, workspace=None, baseline=None):
     base_map = baseline if isinstance(baseline, dict) else {}
     fresh = sorted(
         rel for rel, sig in current.items()
-        if base_map.get(rel) != sig)
+        if sig[2] and (rel not in base_map or tuple(base_map[rel])[2:] != sig[2:]))
     return (sorted(
         rel for rel in fresh
         if any(not os.path.isabs(str(path))
@@ -8275,6 +8299,9 @@ def _verify_worker_writes(worker, result, workspace=None, baseline=None):
         try:
             if not (base / path).exists():
                 problems.append("assigned file missing: %s" % path)
+            elif not any(rel not in evidence and _paths_overlap(path, rel)
+                         for rel in own_fresh):
+                problems.append("assigned path has no new content: %s" % path)
         except Exception:
             continue
     # Deletions are invisible to the freshness check above (a removed
@@ -8287,7 +8314,7 @@ def _verify_worker_writes(worker, result, workspace=None, baseline=None):
         current_rels = set(
             _snapshot_worker_files(workspace).keys())
         for rel, sig in base_map.items():
-            if rel in current_rels:
+            if rel in current_rels or any(part.casefold() == ".git" for part in rel.split("/")):
                 continue
             if any(not os.path.isabs(str(path))
                    and _paths_overlap(path, rel) for path in own):
@@ -8394,8 +8421,13 @@ def _validate_partition(slices, workspace=None):
     if missing:
         return ("slice(s) %s have no write set; disjointness cannot be "
                 "proven" % missing)
+    resolved_slices = []
     for name, sl in zip(names, slices):
+        resolved = []
         for path in slice_write_set(sl):
+            if any(part.casefold() == ".git" or part.endswith((".", " ")) or ":" in part
+                   for part in path.split("/")):
+                return "slice %s has an ambiguous write-set path" % name
             if os.path.isabs(str(path)):
                 return ("slice %s has an absolute write-set path %r: write "
                         "sets are repo-relative and must stay inside the "
@@ -8412,6 +8444,8 @@ def _validate_partition(slices, workspace=None):
                 try:
                     root = os.path.abspath(str(workspace))
                     target = os.path.join(root, str(path or ""))
+                    resolved.append(os.path.relpath(os.path.realpath(target),
+                                                    os.path.realpath(root)).replace(os.sep, "/"))
                     # Walk the full path AND every ancestor down to the
                     # root: a write-set entry passing THROUGH a symlink
                     # (extlink/evil.txt with extlink -> /outside) must
@@ -8439,7 +8473,8 @@ def _validate_partition(slices, workspace=None):
                                 % (name, path))
                 except Exception:
                     pass
-    if not write_sets_disjoint(slices):
+        resolved_slices.append({"write_set": resolved})
+    if not write_sets_disjoint(slices) or not write_sets_disjoint(resolved_slices):
         return "write sets overlap between slices %s" % names
     return None
 
@@ -8902,7 +8937,7 @@ def _crosscheck_mixed_vendors(run):
     """
     vendors = []
     try:
-        workers = run.get("workers") or []
+        workers = run.get("original_workers") or run.get("workers") or []
     except Exception:
         return []
     for w in workers:
@@ -8926,7 +8961,7 @@ def _crosscheck_assignment_cover(run):
     """
     cover = []
     try:
-        workers = run.get("workers") or []
+        workers = run.get("original_workers") or run.get("workers") or []
     except Exception:
         return []
     for w in workers:
@@ -9125,6 +9160,7 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
         return []
     changed = []
     for root, dirs, files in os.walk(scoped):
+        dirs[:] = [name for name in dirs if name.casefold() != ".git"]
         for name in list(dirs):
             full = os.path.join(root, name)
             try:
@@ -9967,6 +10003,22 @@ def _quota_probe_targets(cfg, workspace, targets, timeout=60.0, role="builder",
     return None
 
 
+def _checkpoint_assignments(run, cfg):
+    if not run.get("id") or not getattr(cfg, "state_dir", None):
+        return
+    checkpoint = checkpoints.Checkpoint(Path(cfg.state_dir) / "checkpoints", run["id"])
+    manifest = checkpoint.load()
+    if not manifest:
+        return
+    metadata = dict(manifest.get("metadata") or {})
+    spec = dict(metadata.get("spec") or {})
+    for name in ("workers", "original_workers", "planned_slices", "unfinished_slices"):
+        if name in run:
+            spec[name] = run[name]
+    metadata["spec"] = spec
+    checkpoint.update(metadata=metadata)
+
+
 def _persist_mixed_live(run, cfg):
     """Durably persist mixed-team live state; never raises.
 
@@ -10155,6 +10207,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     except Exception:
         pass
 
+    _checkpoint_assignments(run, cfg)
     limits = {}
     try:
         limits = dict(_cfg_mod.vendor_agent_limits(cfg) or {})
@@ -10451,9 +10504,14 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                         session_is_new = True
             except Exception:
                 pass
-        missing = (_verify_worker_writes(
-            w, res, worker_roots[idx], baseline=baselines[idx])
-            if res.get("status") != "error" else [])
+        if res.get("status") != "ok":
+            results[idx] = res
+            failures[idx] = RuntimeError(str(res.get("error") or res.get("status") or "vendor error"))
+            reg.record_failure(key, str(failures[idx]))
+            reg.detach_proc(key)
+            _publish_live(force=session_is_new)
+            return False
+        missing = _verify_worker_writes(w, res, worker_roots[idx], baseline=baselines[idx])
         if missing:
             failures[idx] = RuntimeError(
                 "worker did not write its assigned files: %s"
@@ -10464,10 +10522,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _publish_live(force=session_is_new)
             return False
         results[idx] = res
-        if res.get("status") == "error":
-            reg.record_failure(key, res.get("error") or "vendor error")
-        else:
-            reg._workers[key]["status"] = str(res.get("status") or "done")
+        reg._workers[key]["status"] = "ok"
         # The worker's tree is reaped with its result: drop the live Popen
         # so no dead registration survives to a later cancel (a reused pid
         # must never be re-signalled).
@@ -10746,7 +10801,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         # falls through to the legacy retry (today's behavior).
         try:
             _rr = worker_roots[idx] if idx < len(worker_roots) else None
-            _gone = (not _rr or not _w2_os.path.isdir(str(_rr))
+            _gone = (not _rr or _is_reparse(_rr) or not _w2_os.path.isdir(str(_rr))
                      or not _w2_owner_ok(str(_rr)))
         except Exception:
             _gone = True
@@ -10901,7 +10956,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             if not _root:
                 return None
             try:
-                if _w2_os.path.islink(_root):
+                if _is_reparse(_root):
                     return None
                 if not _w2_os.path.isdir(_root):
                     return None
@@ -11061,6 +11116,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                                     "checkout; reseeded fresh from the "
                                     "shared workspace")})
                 else:
+                    _reset_restored_git(_root)
                     _w2_synced = _w2_resync_pristine(workspace, _root)
                     if _w2_synced:
                         # Resynced pristine files are not worker writes:
@@ -11134,6 +11190,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _w2_root = _w2_rec.get("root")
             try:
                 _w2_gone = (not _w2_root
+                            or _is_reparse(_w2_root)
                             or not _w2_os.path.isdir(str(_w2_root))
                             or not _w2_owner_ok(str(_w2_root)))
             except Exception:
@@ -11232,7 +11289,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     # the smoke script / review to compare against the merged outputs.
     worker_diffs = []
     for idx, w in enumerate(workers):
-        if results[idx] is None or failures[idx] is not None:
+        if failures[idx] is not None or (results[idx] or {}).get("status") != "ok":
             continue
         try:
             own_fresh, _own = _worker_own_fresh(
@@ -11346,7 +11403,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     except Exception:
         pass
     for idx, w in enumerate(workers):
-        if failures[idx] is not None:
+        if failures[idx] is not None and (results[idx] or {}).get("status") != "error":
             real = (reg._workers.get("w%d" % idx) or {}).get("executed_vendor")
             merged["errors"].append({
                 "vendor": real or w.get("vendor") or "unknown",
@@ -11354,6 +11411,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     failed = len(merged["errors"])
     if failed and failed >= len(workers):
         merged["status"] = "error"
+        merged["error"] = "; ".join(str(item.get("error") or "worker failed")
+                                    for item in merged["errors"])
     elif failed:
         # A sibling failure must NEVER report overall builder "ok": stay
         # "partial" so the rescue/focused-recovery path runs and resume
@@ -11394,6 +11453,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     run["workers_status"] = reg.status()
     run["worker_resume"] = reg.resume_args()
     run["unfinished_slices"] = list(merged["unfinished_slices"])
+    _checkpoint_assignments(run, cfg)
     usage_by_vendor = {}
     cost_by_vendor = {}
     for _k, tot in reg.usage_totals().items():
@@ -11472,6 +11532,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # 3.15.1 A.2: accept the `workers` job field (mixed-team dispatch).
     # Jobs without `workers` behave exactly as today.
     _workers = parse_workers(args, cfg)
+    if args.get("_original_workers"):
+        run["original_workers"] = args["_original_workers"]
     if _workers:
         run["workers"] = [
             {"provider": w["provider"], "agents": w["agents"],
@@ -14291,7 +14353,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 try:
                     _refresh_vendors = [
                         (w.get("provider") or w.get("vendor"))
-                        for w in (run.get("workers") or [])
+                        for w in (run.get("original_workers") or run.get("workers") or [])
                         if isinstance(w, dict)]
                     if _refresh_vendors:
                         _vendor_union = _collect_vendor_evidence(
@@ -14994,6 +15056,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 job_model = native_default.model
             has_job_reviewer = bool(job_model or job_provider)
             if has_job_reviewer:
+                if not cfg.get("reviewers"):
+                    candidates = []
                 cfg_vendor = str(cfg.get("reviewer_vendor") or "").strip()
                 if explicit_provider or explicit_model:
                     cfg_vendor = ""
@@ -18255,6 +18319,8 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
     # the unfinished slices (focused recovery), and each worker's live
     # session so workers resume from their own checkpoints/sessions.
     resume_args.update(_mixed_resume_args(saved))
+    resume_args["_original_workers"] = (saved.get("original_workers")
+                                        or saved.get("workers") or [])
     # The paused question may name a per-job reviewer that only existed in the
     # original args.  Restore it from the run record or the checkpoint spec so
     # the chosen candidate can be matched and executed.
