@@ -618,7 +618,7 @@ class CostLedger:
             return 0
 
     def settle(self, run_id, actual, phase=None, cost_known=True, now=None,
-               operation_id=None):
+               operation_id=None, reservation_id=None):
         """Release matching reservations and record the actual spend once.
 
         ``operation_id`` is the idempotency key for the paid attempt (callers
@@ -652,6 +652,8 @@ class CostLedger:
             reservations = data.get("reservations") or {}
             released = []
             for key, item in list(reservations.items()):
+                if reservation_id is not None and str(key) != str(reservation_id):
+                    continue
                 if str(item.get("run_id")) != run_id:
                     continue
                 if phase is not None and str(item.get("phase")) != str(phase):

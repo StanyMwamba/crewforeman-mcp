@@ -6499,10 +6499,13 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
         }
         run["admission_overrun"] = overrun
         run.setdefault("admission_overruns", []).append(overrun)
-    run["cost_ledger"] = ledger.snapshot(
-        run["id"], limit=job_budget.max_cost_usd,
-        estimated=estimate.get("cost_usd"),
-        cost_known=bool(estimate.get("cost_known")))
+    try:
+        run["cost_ledger"] = ledger.snapshot(
+            run["id"], limit=job_budget.max_cost_usd,
+            estimated=estimate.get("cost_usd"),
+            cost_known=bool(estimate.get("cost_known")))
+    except Exception as exc:
+        run["cost_ledger_error"] = api.redact_secrets(str(exc))
     run.setdefault("cost_ledger_events", []).append({
         "phase": phase, "event": "reserved",
         "estimate": estimate.get("cost_usd"),
@@ -6556,8 +6559,9 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
     known = bool((execution or {}).get("cost_known"))
     actual = (execution or {}).get("estimated_cost_usd") if known else None
     try:
+        scope = {"reservation_id": operation_id} if phase == "builder-retry" and operation_id else {}
         result = ledger.settle(run["id"], actual, phase=phase,
-                               cost_known=known, operation_id=operation_id)
+                               cost_known=known, operation_id=operation_id, **scope)
     except Exception as exc:
         run["cost_ledger_error"] = api.redact_secrets(str(exc))
         return None
@@ -6725,7 +6729,9 @@ def _review_model_spec(cfg, candidate):
                                              source="reviewer", allow_legacy=True)
     else:
         target = _native_review_target(cfg, provider)
-    if target is not None and candidate.get("patch") and _native_review_target(cfg, target.provider):
+    if target is not None and candidate.get("patch") and any(
+            check(cfg, target=target, dsh_bin=candidate.get("dsh_bin"))
+            for check in (_is_mimo_execution, _is_muse_execution, _is_codex_execution)):
         raise model_policy.BuilderModelError(
             "reviewer_patch_unsupported", "A native reviewer cannot load a Harness patch")
     if target is None:
@@ -7638,6 +7644,9 @@ def _snapshot_worker_files(root):
                     stat = path.stat()
                 except Exception:
                     continue
+                if stat.st_nlink > 1:
+                    snap[rel] = ("special", None, None)
+                    continue
                 snap[rel] = (stat.st_size, stat.st_mtime_ns,
                              _hash_worker_file(path))
             except Exception:
@@ -8086,13 +8095,13 @@ def _merge_worker_files(worker_root, rels, workspace):
             # follow it outside the tree.
             if os.path.lexists(dst) and (
                     _is_reparse(dst)
-                    or (len(rels) > 1 and os.stat(dst, follow_symlinks=False).st_nlink > 1)
                     or not _resolved_within(dst, main_real)):
                 failed.append(text)
                 continue
             # Stage the pre-merge original (if any) before overwriting.
             _dst_backup = None
             _dst_created = None
+            restore_copy = _replace_file_copy
             try:
                 if (os.path.lexists(dst) and not os.path.islink(dst)
                         and not os.path.isdir(dst)):
@@ -8100,7 +8109,11 @@ def _merge_worker_files(worker_root, rels, workspace):
                         _backup_dir, *text.split("/"))
                     os.makedirs(os.path.dirname(_dst_backup),
                                 exist_ok=True)
-                    shutil.copy2(dst, _dst_backup)
+                    if os.stat(dst, follow_symlinks=False).st_nlink > 1:
+                        os.link(dst, _dst_backup, follow_symlinks=False)
+                        restore_copy = os.replace
+                    else:
+                        shutil.copy2(dst, _dst_backup)
                 elif not os.path.lexists(dst):
                     _dst_created = dst
                 elif os.path.isdir(dst) and not os.path.islink(dst):
@@ -8129,7 +8142,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                 exist_ok=True)
                         except Exception:
                             pass
-                        _replace_file_copy(_dst_backup, dst)
+                        restore_copy(_dst_backup, dst)
                     elif (_dst_created is not None and os.path.lexists(
                             _dst_created)):
                         os.unlink(_dst_created)
@@ -8158,7 +8171,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                 exist_ok=True)
                         except Exception:
                             pass
-                        _replace_file_copy(_dst_backup, dst)
+                        restore_copy(_dst_backup, dst)
                     elif (_dst_created is not None and os.path.lexists(
                             _dst_created)):
                         os.unlink(_dst_created)
@@ -8179,7 +8192,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                 failed.append(text)
                 continue
             _applied.append((dst, _dst_created, _dst_backup,
-                               _new_parents))
+                               _new_parents, restore_copy))
             copied.append(text)
         except Exception:
             failed.append(text)
@@ -8188,7 +8201,7 @@ def _merge_worker_files(worker_root, rels, workspace):
         # Atomic merge: roll every applied copy back (staged originals
         # restored, created files removed) so a failed merge leaves
         # nothing behind in the shared workspace.
-        for _dst, _dst_created, _dst_backup, _new_parents in reversed(
+        for _dst, _dst_created, _dst_backup, _new_parents, restore_copy in reversed(
                 _applied):
             try:
                 if _dst_backup is not None:
@@ -8204,7 +8217,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                     exist_ok=True)
                     except Exception:
                         pass
-                    _replace_file_copy(_dst_backup, _dst)
+                    restore_copy(_dst_backup, _dst)
                 elif (_dst_created is not None and os.path.lexists(
                         _dst_created)):
                     os.unlink(_dst_created)
@@ -10117,19 +10130,23 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
     try:
         with platforms.file_lock(
                 str(claim_path) + ".lock", timeout=30.0):
+            missing = False
             try:
                 with open(claim_path) as _fh:
                     _cur = json.load(_fh)
             except FileNotFoundError:
-                _cur = None
+                _cur = {}
+                missing = True
             except (OSError, ValueError):
                 return False
-            if _cur is not None and (not isinstance(_cur, dict)
+            if not missing and (not isinstance(_cur, dict)
                                      or type(_cur.get("pid")) is not int or _cur["pid"] <= 0):
                 return False
             try:
-                holder_pid = (_cur or {}).get("pid")
+                holder_pid = _cur.get("pid")
                 if holder_pid == (me or {}).get("pid"):
+                    if type(_cur.get("thread")) is not int:
+                        return False
                     _alive = any(t.ident == _cur.get("thread") and t.is_alive()
                                  for t in threading.enumerate())
                 else:
@@ -10799,34 +10816,34 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 reg.record_failure("w%d" % idx, _why)
                 _publish_live()
                 return
-            if _ledger is not None and _budget is not None:
-                try:
-                    _wagents = max(1, int(w.get("agents") or 1))
-                except (TypeError, ValueError):
-                    _wagents = 1
-                try:
-                    _rsec = exec_kwargs.get("limit")
-                except Exception:
-                    _rsec = None
-                try:
-                    # R4A5 wave-2 F4: price the retry like every other
-                    # paid phase -- an explicit per-worker model wins
-                    # over the vendor default (the legacy helper
-                    # ignored it and under-reserved the retry).
-                    _rest = _worker_phase_estimate(
-                        cfg, [w], _wagents, _rsec, "builder-retry")
-                    _radm = _cost_admit(
-                        run, cfg, _ledger, "builder-retry", _wagents,
-                        _rsec, _budget, estimate=_rest)
-                except Exception as exc:
-                    _radm = {"error": str(exc)}
-                if isinstance(_radm, dict) and _radm.get("error"):
-                    _why = ("cost admission refused the retry: %s"
-                            % _radm.get("error"))
-                    failures[idx] = RuntimeError(_why)
-                    reg.record_failure("w%d" % idx, _why)
-                    _publish_live()
-                    return
+        if _ledger is not None and _budget is not None:
+            try:
+                _wagents = max(1, int(w.get("agents") or 1))
+            except (TypeError, ValueError):
+                _wagents = 1
+            try:
+                _rsec = exec_kwargs.get("limit")
+            except Exception:
+                _rsec = None
+            try:
+                # R4A5 wave-2 F4: price the retry like every other
+                # paid phase -- an explicit per-worker model wins
+                # over the vendor default (the legacy helper
+                # ignored it and under-reserved the retry).
+                _rest = _worker_phase_estimate(
+                    cfg, [w], _wagents, _rsec, "builder-retry")
+                _radm = _cost_admit(
+                    run, cfg, _ledger, "builder-retry", _wagents,
+                    _rsec, _budget, estimate=_rest)
+            except Exception as exc:
+                _radm = {"error": str(exc)}
+            if isinstance(_radm, dict) and _radm.get("error"):
+                _why = ("cost admission refused the retry: %s"
+                        % _radm.get("error"))
+                failures[idx] = RuntimeError(_why)
+                reg.record_failure("w%d" % idx, _why)
+                _publish_live()
+                return
         # R4A5 REV1M (B6/B8): a retry must not rerun inside a vanished
         # tree.  When the worker's private checkout disappeared
         # mid-flight, reseed it fresh here -- mirroring the pre-start
@@ -10837,7 +10854,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         try:
             _rr = worker_roots[idx] if idx < len(worker_roots) else None
             _gone = (not _rr or _is_reparse(_rr) or not _w2_os.path.isdir(str(_rr))
-                     or not _w2_owner_ok(str(_rr)))
+                     or not _w2_owner_ok(str(_rr), _w2_records.get("w%d" % idx, {}).get("owner_run_id")))
         except Exception:
             _gone = True
         retry_root = None

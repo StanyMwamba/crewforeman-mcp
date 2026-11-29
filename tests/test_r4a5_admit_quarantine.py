@@ -610,7 +610,7 @@ class PublicSaturationAndResumeBinaryTests(unittest.TestCase):
             with contextlib.redirect_stderr(buf):
                 out = harness._settle_or_release_retry(
                     {}, object(), "builder-retry", {"error": "x"},
-                    {}, object())
+                    {}, object(), operation_id="fixture-reservation")
         self.assertIsNone(out)
         self.assertIn("settle-or-release failed", buf.getvalue())
 
