@@ -293,8 +293,10 @@ def normalize_candidate(raw, cfg=None):
         "patch": patch,
         "api_key_env": api_key_env,
         "enabled": _bool(_raw_get(raw, "enabled", True), True),
-        "legacy_wrapper": bool(dsh_bin or patch),
-        "explicit_provider": bool(_text(_raw_get(raw, "provider", ""))),
+        # A provider selection must resolve to an executable model. An
+        # incidental dsh path cannot turn it into a self-configuring wrapper.
+        "legacy_wrapper": bool(dsh_bin or patch) and bool(
+            model or not _text(_raw_get(raw, "provider", ""))),
         "error": error,
     }
 

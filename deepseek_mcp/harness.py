@@ -6719,7 +6719,7 @@ def _review_model_spec(cfg, candidate):
     else:
         target = _native_review_target(cfg, provider)
     if target is None:
-        if candidate.get("legacy_wrapper") and not candidate.get("explicit_provider"):
+        if candidate.get("legacy_wrapper"):
             return None
         raise model_policy.BuilderModelError("reviewer_model_required",
                                              "Configure a model for this reviewer")
