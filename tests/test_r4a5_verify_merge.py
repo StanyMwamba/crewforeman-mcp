@@ -312,7 +312,7 @@ class TestVerifyMerge(unittest.TestCase):
             return _ok_result(["a.md", "b.md", "c.md"])
 
         self._install(handler)
-        real_copy2 = shutil.copy2
+        real_copy2 = H._replace_file_copy
         target = str(self.workspace / "b.md")
 
         def sabotage(src, dst, *args, **kwargs):
@@ -323,12 +323,12 @@ class TestVerifyMerge(unittest.TestCase):
                 raise OSError("simulated disk-full mid-copy")
             return real_copy2(src, dst, *args, **kwargs)
 
-        shutil.copy2 = sabotage
+        H._replace_file_copy = sabotage
         try:
             merged = self._dispatch([_slice("part-a", ["a.md", "b.md"]),
                                      _slice("part-b", ["c.md"])])
         finally:
-            shutil.copy2 = real_copy2
+            H._replace_file_copy = real_copy2
         self.assertEqual(merged.get("status"), "partial")
         self.assertEqual(sorted(merged.get("unfinished_slices") or []),
                          ["part-a"])
@@ -354,7 +354,7 @@ class TestVerifyMerge(unittest.TestCase):
         (wroot / "sub" / "orig.md").write_text("new\n", encoding="utf-8")
         (wroot / "b.md").write_text("b\n", encoding="utf-8")
         (ws / "sub" / "orig.md").write_text("orig\n", encoding="utf-8")
-        real_copy2 = shutil.copy2
+        real_copy2 = H._replace_file_copy
         wroot_r = os.path.realpath(str(wroot))
         ws_s = str(ws)
 
@@ -366,12 +366,12 @@ class TestVerifyMerge(unittest.TestCase):
                 raise IOError("injected failure + parent removed")
             return real_copy2(src, dst, *a, **k)
 
-        shutil.copy2 = flaky
+        H._replace_file_copy = flaky
         try:
             copied, failed = H._merge_worker_files(
                 str(wroot), ["sub/orig.md", "b.md"], str(ws))
         finally:
-            shutil.copy2 = real_copy2
+            H._replace_file_copy = real_copy2
         self.assertEqual(copied, [],
                          "a failed merge must report copied==[]")
         self.assertIn("b.md", failed)
@@ -398,7 +398,7 @@ class TestVerifyMerge(unittest.TestCase):
         (wroot / "v.txt").write_text("new-v\n", encoding="utf-8")
         (ws / "k.txt").write_text("orig-k\n", encoding="utf-8")
         (ws / "v.txt").write_text("orig-v\n", encoding="utf-8")
-        real_copy2 = shutil.copy2
+        real_copy2 = H._replace_file_copy
         wroot_r = os.path.realpath(str(wroot)) + os.sep
 
         def flaky(src, dst, *a, **k):
@@ -413,13 +413,13 @@ class TestVerifyMerge(unittest.TestCase):
             return real_copy2(src, dst, *a, **k)
 
         buf = io.StringIO()
-        shutil.copy2 = flaky
+        H._replace_file_copy = flaky
         try:
             with redirect_stderr(buf):
                 copied, failed = H._merge_worker_files(
                     str(wroot), ["k.txt", "v.txt"], str(ws))
         finally:
-            shutil.copy2 = real_copy2
+            H._replace_file_copy = real_copy2
         self.assertEqual(copied, [])
         self.assertIn("v.txt", failed)
         self.assertIn("merge rollback incomplete", buf.getvalue(),
