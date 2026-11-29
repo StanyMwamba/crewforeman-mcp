@@ -15,16 +15,14 @@ CONFIG_EXAMPLE = ROOT / "config.example.json"
 
 
 class DocumentationTests(unittest.TestCase):
-    def test_readme_has_the_one_line_skills_paragraph(self):
-        lines = README.read_text(encoding="utf-8").splitlines()
-        self.assertLessEqual(len(lines), 220)
-        # The origin/main shape keeps the skills rule as a one-line
-        # paragraph (under Convergence), not a `## Skills` section.
-        text = "\n".join(lines)
-        self.assertIn("auto_skills", text)
-        self.assertIn("[docs/skills.md](docs/skills.md)", text)
-        self.assertIn("`auto` | `propose` | `off`", text)
-        self.assertIn("five uses", text)
+    def test_readme_links_to_skills_configuration(self):
+        text = README.read_text(encoding="utf-8")
+        self.assertLessEqual(len(text.splitlines()), 220)
+        self.assertIn("[Skills](docs/skills.md)", text)
+        guide = DOCS.read_text(encoding="utf-8")
+        for mode in ("auto", "propose", "off"):
+            self.assertIn(mode, guide)
+        self.assertIn("`auto_skills_promote_after` runs (default 5)", guide)
 
     def test_docs_page_has_the_required_sections(self):
         text = DOCS.read_text(encoding="utf-8")
