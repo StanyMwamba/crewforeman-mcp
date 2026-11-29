@@ -133,6 +133,25 @@ class TestVerifyMerge(unittest.TestCase):
         self.assertFalse((self.workspace / "draft.txt").exists())
         self.assertEqual((self.workspace / "ready.txt").read_text(), "complete")
 
+    def test_successful_retry_cannot_claim_failed_attempts_bytes(self):
+        attempts = []
+
+        def handler(label, task, workspace):
+            if "mimo" in str(label):
+                attempts.append(label)
+                if len(attempts) == 1:
+                    (Path(workspace) / "draft.txt").write_text("unfinished")
+                    return {"status": "error", "error": "worker failed", "exit_code": 1}
+                return _ok_result(["draft.txt"])
+            (Path(workspace) / "ready.txt").write_text("complete")
+            return _ok_result(["ready.txt"])
+
+        self._install(handler)
+        result = self._dispatch([_slice("draft", ["draft.txt"]), _slice("ready", ["ready.txt"])])
+        self.assertGreater(len(attempts), 1)
+        self.assertEqual(result["unfinished_slices"], ["draft"])
+        self.assertFalse((self.workspace / "draft.txt").exists())
+
     def test_unassigned_deletion_rejected(self):
         (self.workspace / "shared.txt").write_text(
             "shared\n", encoding="utf-8")
