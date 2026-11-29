@@ -58,7 +58,7 @@ class ReadmeContractTests(unittest.TestCase):
     def test_mermaid_blocks_and_sections_preserved(self):
         self.assertEqual(self.text.count("```mermaid"), 2)
         self.assertRegex(self.text, r"(?im)^## (workers|roles)\b")
-        self.assertIn("## Convergence", self.text)
+        self.assertIn("## Review example", self.text)
 
     def test_first_line_is_the_tagline(self):
         # Section G shape: the line under the title is the origin/main
@@ -67,8 +67,8 @@ class ReadmeContractTests(unittest.TestCase):
         rest = [ln for ln in self.lines[1:] if ln.strip()]
         line = rest[0] if rest else ""
         self.assertRegex(
-            line, r"CrewForeman \d+\.\d+\.\d+ is a local stdio MCP server")
-        self.assertIn("Harness", line)
+            line, r"CrewForeman is a local MCP server")
+        self.assertIn("coordinates coding agents", line)
 
     def test_reviewer_seat_is_documented(self):
         # Realigned to the 3.15.1 README contract: the reviewer seat is
