@@ -426,7 +426,7 @@ class TestPerWorkerRetry(unittest.TestCase):
             if "mimo" in str(label or ""):
                 return {"status": "error", "error": "boom", "exit_code": 1,
                         "output_files": ["a.md"]}
-            Path(workspace, "b.md").write_text("b\n", encoding="utf-8")
+            Path(workspace, "b.md").write_text("updated b\n", encoding="utf-8")
             return {"status": "ok", "answer": "done", "vendor": "dsh",
                     "tokens_in": 1, "tokens_out": 1,
                     "estimated_cost_usd": 0.0, "output_files": ["b.md"]}
@@ -461,9 +461,9 @@ class TestPerWorkerRetry(unittest.TestCase):
                 if calls["n"] == 1:
                     return {"status": "error", "error": "flaky",
                             "exit_code": 1, "output_files": ["a.md"]}
-                Path(workspace, "a.md").write_text("a\n", encoding="utf-8")
+                Path(workspace, "a.md").write_text("updated a\n", encoding="utf-8")
             else:
-                Path(workspace, "b.md").write_text("b\n", encoding="utf-8")
+                Path(workspace, "b.md").write_text("updated b\n", encoding="utf-8")
             return {"status": "ok", "answer": "done", "vendor": "dsh",
                     "tokens_in": 1, "tokens_out": 1,
                     "estimated_cost_usd": 0.0,

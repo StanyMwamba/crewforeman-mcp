@@ -2090,7 +2090,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                            policy=None, transport_name=None, limit=None,
                            cancel_check=None, budget=None, used_logs=None,
                            dsh_bin=None, model_spec=None,
-                           contributor_ok=None):
+                           contributor_ok=None, patch=None):
     """One score re-prompt for one reviewer report.
 
     Resume the same reviewer session when it has an id; only a non-ok/dead
@@ -2135,7 +2135,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
             label="reviewer score reprompt round %d" % int(round_no or 1),
             exclude_logs=logs, policy=policy, session_id=session_id,
             transport_name=transport_name, cancel_check=cancel_check,
-            dsh_bin=dsh_bin, model_spec=model_spec,
+            dsh_bin=dsh_bin, model_spec=model_spec, patch=patch,
             contributor_ok=contributor_ok,
             whole_job_limit=whole_job_limit)
         executions.append(first)
@@ -2166,8 +2166,8 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                     exclude_logs=logs, policy=policy, session_id=None,
                     transport_name=transport_name,
                     cancel_check=cancel_check, dsh_bin=dsh_bin,
-                    model_spec=model_spec,
-            contributor_ok=contributor_ok,
+                    model_spec=model_spec, patch=patch,
+                    contributor_ok=contributor_ok,
                     whole_job_limit=whole_job_limit)
                 executions.append(second)
                 logs.update(second.get("session_logs") or [])
@@ -2187,7 +2187,7 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
         label="reviewer score reprompt fresh round %d" % int(round_no or 1),
         exclude_logs=logs, policy=policy, session_id=None,
         transport_name=transport_name, cancel_check=cancel_check,
-        dsh_bin=dsh_bin, model_spec=model_spec,
+        dsh_bin=dsh_bin, model_spec=model_spec, patch=patch,
         contributor_ok=contributor_ok,
         whole_job_limit=whole_job_limit)
     executions.append(fresh)
@@ -2961,7 +2961,7 @@ def _child_env(cfg, policy, model_spec):
     name = str(getattr(model_spec, "api_key_env", "") or "")
     env = worker_env.child_env("dsh")
     if name and name != "DEEPSEEK_API_KEY":
-        env.pop("DEEPSEEK_API_KEY", None)
+        env = {key: value for key, value in env.items() if key.upper() != "DEEPSEEK_API_KEY"}
     if name:
         value = credentials.resolve_key(name, cfg)
         if value:
@@ -7986,6 +7986,19 @@ def _session_log_rels(entries, root):
     return rels
 
 
+def _replace_file_copy(source, destination):
+    """Stage a copy beside its destination and replace the directory entry."""
+    fd, staged = tempfile.mkstemp(prefix=".crewforeman-copy-",
+                                  dir=os.path.dirname(destination))
+    os.close(fd)
+    try:
+        shutil.copy2(source, staged)
+        os.replace(staged, destination)
+    finally:
+        if os.path.lexists(staged):
+            os.unlink(staged)
+
+
 def _merge_worker_files(worker_root, rels, workspace):
     """Copy a worker's APPROVED files into the shared workspace.
 
@@ -8091,7 +8104,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                 failed.append(text)
                 continue
             try:
-                shutil.copy2(src, dst)
+                _replace_file_copy(src, dst)
             except Exception:
                 # A truncating copy that raises must not destroy the
                 # staged original: restore it now (or drop the partial
@@ -8105,7 +8118,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                 exist_ok=True)
                         except Exception:
                             pass
-                        shutil.copy2(_dst_backup, dst)
+                        _replace_file_copy(_dst_backup, dst)
                     elif (_dst_created is not None and os.path.lexists(
                             _dst_created)):
                         os.unlink(_dst_created)
@@ -8134,7 +8147,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                 exist_ok=True)
                         except Exception:
                             pass
-                        shutil.copy2(_dst_backup, dst)
+                        _replace_file_copy(_dst_backup, dst)
                     elif (_dst_created is not None and os.path.lexists(
                             _dst_created)):
                         os.unlink(_dst_created)
@@ -8180,7 +8193,7 @@ def _merge_worker_files(worker_root, rels, workspace):
                                     exist_ok=True)
                     except Exception:
                         pass
-                    shutil.copy2(_dst_backup, _dst)
+                    _replace_file_copy(_dst_backup, _dst)
                 elif (_dst_created is not None and os.path.lexists(
                         _dst_created)):
                     os.unlink(_dst_created)
@@ -9167,7 +9180,6 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
     execution merges nothing and returns ``[]``.
     """
     import json as _json
-    import shutil as _shutil
     if not isinstance(execution, dict) or execution.get("status") != "ok":
         return []
     changed = []
@@ -9215,8 +9227,7 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
                 continue
             old_bytes = None
             if _existed:
-                if (_is_reparse(dest) or not os.path.isfile(dest)
-                         or os.stat(dest, follow_symlinks=False).st_nlink > 1):
+                if _is_reparse(dest) or not os.path.isfile(dest):
                     raise MixedJobUnsplittable(
                         "refused: crosscheck fix for %r merge target %r "
                         "is not a regular file" % (vendor, rel))
@@ -9323,7 +9334,7 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
                 raise MixedJobUnsplittable(
                     "refused: crosscheck fix for %r merge target %r "
                     "escapes the workspace" % (vendor, rel))
-            _shutil.copy2(os.path.join(scoped, rel), dest)
+            _replace_file_copy(os.path.join(scoped, rel), dest)
             merged.append(dest)
         except MixedJobUnsplittable:
             raise
@@ -10110,7 +10121,7 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
                                  for t in threading.enumerate())
                 else:
                     _alive = platforms.pid_alive(holder_pid)
-                if _alive and (_cur.get("pid"), _cur.get("thread")) != (me.get("pid"), me.get("thread")):
+                if _alive:
                     return False
             except Exception:
                 pass
@@ -10124,13 +10135,11 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
             except Exception:
                 return False
             try:
-                os.write(_fd, json.dumps(me).encode())
-            except Exception:
-                pass
-            try:
-                os.close(_fd)
-            except Exception:
-                pass
+                with os.fdopen(_fd, "w", encoding="utf-8") as claim:
+                    json.dump(me, claim)
+            except OSError:
+                os.unlink(claim_path)
+                return False
             return True
     except Exception:
         return False
@@ -10442,7 +10451,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 pass
         return task
 
-    retry_baselines = {}
+    retired_worker_roots = []
 
     def _finish_one(idx, w, res):
         """Record one worker result; returns True when it counts as done."""
@@ -10518,13 +10527,12 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             results[idx] = res
             failures[idx] = RuntimeError(str(res.get("error") or res.get("status") or "vendor error"))
             reg.record_failure(key, str(failures[idx]))
+            if res.get("status") == "cancelled":
+                reg._workers[key]["status"] = "cancelled"
             reg.detach_proc(key)
             _publish_live(force=session_is_new)
             return False
         missing = _verify_worker_writes(w, res, worker_roots[idx], baseline=baselines[idx])
-        if not missing and idx in retry_baselines:
-            missing = _verify_worker_writes(
-                w, res, worker_roots[idx], baseline=retry_baselines[idx])
         if missing:
             failures[idx] = RuntimeError(
                 "worker did not write its assigned files: %s"
@@ -10818,48 +10826,29 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                      or not _w2_owner_ok(str(_rr)))
         except Exception:
             _gone = True
+        try:
+            retry_root = tempfile.mkdtemp(prefix="crewforeman-worker-w%d-" % idx)
+            _copy_workspace_isolated(str(workspace), retry_root)
+            baseline = _snapshot_worker_files(retry_root)
+            _w2_write_owner(retry_root, _w2_run_id)
+        except Exception as exc:
+            failures[idx] = exc
+            reg.record_failure("w%d" % idx, exc)
+            _publish_live()
+            return
         if not _gone:
-            retry_baselines[idx] = _snapshot_worker_files(_rr)
-            _w2_records["w%d" % idx]["baseline"] = retry_baselines[idx]
-            run["worker_checkouts"] = dict(_w2_records)
-            if run.get("id"):
-                _persist_mixed_live(run, cfg)
-        if _gone:
-            try:
-                _new = tempfile.mkdtemp(
-                    prefix="crewforeman-worker-w%d-" % idx)
-                _copy_workspace_isolated(str(workspace), _new)
-                _snap = _snapshot_worker_files(_new)
-                _w2_write_owner(_new, _w2_run_id)
-                worker_roots[idx] = _new
-                baselines[idx] = _snap
-                try:
-                    _w2_records["w%d" % idx] = {
-                        "root": _new,
-                        "baseline": json.loads(json.dumps(_snap,
-                                                         default=str))}
-                except Exception:
-                    _w2_records["w%d" % idx] = {"root": _new,
-                                               "baseline": {}}
-                try:
-                    _w2_reused.discard("w%d" % idx)
-                except Exception:
-                    pass
-                try:
-                    with _w2_loss_lock:
-                        _w2_loss.append(
-                            {"worker": "w%d" % idx,
-                             "reason": ("private checkout vanished during "
-                                        "execution; reseeded fresh from the "
-                                        "shared workspace")})
-                        if isinstance(run, dict):
-                            run["worker_checkouts"] = dict(_w2_records)
-                            run["checkout_data_loss"] = list(_w2_loss)
-                            save_run(run, cfg, ledger=False)
-                except Exception:
-                    pass
-            except Exception:
-                pass
+            retired_worker_roots.append(worker_roots[idx])
+        else:
+            with _w2_loss_lock:
+                _w2_loss.append({"worker": "w%d" % idx, "reason":
+                                 "private checkout vanished during execution; reseeded"})
+                run["checkout_data_loss"] = list(_w2_loss)
+        worker_roots[idx] = retry_root
+        baselines[idx] = baseline
+        _w2_records["w%d" % idx] = {"root": retry_root, "baseline": baseline}
+        run["worker_checkouts"] = dict(_w2_records)
+        _w2_reused.discard("w%d" % idx)
+        _persist_mixed_live(run, cfg)
         failures[idx] = None
         results[idx] = None
         reg._workers["w%d" % idx]["status"] = "retrying"
@@ -11274,7 +11263,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             continue
         try:
             own_fresh, _own = _worker_own_fresh(
-                w, worker_roots[idx], retry_baselines.get(idx, baselines[idx]))
+                w, worker_roots[idx], baselines[idx])
         except Exception:
             own_fresh = []
         try:
@@ -11345,7 +11334,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     # Private trees are connector-owned temp roots: remove them
     # best-effort now that the merge is judged (the diffs above, not
     # the trees, are the record).  A removal failure never fails the job.
-    for _root in worker_roots:
+    for _root in worker_roots + retired_worker_roots:
         try:
             shutil.rmtree(_root, ignore_errors=True)
         except Exception:
@@ -11383,8 +11372,9 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             float(merged.get("estimated_cost_usd") or 0.0), 6)
     except Exception:
         pass
+    merged["errors"] = []
     for idx, w in enumerate(workers):
-        if failures[idx] is not None and (results[idx] or {}).get("status") != "error":
+        if failures[idx] is not None:
             real = (reg._workers.get("w%d" % idx) or {}).get("executed_vendor")
             merged["errors"].append({
                 "vendor": real or w.get("vendor") or "unknown",
@@ -15649,7 +15639,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     try:
                         reviewer_vendor.assert_reviewer_eligible(
                             backup_candidate, run.get("builder_vendors") or [])
-                        backup_spec = _review_model_spec(cfg, backup_candidate)
+                        backup_spec = _review_model_spec(cfg, dict(backup_candidate, model=""))
                     except (reviewer_vendor.ReviewerVendorConflict, model_policy.BuilderModelError) as exc:
                         reviewer_backup = None
                         run["reviewer_backup_blocked"] = getattr(exc, "reason", str(exc))
@@ -16478,6 +16468,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         dsh_bin=(review_backup_dsh
                                  if review_backup_used else (selected_reviewer or {}).get("dsh_bin")),
                         model_spec=backup_spec if review_backup_used else selected_spec,
+                        patch=None if review_backup_used else (selected_reviewer or {}).get("patch"),
                         contributor_ok=job_contributor_ok)
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
@@ -17945,6 +17936,14 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
         saved, md_path = _synthetic_saved_run(manifest), None
     metadata = manifest.get("metadata") or {}
     spec = dict(metadata.get("spec") or {})
+    for key in ("workers", "original_workers", "planned_slices", "unfinished_slices"):
+        if not saved.get(key) and spec.get(key):
+            saved[key] = spec[key]
+    if not any(worker.get("slices") for worker in saved.get("workers") or []
+               if isinstance(worker, dict)):
+        if any(worker.get("slices") for worker in spec.get("workers") or []
+               if isinstance(worker, dict)):
+            saved["workers"] = spec["workers"]
     # A paused reviewer question is durable in the checkpoint even when the
     # run record is synthetic or predates the question. Recover it before the
     # "nothing left to execute" decision so the supplied answer is applied.
