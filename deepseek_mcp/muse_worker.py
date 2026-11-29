@@ -62,6 +62,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import worker_env
+
 try:
     from . import platforms as _platforms
 except ImportError:  # standalone use
@@ -803,6 +805,7 @@ def _muse_version(muse_bin=DEFAULT_MUSE_BIN, timeout=10.0):
     try:
         proc = subprocess.run(
             [str(muse_bin or DEFAULT_MUSE_BIN), "--version"],
+            env=worker_env.child_env("muse"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=timeout)
         if proc.returncode == 0:
@@ -1184,6 +1187,7 @@ def _muse_session_ids(muse_bin=DEFAULT_MUSE_BIN, timeout=20.0):
         proc = subprocess.run(
             [str(muse_bin or DEFAULT_MUSE_BIN), "sessions",
              "--json"],
+            env=worker_env.child_env("muse"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=timeout)
     except Exception:
@@ -1545,7 +1549,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
         try:
             proc = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=stderr_handle,
-                env=os.environ.copy(), text=True, bufsize=1,
+                env=worker_env.child_env("muse"), text=True, bufsize=1,
                 **_popen_kwargs())
         except OSError as exc:
             try:
@@ -1999,6 +2003,7 @@ class MuseServer:
         try:
             proc = subprocess.run(
                 [str(self.muse_bin), "--version"],
+                env=worker_env.child_env("muse"),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 universal_newlines=True, timeout=20.0)
         except Exception as exc:

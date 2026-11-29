@@ -21,8 +21,10 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
+from . import worker_env
 from . import api
 from . import audit as audit_mod
 from . import authority
@@ -4835,7 +4837,7 @@ def _execute_codex_target(cfg, workspace, task, target=None, limit=None,
             model=_spec_field(target, "model") or None,
             role=str(role or label), session_id=session_id,
             progress_cb=progress_cb, cancel_check=cancel_check,
-            timeout=timeout, codex_bin=codex_bin,
+            timeout=timeout, codex_bin=codex_bin, requested_sandbox=policy.get("sandbox"),
             live_usage_cb=live_usage_cb, **exec_extra)
         if isinstance(result, dict):
             result["role"] = str(role or label)
@@ -5796,6 +5798,12 @@ def _job_spec_for_checkpoint(run, args, workspace):
         "mode": run.get("mode"),
         "crosscheck_config": run.get("crosscheck_config"),
     })
+    for key in ("workers", "prior_builder_vendors", "prior_builder_unknown",
+                "builder_models", "builder_vendors"):
+        if key in run:
+            spec[key] = run[key]
+        elif key in args:
+            spec[key] = args[key]
     return spec
 
 
@@ -6690,6 +6698,39 @@ def _review_resume_start(rounds, prior_reviews, prior_revisions):
     return int(rounds) + 1, None, "stopped"
 
 
+def _native_review_target(cfg, provider):
+    vendor = reviewer_vendor.canonical_vendor(provider)
+    if vendor == model_policy.MIMO_VENDOR:
+        return model_policy.build_mimo_target(cfg)
+    if vendor == model_policy.MUSE_VENDOR:
+        return model_policy.build_muse_target(cfg)
+    if vendor == model_policy.CODEX_VENDOR:
+        return model_policy.build_codex_target(cfg)
+    return None
+
+
+def _review_model_spec(cfg, candidate):
+    """Bind a native reviewer to its own provider before eligibility or execution."""
+    provider = str(candidate.get("provider") or "")
+    model = str(candidate.get("model") or "")
+    if model:
+        target = model_policy.resolve_target(cfg, provider, model,
+                                             source="reviewer", allow_legacy=True)
+    else:
+        target = _native_review_target(cfg, provider)
+    if target is None:
+        if candidate.get("legacy_wrapper"):
+            return None
+        raise model_policy.BuilderModelError("reviewer_model_required",
+                                             "Configure a model for this reviewer")
+    expected = reviewer_vendor.vendor_identity(candidate.get("vendor"))
+    actual = reviewer_vendor.vendor_identity(target.vendor or target.provider)
+    if expected and actual and expected != actual:
+        raise model_policy.BuilderModelError("reviewer_vendor_mismatch",
+                                             "Reviewer vendor differs from the resolved model")
+    return target
+
+
 def _preflight_probe_spec(cfg, target, dsh_bin=None):
     """Probe-model target for a MiMo readiness ping; None for other vendors.
 
@@ -7373,13 +7414,18 @@ def _paths_overlap(first, second):
             or first.startswith(second + "/"))
 
 
+def _assignment_key(path):
+    """Reserve equivalent spellings across supported worker filesystems."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def write_sets_disjoint(slices):
     """True iff no file is claimed by two slices (dirs cover contents)."""
     seen = []
     for sl in slices or []:
         for path in slice_write_set(sl):
             for other in seen:
-                if _paths_overlap(path, other):
+                if _paths_overlap(_assignment_key(path), _assignment_key(other)):
                     return False
             seen.append(path)
     return True
@@ -7400,7 +7446,7 @@ def worker_partitions_disjoint(workers):
             owned.extend(slice_write_set(sl))
         for path in owned:
             for other in seen:
-                if _paths_overlap(path, other):
+                if _paths_overlap(_assignment_key(path), _assignment_key(other)):
                     return False
             seen.append(path)
     return True
@@ -7664,6 +7710,12 @@ def _copy_tree_checked(base, dest):
             try:
                 src = entry.path
                 out = os.path.join(out_dir, entry.name)
+                if entry.name.casefold() == ".git" and not entry.is_dir(follow_symlinks=False):
+                    if src_dir != base or entry.is_symlink() or _is_reparse(src):
+                        raise MixedJobUnsplittable("refused: unsupported Git metadata link")
+                    # The linked worktree's gitfile names its shared index.
+                    # Never expose that pointer to an isolated worker.
+                    continue
                 if entry.is_symlink():
                     try:
                         target_text = os.readlink(src)
@@ -7740,6 +7792,58 @@ def _copy_tree_checked(base, dest):
                     % (entry.name, exc))
 
 
+def _copy_missing_pristine(source, root, rel):
+    """Create a missing regular file; never open an existing leaf for write."""
+    parts = Path(rel).parts
+    if not parts or os.path.isabs(rel) or ".." in parts:
+        return False
+    if os.name == "posix":
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(root, flags)
+        try:
+            for name in parts[:-1]:
+                try:
+                    os.mkdir(name, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                child = os.open(name, flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            try:
+                dst = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                              | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+            except FileExistsError:
+                return False
+            try:
+                with os.fdopen(dst, "wb") as out, open(source, "rb") as inp:
+                    shutil.copyfileobj(inp, out)
+                    os.fchmod(out.fileno(), os.fstat(inp.fileno()).st_mode & 0o777)
+            except BaseException:
+                os.unlink(parts[-1], dir_fd=parent)
+                raise
+        finally:
+            os.close(parent)
+    else:
+        parent = Path(root)
+        for name in parts[:-1]:
+            parent = parent / name
+            if _is_reparse(parent):
+                return False
+            parent.mkdir(exist_ok=True)
+        dest = parent / parts[-1]
+        try:
+            out = dest.open("xb")
+        except FileExistsError:
+            return False
+        try:
+            with out, open(source, "rb") as inp:
+                shutil.copyfileobj(inp, out)
+        except BaseException:
+            dest.unlink()
+            raise
+    return True
+
+
 def _copy_workspace_isolated(workspace, dest):
     """Seed one private worker tree; in-tree links are preserved.
 
@@ -7779,6 +7883,14 @@ def _copy_workspace_isolated(workspace, dest):
             % (dest, exc))
     try:
         _copy_tree_checked(base, dest)
+        if os.path.isfile(os.path.join(base, ".git")):
+            # The copy contains the working files, including uncommitted edits.
+            # Give them a fresh local Git directory without reading the
+            # gitfile's external path or importing hooks, remotes or credentials.
+            subprocess.run(["git", "init", "--quiet", "--template=", dest],
+                           env=worker_env.child_env("git"), check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
     except MixedJobUnsplittable:
         raise
     except Exception as exc:
@@ -8152,7 +8264,8 @@ def _verify_worker_writes(worker, result, workspace=None, baseline=None):
             worker, workspace=workspace, baseline=baseline)
     except Exception:
         own_fresh, own = [], []
-    if not own_fresh:
+    evidence = set(_worker_evidence_rels(worker))
+    if not any(rel not in evidence for rel in own_fresh):
         assigned = ", ".join(own[:8]) or "(none)"
         problems.append("worker wrote nothing new in its assignment "
                         "during dispatch (assigned: %s)" % assigned)
@@ -10795,6 +10908,11 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 if not _w2_os.path.basename(_root).startswith(
                         "crewforeman-worker-"):
                     return None
+                if (_workspace_outside_link(_root)
+                        or os.path.lexists(os.path.join(_root, ".git"))
+                        and (not os.path.isdir(os.path.join(_root, ".git"))
+                             or _is_reparse(os.path.join(_root, ".git")))):
+                    return None
                 if not _w2_owner_ok(_root):
                     return None
             except Exception:
@@ -10876,7 +10994,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 for _dirpath, _dirnames, _filenames in _w2_os.walk(
                         str(_shared)):
                     _dirnames[:] = [_d for _d in _dirnames
-                                    if not _w2_os.path.islink(_w2_os.path.join(
+                                    if _d.casefold() != ".git" and not _is_reparse(_w2_os.path.join(
                                         _dirpath, _d))]
                     for _fn in _filenames:
                         if _copied >= 5000:
@@ -10884,17 +11002,13 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                             return _synced
                         _src = _w2_os.path.join(_dirpath, _fn)
                         try:
-                            if _w2_os.path.islink(_src):
+                            if _fn.casefold() == ".git" or _is_reparse(_src):
                                 continue
                             if not _w2_os.path.isfile(_src):
                                 continue
                             _rel = _w2_os.path.relpath(_src, str(_shared))
-                            _dst = _w2_os.path.join(str(_root), _rel)
-                            if _w2_os.path.lexists(_dst):
+                            if not _copy_missing_pristine(_src, _root, _rel):
                                 continue
-                            _w2_os.makedirs(_w2_os.path.dirname(_dst),
-                                            exist_ok=True)
-                            shutil.copy2(_src, _dst)
                             _copied += 1
                             _synced.append(_rel.replace(_w2_os.path.sep, "/"))
                         except Exception:
@@ -11461,6 +11575,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     try:
         explicit_target = bool(args.get("builder_provider")
                                or args.get("builder_model"))
+        run["prior_builder_vendors"] = list(args.get("_prior_builder_vendors") or [])
+        run["prior_builder_unknown"] = bool(args.get("_prior_builder_unknown"))
         saved_target = args.get("_saved_builder_model")
         if saved_target and not explicit_target:
             builder_target = model_policy.ModelTarget(
@@ -14848,6 +14964,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         review_degraded = False
         reviewer_same_vendor = False
         legacy_reviewer_mode = False
+        candidates = []
         try:
             target_specs = []
             if isinstance(run.get("builder_model"), dict):
@@ -14872,11 +14989,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             if not job_model and (not explicit_provider
                                   or explicit_provider == cfg_provider):
                 job_model = cfg_model
-            native_codex = (reviewer_vendor.canonical_vendor(job_provider)
-                            == model_policy.CODEX_VENDOR)
-            if native_codex and not job_model:
-                job_model = model_policy.build_codex_target(cfg).model
-            has_job_reviewer = bool(job_model or native_codex)
+            native_default = _native_review_target(cfg, job_provider) if not job_model else None
+            if native_default is not None:
+                job_model = native_default.model
+            has_job_reviewer = bool(job_model or native_default)
             if has_job_reviewer:
                 cfg_vendor = str(cfg.get("reviewer_vendor") or "").strip()
                 if explicit_provider or explicit_model:
@@ -14893,25 +15009,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     "legacy_wrapper": False, "error": None,
                 })
 
-            def _spec_for(candidate):
-                provider = str(candidate.get("provider") or "")
-                model = str(candidate.get("model") or "")
-                if (not model and not candidate.get("legacy_wrapper")
-                        and reviewer_vendor.canonical_vendor(provider)
-                        == model_policy.CODEX_VENDOR):
-                    return model_policy.build_codex_target(cfg)
-                if not model:
-                    # A legacy wrapper may carry only a provider label; it
-                    # loads its own key/profile, so do not synthesize a target.
-                    return None
-                return model_policy.resolve_target(
-                    cfg, provider, model, source="reviewer",
-                    allow_legacy=True)
-
             def _preflight(candidate):
                 spec = None
                 try:
-                    spec = _spec_for(candidate)
+                    spec = _review_model_spec(cfg, candidate)
                 except model_policy.BuilderModelError as exc:
                     return {"status": "error", "error": exc.code,
                             "answer": None}
@@ -15096,7 +15197,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             if (not reviewer_declined and not reviewer_paused
                     and selected_reviewer is not None):
                 try:
-                    selected_spec = _spec_for(selected_reviewer)
+                    selected_spec = _review_model_spec(cfg, selected_reviewer)
                 except Exception as exc:
                     reviewer_paused = True
                     run["reviewer_attention_reason"] = (
@@ -15159,7 +15260,17 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             run["review_in_flight"] = False
             _persist(run, cfg, "reviewer-paused")
         except Exception as exc:
+            reviewer_paused = True
+            review_status = "paused"
+            run["status"] = "needs_input"
+            run["review_status"] = "paused"
+            run["review_in_flight"] = False
+            run["reviewer_attention_reason"] = "reviewer_selection_failed"
             run["reviewer_choice_error"] = api.redact_secrets(str(exc))[:300]
+            run["reviewer_attention"] = reviewer_vendor.build_attention(
+                candidates, run.get("builder_vendors") or [], round_no=start_round,
+                policy=str(cfg.get("reviewer_same_vendor_policy") or "ask"))
+            _persist(run, cfg, "reviewer-paused")
         if reviewer_paused:
             start_round = rounds + 1
         for round_no in (range(start_round, rounds + 1)
@@ -18129,6 +18240,15 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
     # (and the per-job contributor decision).  _resume_job_args raises
     # rather than silently downgrading crosscheck.
     resume_args.update(_resume_job_args(saved, spec))
+    # Focused resume narrows the dispatch list, but never reviewer eligibility.
+    contributors = dict(spec)
+    contributors.update(saved)
+    prior_vendors, prior_unknown = reviewer_vendor.builder_vendor_set(cfg, run=contributors)
+    resume_args["_prior_builder_vendors"] = sorted(
+        set(prior_vendors) | set(saved.get("prior_builder_vendors") or [])
+        | set(saved.get("builder_vendors") or []))
+    resume_args["_prior_builder_unknown"] = bool(
+        prior_unknown or saved.get("prior_builder_unknown"))
     if saved.get("builder_model"):
         resume_args["_saved_builder_model"] = dict(saved["builder_model"])
     # Mixed-team resume (brief R4a item 4): restore the worker list, only

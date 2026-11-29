@@ -478,6 +478,10 @@ def builder_vendor_set(cfg, targets=None, run=None):
                 _collect_target(entry, vendors, unknown)
 
     if isinstance(run, dict):
+        for vendor in run.get("prior_builder_vendors") or []:
+            _collect_target({"vendor": vendor}, vendors, unknown)
+        if run.get("prior_builder_unknown"):
+            unknown.append("prior builder")
         for worker in run.get("workers") or []:
             _collect_target(worker, vendors, unknown)
 

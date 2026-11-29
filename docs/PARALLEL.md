@@ -155,7 +155,8 @@ MiMo crews build and cross-check the MiMo parts and `dsh` crews build and
 cross-check the `dsh` parts, a checker never leaving its own vendor (see
 [CROSSCHECK.md](CROSSCHECK.md)). Then ONE independent final review covers
 the combined result - the configured reviewer, never switched per file;
-a cross-vendor final review is an explicit configuration choice.
+a reviewer from a contributing vendor requires explicit consent.
+Workers seeded from linked worktrees receive working files and a fresh private Git directory.
 
 ### Dual-vendor lifecycle
 

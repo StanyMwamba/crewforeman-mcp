@@ -37,7 +37,7 @@ flowchart LR
     A[Team builds<br/>+ loop guard] -- done --> G{Gate:<br/>secrets · lint · tests}
     A -- stalls --> X[Rescue team<br/>finishes the work] --> G
     G -- cap hit --> GF([gate_failed])
-    G -- pass --> R{Cross-vendor review<br/>score ≥ 8.5?}
+    G -- pass --> R{Cross-vendor review<br/>score ≥ 8.5 and 0 blockers?}
     R -- yes --> OK([Accepted])
     R -- no --> T{Tries left?}
     T -- yes --> F[Fix with<br/>reviewer notes] --> G

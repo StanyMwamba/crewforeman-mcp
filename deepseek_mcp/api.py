@@ -66,9 +66,11 @@ _HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 def redact_secrets(text):
     """Remove the configured API key and obvious key material from text."""
     text = str(text or "")
-    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if key:
-        text = text.replace(key, "[redacted-api-key]")
+    for name in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY",
+                 "MIMO_API_KEY", "MUSE_API_KEY", "MIMOCODE_SERVER_PASSWORD"):
+        key = os.environ.get(name)
+        if key:
+            text = text.replace(key, "[redacted-api-key]")
     text = _SECRET_RE.sub("[redacted-api-key]", text)
     text = _BEARER_RE.sub("Bearer [redacted]", text)
     text = _HOME_PATH_RE.sub("~", text)

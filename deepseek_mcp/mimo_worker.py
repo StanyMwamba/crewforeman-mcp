@@ -81,6 +81,8 @@ try:
 except ImportError:  # standalone use / W2 not packaged yet
     mimo_permissions = None
 
+from . import worker_env
+
 try:
     from . import platforms as _platforms
 except ImportError:  # standalone use
@@ -283,6 +285,7 @@ def _mimo_session_ids(mimo_bin=DEFAULT_MIMO_BIN, timeout=20.0):
         proc = subprocess.run(
             [str(mimo_bin or DEFAULT_MIMO_BIN), "session", "list",
              "--format", "json"],
+            env=worker_env.child_env("mimo"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=timeout)
     except Exception:
@@ -1001,7 +1004,7 @@ def build_child_env(preset, workspace, secret="", os_sandbox_meta=None):
     ``MIMOCODE_AUTO_APPROVE_DELETE=1`` on an actually enforced OS sandbox
     wrap (``os_sandbox_meta.get("wrapped") is True``).
     """
-    child_env = os.environ.copy()
+    child_env = worker_env.child_env("mimo")
     child_env["MIMOCODE_CONFIG_CONTENT"] = _render_config(preset, workspace)
     if secret:
         child_env["MIMOCODE_SERVER_PASSWORD"] = secret
@@ -1172,6 +1175,7 @@ def _mimo_state_dirs(mimo_bin=None, timeout=5.0):
     try:
         proc = subprocess.run(
             [str(mimo_bin or DEFAULT_MIMO_BIN), "debug", "paths"],
+            env=worker_env.child_env("mimo"),
             capture_output=True, text=True, timeout=timeout)
         lines = (proc.stdout or "").splitlines()
     except Exception:
@@ -1827,7 +1831,7 @@ class MimoServer:
                 "to start an unsandboxed tool-executing server" % (
                     os_sandbox_meta.get("reason") or "unsupported platform"))
         self.os_sandbox = os_sandbox_meta
-        env = os.environ.copy()
+        env = worker_env.child_env("mimo")
         env["MIMOCODE_SERVER_PASSWORD"] = self.password
         if self.workspace:
             # Attach-mode tools run inside this process: the bound preset's

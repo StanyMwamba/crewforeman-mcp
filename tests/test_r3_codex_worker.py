@@ -136,6 +136,14 @@ class CodexWorkerIntegration(unittest.TestCase):
         for flag in codex_worker.FORBIDDEN_FLAGS:
             self.assertNotIn(flag, argv)
 
+    def test_read_only_builder_preserves_policy_and_reports_it(self):
+        result = codex_worker.execute({}, self.ws, "Inspect files",
+                                      requested_sandbox="read-only", codex_bin=self.fake)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["sandbox"], "read-only")
+        argv = next(a for a in _read_argv_lists(self.argv_file) if "exec" in a)
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
+
     def test_build_argv_sandbox_knob(self):
         argv = codex_worker.build_argv("b", "/srv/ws",
                                       sandbox="workspace-write")
