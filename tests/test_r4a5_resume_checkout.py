@@ -242,6 +242,7 @@ class ResumeCheckoutCase(unittest.TestCase):
                     with open(_target, "w") as fh:
                         fh.write(_prior if isinstance(_prior, str)
                                  else "redone-after-loss\n")
+                        fh.write(getattr(self, "resume_revision", ""))
                 except Exception:
                     pass
                 return {"status": "ok", "answer": "resumed-done",
@@ -466,6 +467,8 @@ class ResumeCheckoutCase(unittest.TestCase):
         record["status"] = "interrupted"
         record["unfinished_slices"] = ["s1"]
         H.save_run(record, self.cfg, ledger=False)
+        # A second assignment must deliver changed bytes, even after reseeding.
+        self.resume_revision = "second revision\n"
         try:
             out2 = self._resume(run_id)
         except Exception as exc:

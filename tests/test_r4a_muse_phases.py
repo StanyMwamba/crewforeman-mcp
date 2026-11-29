@@ -498,6 +498,16 @@ class TestConsentPreflightAndResume(_PhaseRoot):
         args.update(extra)
         return args
 
+    def test_unbound_provider_does_not_start_legacy_reviewer(self):
+        cfg = self._cfg(DSH_REVIEWER_VENDOR="deepseek")
+        calls = self._stub()
+        args = self._args(builder_provider="codex", builder_model="gpt-5.1-codex",
+                          reviewer_provider="anthropic", reviewer_model="")
+        with self._run_env():
+            _, run, _ = H.run_harness(args, cfg)
+        self.assertEqual(run.get("review_status"), "paused")
+        self.assertFalse(any(call.get("role") == "reviewer" for call in calls))
+
     def test_preflight_forwards_opt_out(self):
         cfg = self._cfg(MUSE_CONTRIBUTOR_OK="true")
         calls = self._stub()

@@ -472,7 +472,8 @@ def _run_probe_process(cfg, n):
     root.mkdir(parents=True, exist_ok=True)
     workspace = Path(tempfile.mkdtemp(prefix="concurrency-probe-", dir=str(root)))
     timeout = min(240.0, max(30.0, float(_cfg_value(cfg, "timeout", 600.0) or 600.0)))
-    env = dict(os.environ)
+    from . import worker_env
+    env = worker_env.child_env("dsh")
     env.setdefault("NO_COLOR", "1")
     try:
         proc = subprocess.run(
