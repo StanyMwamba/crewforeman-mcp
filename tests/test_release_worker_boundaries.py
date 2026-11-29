@@ -49,6 +49,16 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual((workspace / "assigned").read_text(), "changed")
             self.assertEqual((workspace / "original").read_text(), "original")
 
+    def test_retry_release_preserves_sibling_reservation(self):
+        from deepseek_mcp.budget import CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            first = ledger.reserve("job", "builder-retry", 1)
+            ledger.reserve("job", "builder-retry", 2)
+            self.assertEqual(ledger.release("job", "builder-retry", first["id"]), 1)
+            self.assertEqual(ledger.snapshot("job")["reserved"], 2)
+
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
