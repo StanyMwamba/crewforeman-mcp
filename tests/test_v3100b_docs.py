@@ -46,14 +46,6 @@ def _roles_rows(text):
     return [line for line in table.splitlines() if line.startswith("|")]
 
 
-def _guarantees_bullets(text):
-    match = re.search(r"## Guarantees\n(.*?)(?=\n## )", text, re.S)
-    if not match:
-        return []
-    return [line.strip() for line in match.group(1).splitlines()
-            if line.startswith("- ")]
-
-
 class ReadmeInvariants(unittest.TestCase):
     """README contract: origin/main shape, honesty, fixtures, docs index."""
 
@@ -78,9 +70,10 @@ class ReadmeInvariants(unittest.TestCase):
     def test_reviewer_default_and_cross_vendor_example(self):
         # Keeps the old BOLD_VENDOR intent: a model is never the grader of
         # its own work.
-        self.assertIn(self.fixture["bold_vendor_line"], self.text)
-        self.assertIn("reviewer_provider", self.text)
-        self.assertIn("reviewer_same_vendor_policy", self.text)
+        self.assertIn(self.fixture["reviewer_role"], self.text)
+        reviewer_docs = _read(REPO / "docs/REVIEWER.md")
+        self.assertIn("reviewer_provider", reviewer_docs)
+        self.assertIn("reviewer_same_vendor_policy", reviewer_docs)
 
     def test_convergence_mermaid_kept_and_docs_index_complete(self):
         # The brief-D contract deleted the convergence/mermaid blocks; the
@@ -100,19 +93,15 @@ class ReadmeInvariants(unittest.TestCase):
                         self.lines[0])
         self.assertRegex(
             self.lines[2],
-            r"CrewForeman \d+\.\d+\.\d+ is a local stdio MCP server")
+            r"CrewForeman is a local MCP server")
         stripped = INTRO_RE.sub("CrewForeman", self.text, count=1)
         self.assertIsNone(VERSION_RE.search(stripped),
                           "README must not hard-code a version outside "
                           "the intro")
 
-    def test_guarantees_keep_reviewer_backup_line(self):
-        bullets = _guarantees_bullets(self.text)
-        backups = [line for line in bullets if "backup reviewer" in line.lower()]
-        self.assertEqual(len(backups), 1, backups)
-        text = " ".join(bullets).lower()
-        for token in ("model", "cost", "reviewer"):
-            self.assertIn(token, text)
+    def test_backup_reviewer_guide_is_linked(self):
+        self.assertIn("](docs/REVIEWER.md)", self.text)
+        self.assertIn("## Backup reviewer", _read(REPO / "docs/REVIEWER.md"))
 
 
 class TeamsDoc(unittest.TestCase):

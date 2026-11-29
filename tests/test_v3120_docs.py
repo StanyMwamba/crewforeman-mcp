@@ -22,13 +22,6 @@ FIXTURE = REPO / "tests" / "fixtures" / "readme_invariants.json"
 RUN_ID_RE = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{6}\b")
 RUN_PREFIX_RE = re.compile(r"\brun_[0-9a-f]{8,}\b")
 CURRENCY_RE = re.compile(r"\$\d")
-BUILDER_ROW = ("| Builder | `mimo`, `muse`, or `dsh` | "
-               "Auto-sizes waves to the worker's limit, builds, and revises on notes. |")
-REVIEW_GUARANTEE = ("- Preflight probes catch quota/auth failures with the exact "
-                    "vendor remedy; configured backup builder and backup reviewer "
-                    "can take over.")
-
-
 def _read(path):
     return Path(path).read_text(encoding="utf-8")
 
@@ -47,14 +40,6 @@ def _roles_rows(text):
             if line.startswith("|")]
 
 
-def _bullets(text):
-    match = re.search(r"## Guarantees\n(.*?)(?=\n## )", text, re.S)
-    if not match:
-        return []
-    return [line.strip() for line in match.group(1).splitlines()
-            if line.startswith("- ")]
-
-
 class ReadmeRules(unittest.TestCase):
     """3.15.1 README contract, realigned from the 3.15.0 shape guards."""
 
@@ -69,9 +54,9 @@ class ReadmeRules(unittest.TestCase):
                         self.lines[0])
         self.assertRegex(
             self.lines[2],
-            r"CrewForeman \d+\.\d+\.\d+ is a local stdio MCP server")
+            r"CrewForeman is a local MCP server")
         rows = _roles_rows(self.text)
-        self.assertIn(BUILDER_ROW, rows)
+        self.assertTrue(any(row.startswith("| Builder | `mimo`, `muse`, `dsh`, or `codex` |") for row in rows))
 
     def test_roles_table_matches_fixture(self):
         rows = _roles_rows(self.text)
@@ -80,19 +65,15 @@ class ReadmeRules(unittest.TestCase):
     def test_protected_blocks_are_byte_identical(self):
         # The brief-D contract deleted the convergence/mermaid blocks; the
         # origin/main contract protects them byte-identically instead.
-        self.assertIn(self.fixture["bold_vendor_line"], self.text)
+        self.assertIn(self.fixture["reviewer_role"], self.text)
         self.assertIn(self.fixture["convergence"], self.text)
         for block in self.fixture["mermaid"]:
             self.assertIn(block, self.text)
 
-    def test_guarantees_are_bounded_and_reviewer_line_merged(self):
-        current = _bullets(self.text)
-        self.assertIn(REVIEW_GUARANTEE, current)
-        self.assertEqual(sum(1 for line in current
-                             if "backup reviewer" in line.lower()), 1)
-        text = " ".join(current).lower()
-        for token in ("model", "cost", "reviewer"):
-            self.assertIn(token, text)
+    def test_guarantees_cover_budgets_and_review_records(self):
+        section = self.text.split("## Guarantees", 1)[1].split("## Limits", 1)[0]
+        for term in ("budgets", "lint and tests before review", "token usage", "estimated cost"):
+            self.assertIn(term, section)
 
     def test_no_run_ids_and_no_invented_prices(self):
         # Replaces the old no-'$' rule: $XDG_CONFIG_HOME paths are required.

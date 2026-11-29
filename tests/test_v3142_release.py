@@ -55,11 +55,10 @@ class ReadmeTests(unittest.TestCase):
         # table and the bold cross-vendor line.
         self.assertEqual(
             len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
-        self.assertIn("## Convergence", self.text)
-        self.assertIn("| Builder | `mimo`, `muse`, or `dsh` |",
+        self.assertIn("## Review example", self.text)
+        self.assertIn("| Builder | `mimo`, `muse`, `dsh`, or `codex` |",
                       self.text)
-        self.assertIn("**Using a reviewer from a different vendor means a "
-                      "model never grades its own work.**", self.text)
+        self.assertIn("A review model from a different vendor than the builder", self.text)
         # The docs index is the block a newcomer must not lose.
         self.assertIn("docs/CROSSCHECK.md", self.text)
         self.assertIn("docs/PARALLEL.md", self.text)
