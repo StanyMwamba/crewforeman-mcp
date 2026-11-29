@@ -11,7 +11,7 @@ _SYSTEM = frozenset("""
 _KEYS = {
     "git": set(),
     "codex": {"CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"},
-    "mimo": {"MIMO_API_KEY"},
+    "mimo": {"MIMO_API_KEY", "MIMOCODE_SERVER_USERNAME"},
     "muse": {"MUSE_API_KEY"},
 }
 

@@ -6719,7 +6719,7 @@ def _review_model_spec(cfg, candidate):
     else:
         target = _native_review_target(cfg, provider)
     if target is None:
-        if candidate.get("legacy_wrapper"):
+        if candidate.get("legacy_wrapper") and not candidate.get("explicit_provider"):
             return None
         raise model_policy.BuilderModelError("reviewer_model_required",
                                              "Configure a model for this reviewer")
@@ -14992,7 +14992,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             native_default = _native_review_target(cfg, job_provider) if not job_model else None
             if native_default is not None:
                 job_model = native_default.model
-            has_job_reviewer = bool(job_model or native_default)
+            has_job_reviewer = bool(job_model or job_provider)
             if has_job_reviewer:
                 cfg_vendor = str(cfg.get("reviewer_vendor") or "").strip()
                 if explicit_provider or explicit_model:
