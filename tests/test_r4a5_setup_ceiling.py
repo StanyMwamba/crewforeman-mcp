@@ -247,12 +247,12 @@ class SetupCeilingTest(unittest.TestCase):
         calls.clear()
         H._settle_or_release_retry(run, object(), "builder-retry",
                                    {"error": None},
-                                   {"status": "error"}, object())
+                                   {"status": "error"}, object(), operation_id="fixture-reservation")
         self.assertTrue(calls and calls[-1][0] == "release")
         calls.clear()
         H._settle_or_release_retry(run, object(), "builder-retry",
                                    {"error": "refused"}, None, object())
-        self.assertTrue(calls and calls[-1][0] == "release")
+        self.assertEqual(calls, [])
 
     def test_copy_rejects_nonsymlink_reparse_at_copy(self):
         # Spec S4 at copy time (not just the pre-scan): a non-symlink

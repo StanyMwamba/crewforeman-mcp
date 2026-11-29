@@ -198,6 +198,8 @@ def pid_alive(pid, system=None):
     try:
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        return True
     except (OSError, ValueError):
         return False
 

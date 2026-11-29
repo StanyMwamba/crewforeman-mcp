@@ -58,6 +58,11 @@ class WorkerBoundaries(unittest.TestCase):
             ledger.reserve("job", "builder-retry", 2)
             self.assertEqual(ledger.release("job", "builder-retry", first["id"]), 1)
             self.assertEqual(ledger.snapshot("job")["reserved"], 2)
+            third = ledger.reserve("job", "builder-retry", 3)
+            settle = ledger.settle("job", 2.5, "builder-retry",
+                                   operation_id=third["id"], reservation_id=third["id"])
+            self.assertEqual(settle["released"], 1)
+            self.assertEqual(ledger.snapshot("job")["reserved"], 2)
 
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
