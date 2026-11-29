@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,33 @@ class WorkerBoundaries(unittest.TestCase):
                                   ("dsh", "DEEPSEEK_API_KEY")):
                 self.assertEqual(worker_env.child_env(provider), {key: sample[key]})
                 self.assertNotIn(sample[key], api.redact_secrets(sample[key]))
+
+    def test_dsh_worker_gets_only_selected_provider_key(self):
+        values = {"DEEPSEEK_API_KEY": "fixture-default", "DATABASE_URL": "fixture-app",
+                  "CUSTOM_API_KEY": "fixture-provider"}
+        with patch.dict(os.environ, values, clear=True):
+            env = harness._child_env({}, {}, SimpleNamespace(api_key_env="CUSTOM_API_KEY"))
+        self.assertEqual(env["CUSTOM_API_KEY"], values["CUSTOM_API_KEY"])
+        self.assertNotIn("DEEPSEEK_API_KEY", env)
+        self.assertNotIn("DATABASE_URL", env)
+
+    def test_retry_merge_refuses_existing_hardlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker"
+            workspace = root / "workspace"
+            worker.mkdir()
+            workspace.mkdir()
+            (workspace / "original").write_text("original")
+            try:
+                os.link(workspace / "original", workspace / "assigned")
+            except OSError as exc:
+                self.skipTest(str(exc))
+            (worker / "assigned").write_text("changed")
+            copied, errors = harness._merge_worker_files(worker, ["assigned"], workspace)
+            self.assertEqual(copied, [])
+            self.assertEqual(errors, ["assigned"])
+            self.assertEqual((workspace / "original").read_text(), "original")
 
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

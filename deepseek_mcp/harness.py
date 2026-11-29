@@ -2959,7 +2959,9 @@ def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
 def _child_env(cfg, policy, model_spec):
     """Build the child dsh environment; the resolved key goes here only."""
     name = str(getattr(model_spec, "api_key_env", "") or "")
-    env = safety.scrubbed_env(keep=(name or "DEEPSEEK_API_KEY",))
+    env = worker_env.child_env("dsh")
+    if name and name != "DEEPSEEK_API_KEY":
+        env.pop("DEEPSEEK_API_KEY", None)
     if name:
         value = credentials.resolve_key(name, cfg)
         if value:
@@ -8060,7 +8062,7 @@ def _merge_worker_files(worker_root, rels, workspace):
             # swapped in by a racing writer) would otherwise make copy2
             # follow it outside the tree.
             if os.path.lexists(dst) and (
-                    os.path.islink(dst)
+                    _is_reparse(dst) or os.stat(dst, follow_symlinks=False).st_nlink > 1
                     or not _resolved_within(dst, main_real)):
                 failed.append(text)
                 continue
@@ -9183,6 +9185,8 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
                     "refused: crosscheck fix for %r wrote symlink %r"
                     % (vendor, rel))
         for name in files:
+            if name.casefold() == ".git":
+                continue
             full = os.path.join(root, name)
             try:
                 rel = os.path.relpath(full, scoped)
@@ -9211,7 +9215,8 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
                 continue
             old_bytes = None
             if _existed:
-                if os.path.islink(dest) or not os.path.isfile(dest):
+                if (_is_reparse(dest) or not os.path.isfile(dest)
+                         or os.stat(dest, follow_symlinks=False).st_nlink > 1):
                     raise MixedJobUnsplittable(
                         "refused: crosscheck fix for %r merge target %r "
                         "is not a regular file" % (vendor, rel))
@@ -9302,7 +9307,8 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
     for rel, _full, dest, _new_bytes, _existed in changed:
         try:
             if os.path.lexists(dest) and (
-                    os.path.islink(dest) or not os.path.isfile(dest)):
+                    (_is_reparse(dest) or not os.path.isfile(dest)
+                         or os.stat(dest, follow_symlinks=False).st_nlink > 1)):
                 raise MixedJobUnsplittable(
                     "refused: crosscheck fix for %r merge target %r "
                     "is not a regular file" % (vendor, rel))
@@ -10104,7 +10110,7 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
                                  for t in threading.enumerate())
                 else:
                     _alive = platforms.pid_alive(holder_pid)
-                if _alive:
+                if _alive and (_cur.get("pid"), _cur.get("thread")) != (me.get("pid"), me.get("thread")):
                     return False
             except Exception:
                 pass
@@ -10814,6 +10820,10 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _gone = True
         if not _gone:
             retry_baselines[idx] = _snapshot_worker_files(_rr)
+            _w2_records["w%d" % idx]["baseline"] = retry_baselines[idx]
+            run["worker_checkouts"] = dict(_w2_records)
+            if run.get("id"):
+                _persist_mixed_live(run, cfg)
         if _gone:
             try:
                 _new = tempfile.mkdtemp(
@@ -10988,52 +10998,10 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             return (_root, _base)
 
         def _w2_claim(_root, _run_id):
-            _cp = str(_root) + _W2_CLAIM_SUFFIX
-            _me = {"run_id": str(_run_id or ""),
-                   "pid": _w2_os.getpid(),
-                   "thread": _w2_threading.get_ident(),
-                   "ts": _w2_time.time()}
-
-            def _write_claim():
-                try:
-                    _fd = _w2_os.open(
-                        _cp, _w2_os.O_CREAT | _w2_os.O_EXCL
-                        | _w2_os.O_WRONLY)
-                except Exception:
-                    return False
-                try:
-                    _w2_os.write(_fd, json.dumps(_me).encode())
-                except Exception:
-                    pass
-                try:
-                    _w2_os.close(_fd)
-                except Exception:
-                    pass
-                return True
-
-            if _write_claim():
-                return True
-            try:
-                with open(_cp) as _fh:
-                    _cur = json.load(_fh)
-            except Exception:
-                _cur = {}
-            if not isinstance(_cur, dict):
-                _cur = {}
-            if (_cur.get("pid") == _me["pid"]
-                    and _cur.get("thread") == _me["thread"]):
-                # Our own earlier completed dispatch on this same
-                # thread (sequential re-resume): override and reuse.
-                # No lock needed: no other thread shares our
-                # (pid, thread) identity while we run.
-                try:
-                    _w2_os.remove(_cp)
-                except Exception:
-                    pass
-                return _write_claim()
-            # Stale-takeover half is serialized at module level (JF1):
-            # overlapping resumes cannot both win.
-            return _w2_claim_takeover(_cp, _me, _W2_CLAIM_TTL)
+            claim_path = str(_root) + _W2_CLAIM_SUFFIX
+            owner = {"run_id": str(_run_id or ""), "pid": os.getpid(),
+                     "thread": _w2_threading.get_ident(), "ts": _w2_time.time()}
+            return _w2_claim_takeover(claim_path, owner, _W2_CLAIM_TTL)
 
         def _w2_resync_pristine(_shared, _root):
             # Additive-only: copy shared files missing from the restore
@@ -11122,7 +11090,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _w2_hit = _w2_valid_restored(_w2_restored.get(_w2_key))
             if _w2_hit is not None:
                 _root, _w2_base = _w2_hit
-                if not _w2_claim(_root, _w2_run_id):
+                if not _w2_claim(_root, _w2_run_id) or not _w2_owner_ok(_root):
                     _w2_loss.append(
                         {"worker": _w2_key,
                          "reason": ("another resume holds this private "
@@ -11306,7 +11274,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             continue
         try:
             own_fresh, _own = _worker_own_fresh(
-                w, worker_roots[idx], baselines[idx])
+                w, worker_roots[idx], retry_baselines.get(idx, baselines[idx]))
         except Exception:
             own_fresh = []
         try:
@@ -15145,11 +15113,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             reviewer_vendor.canonical_vendor(
                                 candidate.get("vendor")) or "unknown",
                             candidate.get("model") or "unknown")
-                        if match == label:
+                        if (match == label and candidate.get("enabled", True)
+                                and not candidate.get("error")
+                                and candidate.get("name") == chosen.get("name")):
                             selected_reviewer = candidate
                             reviewer_same_vendor = True
                             break
-                    if selected_reviewer is None:
+                    if selected_reviewer is None and chosen.get("name") == "job-reviewer":
                         # The answer can name a reviewer that only existed as a
                         # per-job target (not in the current candidate list).
                         # Rebuild that exact target instead of re-asking, so
@@ -15668,6 +15638,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 reviewer_backup = (reviewer_backup_mod.configured(cfg)
                                    if legacy_reviewer_mode
                                    and not reviewer_paused else None)
+                backup_spec = None
                 if reviewer_backup is not None:
                     backup_candidate = reviewer_vendor.normalize_candidate({
                         "name": "legacy-backup",
@@ -15678,9 +15649,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     try:
                         reviewer_vendor.assert_reviewer_eligible(
                             backup_candidate, run.get("builder_vendors") or [])
-                    except reviewer_vendor.ReviewerVendorConflict as exc:
+                        backup_spec = _review_model_spec(cfg, backup_candidate)
+                    except (reviewer_vendor.ReviewerVendorConflict, model_policy.BuilderModelError) as exc:
                         reviewer_backup = None
-                        run["reviewer_backup_blocked"] = exc.reason
+                        run["reviewer_backup_blocked"] = getattr(exc, "reason", str(exc))
                 review_backup_used = False
                 review_backup_reason = None
                 review_backup_dsh = None
@@ -15831,8 +15803,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 # (flash); other backups keep the default
                                 # target exactly as before.
                                 model_spec=_preflight_probe_spec(
-                                    cfg, backup_candidate,
-                                    dsh_bin=reviewer_backup["bin"]),
+                                    cfg, backup_spec,
+                                    dsh_bin=reviewer_backup["bin"]) or backup_spec,
                                 whole_job_limit=job_budget.max_seconds)
                             reviewer_executions.append(_backup_preflight)
                             used_logs.update(
@@ -16144,7 +16116,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         patch=((selected_reviewer or {}).get("patch")
                                if not review_backup_used else None),
                         mimo_variant=args.get("mimo_variant"),
-                        model_spec=selected_spec,
+                        model_spec=backup_spec if review_backup_used else selected_spec,
                         role="reviewer",
                         contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
@@ -16504,8 +16476,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         cancel_check=cancel_check, budget=job_budget,
                         used_logs=used_logs,
                         dsh_bin=(review_backup_dsh
-                                 if review_backup_used else None),
-                        model_spec=selected_spec,
+                                 if review_backup_used else (selected_reviewer or {}).get("dsh_bin")),
+                        model_spec=backup_spec if review_backup_used else selected_spec,
                         contributor_ok=job_contributor_ok)
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
@@ -17838,7 +17810,7 @@ def _mixed_resume_args(saved):
     new_slices = []
     saved_affinity = any(
         isinstance(w, dict) and w.get("slices") for w in saved_workers)
-    if unfinished and saved_affinity:
+    if saved_affinity:
         # Original assignments are known: keep each worker that owns at
         # least one unfinished slice, narrowed to exactly those slices.
         for idx, w in enumerate(saved_workers):
@@ -17846,7 +17818,7 @@ def _mixed_resume_args(saved):
                 continue
             own_unfinished = [
                 s for s in (w.get("slices") or [])
-                if str((s.get("name") if isinstance(s, dict)
+                if not unfinished_set or str((s.get("name") if isinstance(s, dict)
                         else s) or "") in unfinished_set]
             if not own_unfinished:
                 continue

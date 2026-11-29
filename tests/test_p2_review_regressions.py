@@ -28,7 +28,7 @@ import os
 import sys
 import time
 
-log_path = os.environ.get("FAKE_SDK_LOG")
+log_path = os.environ.get("FAKE_DSH_SDK_LOG")
 
 
 def log(message):
