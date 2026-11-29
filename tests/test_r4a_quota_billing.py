@@ -241,7 +241,7 @@ class TestQuotaProbeBlocksLaunch(_ProbeRoot):
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "argv = sys.argv\n"
-            "capture = os.environ.get('FAKE_QUOTA_DSH_ARGV')\n"
+            "capture = os.environ.get('FAKE_DSH_QUOTA_ARGV')\n"
             "if capture:\n"
             "    with open(capture, 'a', encoding='utf-8') as handle:\n"
             "        handle.write(json.dumps(argv) + '\\n')\n"
@@ -249,8 +249,8 @@ class TestQuotaProbeBlocksLaunch(_ProbeRoot):
             "                 'credit left (HTTP 402).\\n')\n"
             "sys.exit(1)\n", encoding="utf-8")
         quota_dsh.chmod(0o755)
-        os.environ["FAKE_QUOTA_DSH_ARGV"] = str(self.root / "qd-argv.jsonl")
-        self.addCleanup(os.environ.pop, "FAKE_QUOTA_DSH_ARGV", None)
+        os.environ["FAKE_DSH_QUOTA_ARGV"] = str(self.root / "qd-argv.jsonl")
+        self.addCleanup(os.environ.pop, "FAKE_DSH_QUOTA_ARGV", None)
         cfg = self.cfg(dsh_bin=str(quota_dsh))
         (self.workspace / "PLAN.json").write_text(json.dumps({"slices": [
             {"name": "part-a", "goal": "ga", "write_set": ["a.md"]},

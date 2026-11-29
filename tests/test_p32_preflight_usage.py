@@ -31,7 +31,7 @@ def _wrapper(root, fake, preflight="ok"):
         "import json, os, sys\n"
         "task = sys.argv[-1] if len(sys.argv) else ''\n"
         "if 'Reply with exactly READY' in task:\n"
-        "    if os.environ.get('WRAP_PREFLIGHT') == 'fail':\n"
+        "    if os.environ.get('FAKE_DSH_WRAP_PREFLIGHT') == 'fail':\n"
         "        sys.stderr.write('Kimi (Moonshot) quota is exhausted: "
         "Insufficient Balance; HTTP 402\\n')\n"
         "        sys.exit(1)\n"
@@ -41,7 +41,7 @@ def _wrapper(root, fake, preflight="ok"):
         "flush=True)\n"
         "    print(json.dumps({'type': 'final', 'text': 'READY'}), flush=True)\n"
         "    sys.exit(0)\n"
-        "real = os.environ['WRAP_REAL_DSH']\n"
+        "real = os.environ['FAKE_DSH_WRAP_REAL_DSH']\n"
         "os.execv(real, [real] + sys.argv[1:])\n")
     return write_fake_script(path, body)
 
@@ -53,7 +53,7 @@ class PreflightTests(unittest.TestCase):
         ws.mkdir()
         fake = write_fake_dsh(root / "dsh")
         env = base_env(root, fake_dsh=_wrapper(root, fake))
-        env.update({"WRAP_REAL_DSH": str(fake),
+        env.update({"FAKE_DSH_WRAP_REAL_DSH": str(fake),
                     "DSH_QUALITY_CONVERGENCE": "observe",
                     "FAKE_DSH_REVIEW_SCORE": "9.0"})
         env.update(env_extra)
@@ -68,7 +68,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_preflight_failure_blocks_paid_review_with_kimi_message(self):
         run, _cfg, _root_dir = self._run({
-            "DSH_REVIEW_PREFLIGHT": "1", "WRAP_PREFLIGHT": "fail"})
+            "DSH_REVIEW_PREFLIGHT": "1", "FAKE_DSH_WRAP_PREFLIGHT": "fail"})
         pre = run.get("reviewer_preflight") or {}
         self.assertEqual(pre.get("status"), "error")
         self.assertIn("platform.moonshot.cn", run.get("review_error") or "")
@@ -85,7 +85,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_preflight_success_allows_review(self):
         run, _cfg, _root_dir = self._run({
-            "DSH_REVIEW_PREFLIGHT": "1", "WRAP_PREFLIGHT": "ok"})
+            "DSH_REVIEW_PREFLIGHT": "1", "FAKE_DSH_WRAP_PREFLIGHT": "ok"})
         pre = run.get("reviewer_preflight") or {}
         self.assertEqual(pre.get("status"), "ok")
         self.assertTrue(pre.get("model"))
@@ -96,7 +96,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_success_records_preflight_usage_in_round_and_aggregate(self):
         run, _cfg, _root_dir = self._run({
-            "DSH_REVIEW_PREFLIGHT": "1", "WRAP_PREFLIGHT": "ok"})
+            "DSH_REVIEW_PREFLIGHT": "1", "FAKE_DSH_WRAP_PREFLIGHT": "ok"})
         reviews = [item for item in run.get("review_rounds") or []
                    if item.get("kind") == "review"]
         self.assertEqual(len(reviews), 1)
@@ -119,7 +119,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_preflight_can_be_disabled(self):
         run, _cfg, _root_dir = self._run({
-            "DSH_REVIEW_PREFLIGHT": "0", "WRAP_PREFLIGHT": "fail"})
+            "DSH_REVIEW_PREFLIGHT": "0", "FAKE_DSH_WRAP_PREFLIGHT": "fail"})
         self.assertNotIn("reviewer_preflight", run)
         self.assertEqual(run.get("review_status"), "accepted")
 
