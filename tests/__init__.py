@@ -54,6 +54,22 @@ from deepseek_mcp import harness as _harness  # noqa: E402
 
 _harness.REVIEWER_ACTIVITY_SETTLE_SECONDS = 0.01
 
+# Fake CLIs use environment variables as their test-control channel.
+# Forward only the selected fake's controls, never another worker's.
+from deepseek_mcp import worker_env as _worker_env
+
+_native_child_env = _worker_env.child_env
+
+
+def _fake_child_env(provider):
+    env = _native_child_env(provider)
+    prefix = "FAKE_" + provider.upper() + "_"
+    env.update((k, v) for k, v in os.environ.items() if k.startswith(prefix))
+    return env
+
+
+_worker_env.child_env = _fake_child_env
+
 # Retry backoff is a product policy (1 s, 2 s, 4 s ...).  The suite asserts
 # the retry *decisions* and call counts, never the wall-clock delay, so cap
 # the actual sleep for tests only.  Without this, a handful of retry tests

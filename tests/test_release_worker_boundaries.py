@@ -1,0 +1,84 @@
+"""Release regressions for worker isolation and reviewer eligibility."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from deepseek_mcp import api, harness, reviewer_vendor, worker_env
+
+
+class WorkerBoundaries(unittest.TestCase):
+    def test_child_credentials_are_provider_specific(self):
+        sample = {key: "fixture-" + key.lower() for key in
+                  ("MUSE_API_KEY", "MIMO_API_KEY", "OPENAI_API_KEY", "DATABASE_URL")}
+        with patch.dict(os.environ, sample, clear=True):
+            for provider, key in (("muse", "MUSE_API_KEY"), ("mimo", "MIMO_API_KEY"),
+                                  ("codex", "OPENAI_API_KEY")):
+                self.assertEqual(worker_env.child_env(provider), {key: sample[key]})
+                self.assertNotIn(sample[key], api.redact_secrets(sample[key]))
+
+    def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, linked, private = (root / n for n in ("original", "linked", "private"))
+            subprocess.run(["git", "init", "--quiet", str(original)], check=True)
+            subprocess.run(["git", "-C", str(original), "-c", "user.name=Example",
+                            "-c", "user.email=dev@example.com", "commit", "--quiet",
+                            "--allow-empty", "-m", "baseline"], check=True)
+            subprocess.run(["git", "-C", str(original), "worktree", "add",
+                            "--quiet", "--detach", str(linked)], check=True)
+            (linked / "draft.txt").write_text("draft")
+            harness._copy_workspace_isolated(str(linked), str(private))
+            self.assertTrue((private / ".git").is_dir())
+            self.assertEqual((private / "draft.txt").read_text(), "draft")
+            git_dir = subprocess.check_output(
+                ["git", "-C", str(private), "rev-parse", "--absolute-git-dir"],
+                text=True).strip()
+            self.assertEqual(Path(git_dir).resolve(), (private / ".git").resolve())
+
+    def test_resync_creates_missing_files_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "source"
+            source.write_text("new")
+            dest = base / "checkout"
+            dest.mkdir()
+            self.assertTrue(harness._copy_missing_pristine(source, dest, "sub/report"))
+            source.write_text("replacement")
+            self.assertFalse(harness._copy_missing_pristine(source, dest, "sub/report"))
+            self.assertEqual((dest / "sub/report").read_text(), "new")
+
+    def test_alias_assignments_conflict(self):
+        slices = [{"name": name, "write_set": [path]} for name, path in
+                  (("first", "Report"), ("second", "report/details"))]
+        self.assertFalse(harness.write_sets_disjoint(slices))
+
+    def test_prior_contributors_remain_in_reviewer_eligibility(self):
+        run = {"builder_model": {"provider": "dsh"},
+               "prior_builder_vendors": ["Xiaomi (MiMo)", "Meta (Muse Code)"]}
+        vendors, unknown = reviewer_vendor.builder_vendor_set({}, run=run)
+        self.assertFalse(unknown)
+        self.assertEqual(set(vendors), {"DeepSeek", "Xiaomi (MiMo)", "Meta (Muse Code)"})
+
+    def test_provider_only_native_reviewer_uses_its_own_model(self):
+        for provider in ("codex", "mimo", "muse"):
+            candidate = {"provider": provider, "model": "", "vendor": provider,
+                         "legacy_wrapper": True}
+            target = harness._review_model_spec({"builder_provider": "deepseek"}, candidate)
+            self.assertEqual(reviewer_vendor.vendor_identity(target.vendor),
+                             reviewer_vendor.vendor_identity(provider))
+
+    def test_evidence_does_not_replace_assigned_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "report.txt").write_text("baseline")
+            worker = {"provider": "mimo", "slices": [{"write_set": ["report.txt"]}]}
+            baseline = harness._snapshot_worker_files(root)
+            evidence, = harness._worker_evidence_rels(worker)
+            (root / evidence).write_text("{}")
+            problems = harness._verify_worker_writes(worker, {}, root, baseline)
+            self.assertTrue(any("nothing new" in message for message in problems))
+            (root / "report.txt").write_text("updated")
+            self.assertEqual(harness._verify_worker_writes(worker, {}, root, baseline), [])

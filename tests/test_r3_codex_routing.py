@@ -59,7 +59,7 @@ def _is_codex_target(provider="", model="", vendor=""):
 def _stub_execute(cfg, workspace, task, model=None, role="builder",
                   session_id=None, progress_cb=None, cancel_check=None,
                   timeout=None, codex_bin=None, live_usage_cb=None,
-                  proc_cb=None):
+                  proc_cb=None, requested_sandbox=None):
     """Stub ``codex_worker.execute`` implementing the agreed contract.
 
     Mirrors the real worker: role-based ``--sandbox`` (read-only for
@@ -70,7 +70,7 @@ def _stub_execute(cfg, workspace, task, model=None, role="builder",
     ADAPTER_CALLS.update(codex_bin=codex_bin, model=model, role=role,
                          workspace=workspace, task=task)
     argv = [str(codex_bin), "exec", "--json"]
-    if str(role or "").lower().startswith("review"):
+    if requested_sandbox == "read-only" or str(role or "").lower().startswith("review"):
         argv += ["--sandbox", "read-only"]
     else:
         argv += ["--sandbox", "workspace-write"]

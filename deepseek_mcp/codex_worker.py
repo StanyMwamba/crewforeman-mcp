@@ -74,6 +74,8 @@ import tempfile
 import threading
 import time
 
+from . import worker_env
+
 try:
     from . import platforms as _platforms
 except ImportError:  # standalone use
@@ -347,10 +349,7 @@ def _workspace_in_git(workspace):
 
 def _codex_env():
     """Child environment for the codex process: no OTEL exporter vars."""
-    env = dict(os.environ)
-    for key in [key for key in env if key.startswith("OTEL_")]:
-        del env[key]
-    return env
+    return worker_env.child_env("codex")
 
 
 def build_argv(brief, workspace, model=None, output_file=None,
@@ -529,7 +528,7 @@ def _result(status, answer, exit_code, error, tools, events_count,
             outputs, started, stderr_tail, tokens, model, role,
             session_resume, thread_id, review, stalled=False,
             timed_out=False, stop_reason=None, usage_models=None,
-            error_class=None, remedy=None, quota_reset=None):
+            error_class=None, remedy=None, quota_reset=None, sandbox=None):
     tokens_out = dict(tokens)
     tokens_out["total"] = (tokens.get("input", 0)
                             + tokens.get("cache_read", 0)
@@ -583,7 +582,7 @@ def _result(status, answer, exit_code, error, tools, events_count,
         "blocking_defects": list(review.get("blocking_defects", [])),
         "fixes": list(review.get("fixes", [])),
         "thread_id": thread_id,
-        "sandbox": _sandbox_for_role(role),
+        "sandbox": sandbox or _sandbox_for_role(role),
         "os_sandbox": {"wrapped": False, "kind": "none",
                        "reason": "codex manages its own sandbox"},
         "provider_id": CODEX_PROVIDER_ID,
@@ -700,7 +699,7 @@ def _codex_error_detail(err_text, exit_code):
 def execute(cfg, workspace, task, model=None, role="builder",
             session_id=None, output_file=None, progress_cb=None,
             cancel_check=None, timeout=None, codex_bin=None,
-            live_usage_cb=None, proc_cb=None):
+            live_usage_cb=None, proc_cb=None, requested_sandbox=None):
     """Run one ``codex exec --json`` job and return a harness result dict.
 
     Streams JSONL events off stdout, sums ``turn.completed`` usage,
@@ -737,23 +736,24 @@ def execute(cfg, workspace, task, model=None, role="builder",
         effective_task = "%s\n\n%s" % (RESUME_FALLBACK_PROMPT, task)
     brief = str(effective_task)
 
+    sandbox = ("read-only" if requested_sandbox == "read-only"
+               else _sandbox_for_role(role))
     check = preflight(codex_bin=binary)
     if not check.get("ok"):
         return _result(
-            status="error", answer=None, exit_code=None,
+            sandbox=sandbox, status="error", answer=None, exit_code=None,
             error=check.get("error"), tools={}, events_count=0,
             outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
             session_resume=session_resume, thread_id=None, review={})
 
-    sandbox = _sandbox_for_role(role)
     try:
         argv = build_argv(brief, workspace, model=model,
                          output_file=output_file, codex_bin=binary,
                          sandbox=sandbox)
     except AssertionError as exc:
         return _result(
-            status="error", answer=None, exit_code=None,
+            sandbox=sandbox, status="error", answer=None, exit_code=None,
             error="invalid codex invocation: %s" % exc, tools={},
             events_count=0, outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
@@ -766,14 +766,14 @@ def execute(cfg, workspace, task, model=None, role="builder",
             text=True, env=_codex_env(), **_popen_kwargs())
     except FileNotFoundError:
         return _result(
-            status="error", answer=None, exit_code=None,
+            sandbox=sandbox, status="error", answer=None, exit_code=None,
             error="codex CLI not found on PATH", tools={},
             events_count=0, outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
             session_resume=session_resume, thread_id=None, review={})
     except OSError as exc:
         return _result(
-            status="error", answer=None, exit_code=None,
+            sandbox=sandbox, status="error", answer=None, exit_code=None,
             error="cannot start codex: %s" % exc, tools={},
             events_count=0, outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
@@ -891,7 +891,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
     if cancelled:
         review = extract_review("\n".join(texts), usage)
         return _result(
-            status="cancelled", answer=None, exit_code=exit_code,
+            sandbox=sandbox, status="cancelled", answer=None, exit_code=exit_code,
             error="codex run cancelled", tools=tools,
             events_count=events_count, outputs=[], started=started,
             stderr_tail=stderr_tail, tokens=tokens, model=model,
@@ -900,7 +900,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
     if timed_out:
         review = extract_review("\n".join(texts), usage)
         return _result(
-            status="error", answer=None, exit_code=exit_code,
+            sandbox=sandbox, status="error", answer=None, exit_code=exit_code,
             error="codex run timed out after %ss" % timeout, tools=tools,
             events_count=events_count, outputs=[], started=started,
             stderr_tail=stderr_tail, tokens=tokens, model=model,
@@ -913,7 +913,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
         if is_login_error(full_err):
             review = extract_review("\n".join(texts), usage)
             return _result(
-                status="error", answer=None, exit_code=exit_code,
+                sandbox=sandbox, status="error", answer=None, exit_code=exit_code,
                 error=login_error_message(full_err), tools=tools,
                 events_count=events_count, outputs=[], started=started,
                 stderr_tail=stderr_tail, tokens=tokens, model=model,
@@ -935,7 +935,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
             error_msg = "codex exec failed: %s" % detail
         review = extract_review("\n".join(texts), usage)
         return _result(
-            status="error", answer=None, exit_code=exit_code,
+            sandbox=sandbox, status="error", answer=None, exit_code=exit_code,
             error=error_msg, tools=tools,
             events_count=events_count, outputs=[], started=started,
             stderr_tail=stderr_tail, tokens=tokens, model=model,
@@ -952,7 +952,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
             final_text = file_text
     review = extract_review(final_text, usage)
     return _result(
-        status="ok", answer=final_text or None, exit_code=exit_code or 0,
+        sandbox=sandbox, status="ok", answer=final_text or None, exit_code=exit_code or 0,
         error=None, tools=tools, events_count=events_count, outputs=[],
         started=started, stderr_tail=stderr_tail, tokens=tokens,
         model=model, role=role, session_resume=session_resume,
