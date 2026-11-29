@@ -62,6 +62,11 @@ class WorkerBoundaries(unittest.TestCase):
         self.assertFalse(unknown)
         self.assertEqual(set(vendors), {"DeepSeek", "Xiaomi (MiMo)", "Meta (Muse Code)"})
 
+    def test_provider_without_model_cannot_fall_back_to_builder(self):
+        candidate = reviewer_vendor.normalize_candidate({"provider": "anthropic", "dsh_bin": "dsh"})
+        with self.assertRaisesRegex(harness.model_policy.BuilderModelError, "reviewer_model_required"):
+            harness._review_model_spec({}, candidate)
+
     def test_provider_only_native_reviewer_uses_its_own_model(self):
         for provider in ("codex", "mimo", "muse"):
             candidate = {"provider": provider, "model": "", "vendor": provider,

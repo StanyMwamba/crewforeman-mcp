@@ -294,6 +294,7 @@ def normalize_candidate(raw, cfg=None):
         "api_key_env": api_key_env,
         "enabled": _bool(_raw_get(raw, "enabled", True), True),
         "legacy_wrapper": bool(dsh_bin or patch),
+        "explicit_provider": bool(_text(_raw_get(raw, "provider", ""))),
         "error": error,
     }
 
