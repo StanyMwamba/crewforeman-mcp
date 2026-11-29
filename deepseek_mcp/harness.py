@@ -2958,11 +2958,8 @@ def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
 
 def _child_env(cfg, policy, model_spec):
     """Build the child dsh environment; the resolved key goes here only."""
-    keep = ["DEEPSEEK_API_KEY"]
     name = str(getattr(model_spec, "api_key_env", "") or "")
-    if name and name not in keep:
-        keep.append(name)
-    env = safety.scrubbed_env(keep=tuple(keep))
+    env = safety.scrubbed_env(keep=(name or "DEEPSEEK_API_KEY",))
     if name:
         value = credentials.resolve_key(name, cfg)
         if value:
@@ -6725,6 +6722,15 @@ def _review_model_spec(cfg, candidate):
         target = _native_review_target(cfg, provider)
     if target is None:
         if candidate.get("legacy_wrapper"):
+            binary = candidate.get("dsh_bin")
+            for name, predicate in (("codex", _is_codex_bin), ("mimo", _is_mimo_bin),
+                                    ("muse", _is_muse_bin)):
+                if predicate(binary):
+                    if (reviewer_vendor.vendor_identity(name)
+                            != reviewer_vendor.vendor_identity(candidate.get("vendor"))):
+                        raise model_policy.BuilderModelError(
+                            "reviewer_vendor_mismatch", "Reviewer wrapper names a different worker")
+                    return _native_review_target(cfg, name)
             return None
         raise model_policy.BuilderModelError("reviewer_model_required",
                                              "Configure a model for this reviewer")
@@ -8351,6 +8357,10 @@ def _verify_worker_writes(worker, result, workspace=None, baseline=None):
             if base_map.get(rel) != sig)
     except Exception:
         fresh = []
+    for rel in fresh:
+        if chr(92) in rel or any(part.endswith((".", " ")) or ":" in part
+                                 for part in rel.split("/")):
+            problems.append("worker wrote an ambiguous output path")
     # The foreign-write cover matches verification and merge: slices
     # plus the worker's own per-vendor evidence file (a neighbouring
     # vendor's evidence file stays foreign -- each vendor writes only
@@ -10088,20 +10098,12 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
             if not isinstance(_cur, dict):
                 _cur = {}
             try:
-                _hts = float(_cur.get("ts") or 0)
-                _fresh = (time.time() - _hts) < float(ttl_seconds or 0)
-                _alive = False
-                if _fresh:
-                    if _cur.get("pid") == (me or {}).get("pid"):
-                        _ht = _cur.get("thread")
-                        for _t in threading.enumerate():
-                            if _t.ident == _ht and _t.is_alive():
-                                _alive = True
-                                break
-                    else:
-                        # A signal-zero kill is not a liveness probe on
-                        # Windows; platforms.pid_alive is (v3130 gate).
-                        _alive = platforms.pid_alive(_cur.get("pid"))
+                holder_pid = _cur.get("pid")
+                if holder_pid == (me or {}).get("pid"):
+                    _alive = any(t.ident == _cur.get("thread") and t.is_alive()
+                                 for t in threading.enumerate())
+                else:
+                    _alive = platforms.pid_alive(holder_pid)
                 if _alive:
                     return False
             except Exception:
@@ -10434,6 +10436,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 pass
         return task
 
+    retry_baselines = {}
+
     def _finish_one(idx, w, res):
         """Record one worker result; returns True when it counts as done."""
         key = "w%d" % idx
@@ -10512,6 +10516,9 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             _publish_live(force=session_is_new)
             return False
         missing = _verify_worker_writes(w, res, worker_roots[idx], baseline=baselines[idx])
+        if not missing and idx in retry_baselines:
+            missing = _verify_worker_writes(
+                w, res, worker_roots[idx], baseline=retry_baselines[idx])
         if missing:
             failures[idx] = RuntimeError(
                 "worker did not write its assigned files: %s"
@@ -10805,6 +10812,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                      or not _w2_owner_ok(str(_rr)))
         except Exception:
             _gone = True
+        if not _gone:
+            retry_baselines[idx] = _snapshot_worker_files(_rr)
         if _gone:
             try:
                 _new = tempfile.mkdtemp(
@@ -10901,26 +10910,30 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
 
         def _w2_write_owner(_root, _run_id):
             try:
+                identity = os.stat(_root, follow_symlinks=False)
                 with open(str(_root) + _W2_OWNER_SUFFIX, "w") as _fh:
                     _fh.write(json.dumps(
                         {"root": str(_root),
+                         "identity": [identity.st_dev, identity.st_ino],
                          "run_id": str(_run_id or ""),
                          "created": _w2_time.time()}))
             except Exception:
                 pass
 
         def _w2_owner_ok(_root):
-            # NOTE (Lead-F): the marker's run_id is provenance only, not
-            # a restore gate.  Resume runs under a NEW run id while the
-            # recorded roots were marked by the interrupted run, so
-            # requiring marker.run_id == current id breaks every resume
-            # restore (4 resume tests fail).  Root + valid marker + the
-            # .resume-claim below remain the ownership boundary.
             try:
-                with open(str(_root) + _W2_OWNER_SUFFIX) as _fh:
-                    _mark = json.load(_fh)
-                return (isinstance(_mark, dict)
-                        and _mark.get("root") == str(_root))
+                if _is_reparse(_root):
+                    return False
+                shared = os.path.realpath(workspace)
+                root = os.path.realpath(_root)
+                common = os.path.commonpath([shared, root])
+                if os.path.normcase(common) in (os.path.normcase(shared), os.path.normcase(root)):
+                    return False
+                identity = os.stat(_root, follow_symlinks=False)
+                with open(str(_root) + _W2_OWNER_SUFFIX) as marker:
+                    owner = json.load(marker)
+                return (isinstance(owner, dict) and owner.get("root") == str(_root)
+                        and owner.get("identity") == [identity.st_dev, identity.st_ino])
             except Exception:
                 return False
 
@@ -11537,7 +11550,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     if _workers:
         run["workers"] = [
             {"provider": w["provider"], "agents": w["agents"],
-             "vendor": w["vendor"]} for w in _workers
+             "vendor": w["vendor"], "slices": w["slices"]} for w in _workers
         ]
     for name in ("attention_answer", "attention_option"):
         if args.get(name) is not None:
