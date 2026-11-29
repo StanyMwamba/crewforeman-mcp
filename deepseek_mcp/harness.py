@@ -3533,6 +3533,8 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
     dsh = Path(os.path.expanduser(dsh_bin or cfg.dsh_bin))
     policy = policy or safety.resolve({}, cfg, reviewer=label.startswith("reviewer"))
     transport_name = (transport_name or cfg.get("dsh_transport") or "headless").strip().lower()
+    if patch and model_spec is None and label.startswith("reviewer"):
+        transport_name = "headless"
     started = time.time()
     sdk_fallback = None
     # NOTE (R4A5 detached-cancel fix): ``proc_cb`` IS forwarded on the SDK
@@ -6524,7 +6526,7 @@ def _settle_or_release_retry(run, ledger, phase, admission, execution,
         if ledger is None or job_budget is None:
             return None
         if isinstance(admission, dict) and admission.get("error"):
-            return _cost_release(run, ledger, phase, job_budget)
+            return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
         if isinstance(execution, dict) and execution.get(
                 "status") != "error":
             try:
@@ -6532,8 +6534,8 @@ def _settle_or_release_retry(run, ledger, phase, admission, execution,
                                     job_budget,
                                     operation_id=operation_id)
             except Exception:
-                return _cost_release(run, ledger, phase, job_budget)
-        return _cost_release(run, ledger, phase, job_budget)
+                return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
+        return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
     except Exception as _exc:
         # R4A5 wave-2 F9: a failed settle/release must be observable
         # (store outage while settling).  Still never raises.
@@ -6569,12 +6571,13 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
     return result
 
 
-def _cost_release(run, ledger, phase, job_budget):
+def _cost_release(run, ledger, phase, job_budget, reservation_id=None):
     """Release a reservation whose phase was admitted but never started."""
     if ledger is None:
         return 0
     try:
-        removed = ledger.release(run["id"], phase=phase)
+        scope = {"reservation_id": reservation_id} if reservation_id else {}
+        removed = ledger.release(run["id"], phase=phase, **scope)
         run["cost_ledger"] = ledger.snapshot(
             run["id"], limit=job_budget.max_cost_usd, estimated=0.0,
             cost_known=True)
@@ -6722,6 +6725,9 @@ def _review_model_spec(cfg, candidate):
                                              source="reviewer", allow_legacy=True)
     else:
         target = _native_review_target(cfg, provider)
+    if target is not None and candidate.get("patch") and _native_review_target(cfg, target.provider):
+        raise model_policy.BuilderModelError(
+            "reviewer_patch_unsupported", "A native reviewer cannot load a Harness patch")
     if target is None:
         if candidate.get("legacy_wrapper"):
             binary = candidate.get("dsh_bin") or cfg.get("dsh_bin")
@@ -8037,7 +8043,8 @@ def _merge_worker_files(worker_root, rels, workspace):
         _backup_dir = _tempfile_mod.mkdtemp(prefix="cfm-merge-")
     except Exception:
         _backup_dir = None
-    for rel in rels or []:
+    rels = list(rels or [])
+    for rel in rels:
         text = str(rel or "").replace("\\", "/")
         if (not text or os.path.isabs(text) or ".git" in text.casefold().split("/")
                 or text.startswith(("../", "./", "/"))):
@@ -8079,6 +8086,7 @@ def _merge_worker_files(worker_root, rels, workspace):
             # follow it outside the tree.
             if os.path.lexists(dst) and (
                     _is_reparse(dst)
+                    or (len(rels) > 1 and os.stat(dst, follow_symlinks=False).st_nlink > 1)
                     or not _resolved_within(dst, main_real)):
                 failed.append(text)
                 continue
@@ -10113,13 +10121,14 @@ def _w2_claim_takeover(claim_path, me, ttl_seconds=1800.0):
                 with open(claim_path) as _fh:
                     _cur = json.load(_fh)
             except FileNotFoundError:
-                _cur = {}
+                _cur = None
             except (OSError, ValueError):
                 return False
-            if not isinstance(_cur, dict):
+            if _cur is not None and (not isinstance(_cur, dict)
+                                     or type(_cur.get("pid")) is not int or _cur["pid"] <= 0):
                 return False
             try:
-                holder_pid = _cur.get("pid")
+                holder_pid = (_cur or {}).get("pid")
                 if holder_pid == (me or {}).get("pid"):
                     _alive = any(t.ident == _cur.get("thread") and t.is_alive()
                                  for t in threading.enumerate())
@@ -10767,6 +10776,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         _ceiling = exec_kwargs.get("cost_ceiling_usd")
         _ledger = exec_kwargs.get("cost_ledger")
         _budget = exec_kwargs.get("job_budget")
+        _radm = None
         if _ceiling is not None:
             try:
                 _spent_rows = [a for tried in attempts
@@ -11175,7 +11185,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 _w2_gone = (not _w2_root
                             or _is_reparse(_w2_root)
                             or not _w2_os.path.isdir(str(_w2_root))
-                            or not _w2_owner_ok(str(_w2_root)))
+                            or not _w2_owner_ok(str(_w2_root), _w2_rec.get("owner_run_id")))
             except Exception:
                 _w2_gone = True
             if not _w2_gone:
@@ -17806,7 +17816,7 @@ def _mixed_resume_args(saved):
         for _ck, _cv in _saved_checkouts.items():
             if isinstance(_cv, dict) and _cv.get("root"):
                 checkouts[str(_ck)] = {"root": _cv.get("root"),
-                                       "owner_run_id": _cv.get("owner_run_id", saved.get("id")),
+                                       "owner_run_id": _cv.get("owner_run_id") or saved.get("id"),
                                        "baseline": (_cv.get("baseline")
                                                     or {})}
     workers = []

@@ -749,13 +749,15 @@ class CostLedger:
                     "idempotent": False,
                     "committed": dict(entries[0]) if entries else None}
 
-    def release(self, run_id, phase=None):
+    def release(self, run_id, phase=None, reservation_id=None):
         run_id = str(run_id)
         with self._locked():
             data = self.load()
             reservations = data.get("reservations") or {}
             removed = 0
             for key, item in list(reservations.items()):
+                if reservation_id is not None and str(key) != str(reservation_id):
+                    continue
                 if str(item.get("run_id")) != run_id:
                     continue
                 if phase is not None and str(item.get("phase")) != str(phase):
