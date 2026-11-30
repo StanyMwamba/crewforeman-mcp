@@ -317,6 +317,10 @@ def estimate_phase_cost(model, phase, agent_count=1, max_seconds=None,
     }
 
 
+def _saved_spend_amount(record):
+    return record.get("cost") if isinstance(record, dict) else record
+
+
 def daily_reconciled_cost(rows, saved_by_run, day):
     """Use dated phase costs and assign only the unallocated run total to its save date."""
     allocated = {}
@@ -336,7 +340,10 @@ def daily_reconciled_cost(rows, saved_by_run, day):
             unknown |= not bool(row.get("cost_known"))
     spent_today, finite_spend = _sum_amounts(todays_charges)
     unallocated = []
-    for run_id, total in saved_by_run.items():
+    for run_id, record in saved_by_run.items():
+        if isinstance(record, dict):
+            unknown |= record.get("cost_known") is False
+        total = _saved_spend_amount(record)
         if total is None:
             continue
         if run_id in incomplete_allocations or not _valid_rate(total):

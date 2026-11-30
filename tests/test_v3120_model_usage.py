@@ -67,6 +67,21 @@ class ModelUsageTests(unittest.TestCase):
         self.assertIsNone(totals["estimated_cost_usd"])
         self.assertEqual(totals["priced_cost_subtotal_usd"], 1e308)
 
+    def test_partial_multi_model_cost_retains_attributable_subtotal(self):
+        result = build_model_usage([{
+            "role": "builder", "cost_known": False,
+            "priced_cost_subtotal_usd": 0.9,
+            "models": {
+                "deepseek-flash": {"input": 100, "priced_cost_subtotal_usd": 0.6},
+                "other/missing": {"input": 100},
+            },
+            "usage": {"incomplete": True},
+        }], cfg=_cfg())
+        self.assertEqual(result["totals"]["priced_cost_subtotal_usd"], 0.9)
+        self.assertEqual(result["models"]["deepseek-official/deepseek-flash"][
+            "priced_cost_subtotal_usd"], 0.6)
+        self.assertFalse(result["totals"]["cost_known"])
+
     def test_partial_session_logs_keep_vendor_cost_unknown(self):
         result = build_model_usage([{
             "role": "builder", "models": {"deepseek-flash": {"input": 100}},

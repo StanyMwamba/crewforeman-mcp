@@ -625,21 +625,17 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         bucket["input"] += inp
         bucket["cache_read"] += cache
         bucket["output"] += out
-        if _prices_for(model, prices)[0] is None and model not in unknown_models:
+        rates, _ = _prices_for(model, prices)
+        amount, known = budget_mod._price_usage(rates, inp, cache, out, 0)
+        subtotal, finite = budget_mod._sum_amounts(
+            (bucket.get("priced_cost_subtotal_usd", 0.0), amount))
+        bucket["priced_cost_subtotal_usd"] = subtotal
+        if (not known or not finite or rates is None) and model not in unknown_models:
             unknown_models.append(model)
 
-    total_cost = 0.0
-    for model, bucket in models.items():
-        resolved_prices, _resolved = _prices_for(model, prices)
-        if not resolved_prices:
-            continue
-        total_cost += (
-            bucket["input"] * resolved_prices["miss"]
-            + bucket["cache_read"] * resolved_prices["hit"]
-            + bucket["output"] * resolved_prices["out"]
-        ) / 1000000.0
-
-    cost_known = bool(messages) and not unknown_models
+    total_cost, finite = budget_mod._sum_amounts(
+        bucket["priced_cost_subtotal_usd"] for bucket in models.values())
+    cost_known = bool(messages) and not unknown_models and finite
     return {
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read,
@@ -696,11 +692,20 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
         for key in ("input_tokens", "cache_read_tokens", "output_tokens",
                     "total_tokens", "messages"):
             aggregate[key] += parsed[key]
-        aggregate["priced_cost_subtotal_usd"] += parsed["priced_cost_subtotal_usd"]
+        subtotal, finite = budget_mod._sum_amounts((
+            aggregate["priced_cost_subtotal_usd"], parsed["priced_cost_subtotal_usd"]))
+        aggregate["priced_cost_subtotal_usd"] = subtotal
+        aggregate["cost_known"] &= finite and (
+            not parsed["messages"] or bool(parsed["cost_known"]))
         for model, bucket in parsed["models"].items():
             target = aggregate["models"].setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
             for field in ("input", "cache_read", "output"):
                 target[field] += bucket[field]
+            subtotal, finite = budget_mod._sum_amounts((
+                target.get("priced_cost_subtotal_usd", 0.0),
+                bucket["priced_cost_subtotal_usd"]))
+            target["priced_cost_subtotal_usd"] = subtotal
+            aggregate["cost_known"] &= finite
         for model in parsed["unknown_models"]:
             if model not in aggregate["unknown_models"]:
                 aggregate["unknown_models"].append(model)
@@ -711,13 +716,13 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
         return None, [str(p) for p in paths], reason
     aggregate["priced_cost_subtotal_usd"] = round(
         aggregate["priced_cost_subtotal_usd"], 6)
-    aggregate["incomplete"] = bool(unreadable)
+    aggregate["incomplete"] = bool(unreadable or not aggregate["cost_known"])
     if unreadable:
         aggregate["cost_known"] = False
         aggregate["estimated_cost_usd"] = None
         reason = ("%d session log(s) could not be read; cost unknown"
                   % unreadable)
-    elif aggregate["unknown_models"] or aggregate["messages"] == 0:
+    elif not aggregate["cost_known"] or aggregate["messages"] == 0:
         aggregate["cost_known"] = False
         aggregate["estimated_cost_usd"] = None
         if (prices is not None and aggregate["unknown_models"]
@@ -968,25 +973,32 @@ def _review_round_usage(record, cfg):
                           "output": out}}
     cost = record.get("cost")
     known = record.get("cost_known")
+    if cost is not None:
+        try:
+            cost = _as_cost(cost)
+        except (ValueError, TypeError, OverflowError):
+            cost = None
+        if not budget_mod._valid_rate(cost):
+            cost, known = None, False
     has_tokens = bool(tokens_in or cache or out or any(
         any(bucket.get(key) for key in ("input", "cache_read", "output"))
         for bucket in models.values() if isinstance(bucket, dict)))
     if (cost is None or known is False) and has_tokens and not usage.get("incomplete"):
-        priced = 0.0
+        amounts = []
         resolvable = True
         reviewer_prices = _reviewer_price_table(cfg)
         for name, bucket in models.items():
             bucket = bucket if isinstance(bucket, dict) else {}
-            rates, _hit = _prices_for(name, reviewer_prices)
-            if rates is None:
-                resolvable = False
-                break
-            priced += (int(bucket.get("input") or 0) * rates["miss"]
-                       + int(bucket.get("cache_read") or 0) * rates["hit"]
-                       + int(bucket.get("output") or 0) * rates["out"]) / 1000000.0
-        if resolvable:
-            cost = round(priced, 6)
-            known = True
+            rates, _ = _prices_for(name, reviewer_prices)
+            amount, row_known = budget_mod._price_usage(
+                rates, int(bucket.get("input") or 0),
+                int(bucket.get("cache_read") or 0), int(bucket.get("output") or 0), 0)
+            amounts.append(amount)
+            resolvable &= row_known
+        priced, finite = budget_mod._sum_amounts(amounts)
+        known = resolvable and finite
+        cost = round(priced, 6) if known else None
+        record = dict(record, priced_cost_subtotal_usd=round(priced, 6))
     if cost is None or known is False or usage.get("incomplete"):
         cost = None
         known = False
@@ -1051,6 +1063,7 @@ def _merge_preflight_usage(record, preflight, cfg):
     merged["usage"] = base_usage
     subtotal, known = _running_cost([merged, usage])
     merged["cost"] = subtotal if known else None
+    merged["estimated_cost_usd"] = merged["cost"]
     merged["cost_known"] = known
     merged["priced_cost_subtotal_usd"] = subtotal
     if not known:
