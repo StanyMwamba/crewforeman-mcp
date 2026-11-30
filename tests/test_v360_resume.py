@@ -460,6 +460,36 @@ class ResumeIntegrationTests(unittest.TestCase):
         self.assertTrue(review_md.is_file(),
                         "the accepted REPORT text should still be restored")
 
+    def test_accepted_resume_uses_revalidated_authority_cost_limit(self):
+        run_id = "accepted-clamped-budget"
+        cfg = self._cfg(self.root / "no-such-dsh-binary")
+        envelope = harness.authority.direct({
+            "workspace": str(self.workspace),
+            "job_max_cost_usd": 0.01,
+        }, cfg)
+        metadata = {
+            "authority": envelope.to_dict(),
+            "authority_version": envelope.version,
+            "spec": {
+                "workspace": str(self.workspace),
+                "prompt": "Test the effective cost limit.",
+                "job_max_cost_usd": 10.0,
+                "independent_review": True,
+                "quality_rounds": 1,
+            },
+        }
+        checkpoint = self._checkpoint(run_id, ["builder", "review-1"], metadata)
+        checkpoint.finish("builder", status="done", answer="done",
+                          estimated_cost_usd=0.005)
+        checkpoint.finish("review-1", status="done", accepted=True,
+                          score=9.0, blocking=0, cost=0.02,
+                          report_text="# Independent review")
+        _text, run, _path = harness.resume_harness(
+            {"resume_run_id": run_id}, cfg)
+        self.assertEqual(run["status"], "budget_exceeded")
+        self.assertEqual(run["estimated_cost_usd"], 0.025)
+        self.assertFalse(run["review_passed"])
+
     def test_r5b_resume_does_not_regrant_whole_job_deadline(self):
         """A resume continues the same clock and stops before a paid reviewer."""
         run_id = "resume-deadline-1"

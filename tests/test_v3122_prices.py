@@ -75,6 +75,14 @@ class ReviewerPriceTests(unittest.TestCase):
             "prompt_cache_miss_tokens": 1000000})
         self.assertAlmostEqual(cost, expected, places=9)
 
+    def test_missing_usage_does_not_become_known_zero(self):
+        cfg = SimpleNamespace(dsh_model=MODEL, reviewer_prices={MODEL: REVIEW})
+        priced = harness._review_round_usage({
+            "status": "ok", "cost": None, "cost_known": False,
+        }, cfg)
+        self.assertIsNone(priced["cost"])
+        self.assertFalse(priced["cost_known"])
+
     def test_unknown_and_partial_rows_stay_unknown(self):
         cfg = SimpleNamespace(dsh_model="mystery-model",
                               reviewer_prices={},

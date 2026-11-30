@@ -963,7 +963,10 @@ def _review_round_usage(record, cfg):
                           "output": out}}
     cost = record.get("cost")
     known = record.get("cost_known")
-    if cost is None or known is False:
+    has_tokens = bool(tokens_in or cache or out or any(
+        any(bucket.get(key) for key in ("input", "cache_read", "output"))
+        for bucket in models.values() if isinstance(bucket, dict)))
+    if (cost is None or known is False) and has_tokens:
         priced = 0.0
         resolvable = True
         reviewer_prices = _reviewer_price_table(cfg)
@@ -979,7 +982,8 @@ def _review_round_usage(record, cfg):
         if resolvable:
             cost = round(priced, 6)
             known = True
-    if cost is None:
+    if cost is None or known is False:
+        cost = None
         known = False
     return {
         "tokens_in": tokens_in,
@@ -12027,7 +12031,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         detected = _detect_worker_concurrency(
             cfg, builder_target, run=run, workspace=workspace,
             cancel_check=cancel_check,
-            allow_probe=(not _reuse_prior_builder(args)
+            allow_probe=(_optional_paid_setup_allowed(run, cfg)
+                         and not _reuse_prior_builder(args)
                          and (task_vendor == "muse"
                               or int(preliminary.get("subagents") or 0) > 0)))
         child_concurrency = int(detected.get("limit") or concurrency.FALLBACK_CONCURRENCY)
@@ -15852,7 +15857,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 _preflight_requested = args.get("review_preflight")
                 if _preflight_requested is None:
                     _preflight_requested = cfg.get("review_preflight", True)
-                if bool(_preflight_requested):
+                if bool(_preflight_requested) and _optional_paid_setup_allowed(run, cfg):
                     preflight_limit = float(cfg.get("review_preflight_timeout",
                                                    45.0) or 45.0)
                     _remaining = job_budget.remaining_seconds()
@@ -15906,9 +15911,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             whole_job_limit=job_budget.max_seconds)
                         if preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
                             reviewer_executions.append(preflight)
-                            if preflight.get("cost_known") and preflight.get("estimated_cost_usd"):
-                                _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
-                                             operation_id="reviewer-preflight-%d" % len(reviewer_executions))
+                            _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
+                                         operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                         used_logs.update(preflight.get("session_logs") or [])
                         _answered = (
                             preflight.get("status") == "ok"
@@ -16002,9 +16006,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 whole_job_limit=job_budget.max_seconds)
                             if _backup_preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
                                 reviewer_executions.append(_backup_preflight)
-                                if _backup_preflight.get("cost_known") and _backup_preflight.get("estimated_cost_usd"):
-                                    _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
-                                                 operation_id="reviewer-preflight-%d" % len(reviewer_executions))
+                                _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
+                                             operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                             used_logs.update(
                                 _backup_preflight.get("session_logs") or [])
                             review_backup_identity = (
@@ -18314,12 +18317,8 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
         # returns, before run_harness applies the post-review budget gates. A
         # kill in that window must not let resume relabel an over-budget run as
         # a clean "ok": re-evaluate both whole-job bounds from saved state.
-        max_cost = (spec.get("job_max_cost_usd")
-                    if spec.get("job_max_cost_usd") is not None
-                    else saved.get("job_max_cost_usd"))
-        max_seconds = (spec.get("job_max_seconds")
-                       if spec.get("job_max_seconds") is not None
-                       else saved.get("job_max_seconds"))
+        max_cost = effective_authority.job_max_cost_usd
+        max_seconds = effective_authority.job_max_seconds
         elapsed = _saved_elapsed_seconds(saved, manifest, max_seconds)
         builder_data = ((manifest.get("phases") or {}).get("builder") or {}).get("data")
         work_spend, work_cost_known = _resume_spend(saved, prior_rounds, builder_data)
@@ -18328,7 +18327,9 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
         try:
             booked = budget_mod.CostLedger(cfg.state_dir).snapshot(run_id, limit=max_cost)
             spent = max(spent, float(booked.get("committed") or 0.0))
-            cost_known = cost_known and bool(booked.get("cost_known", True))
+            booked_known = bool(booked.get("cost_known", True))
+            cost_known = cost_known and booked_known
+            work_cost_known = work_cost_known and booked_known
         except Exception:
             cost_known = False
         overrun = None
