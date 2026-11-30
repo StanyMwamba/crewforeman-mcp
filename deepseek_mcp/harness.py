@@ -6566,7 +6566,8 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
     if ledger is None:
         return None
     known = bool((execution or {}).get("cost_known"))
-    actual = (execution or {}).get("estimated_cost_usd") if known else None
+    actual = ((execution or {}).get("estimated_cost_usd")
+              if known or (execution or {}).get("known_cost_subtotal") else None)
     if actual is not None and execution.get("previously_settled_cost_usd"):
         actual = max(0.0, _as_cost(actual) - execution["previously_settled_cost_usd"])
     try:
@@ -12632,9 +12633,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 run.update(status="error", seconds=0, error=message)
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
+                if run.get("muse_concurrency_probe"):
+                    setup_usage.append(run["muse_concurrency_probe"])
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
-                    accounting = {"estimated_cost_usd": setup_cost if setup_known else None,
+                    accounting = {"estimated_cost_usd": setup_cost,
+                                  "known_cost_subtotal": not setup_known,
                                   "cost_known": setup_known}
                     run.update(accounting)
                     _cost_settle(run, cost_ledger, "builder", accounting, job_budget,
@@ -12651,9 +12655,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                            stop_reason="quota")
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
+                if run.get("muse_concurrency_probe"):
+                    setup_usage.append(run["muse_concurrency_probe"])
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
-                    accounting = {"estimated_cost_usd": setup_cost if setup_known else None,
+                    accounting = {"estimated_cost_usd": setup_cost,
+                                  "known_cost_subtotal": not setup_known,
                                   "cost_known": setup_known}
                     run.update(accounting)
                     _cost_settle(run, cost_ledger, "builder", accounting, job_budget,
@@ -15227,7 +15234,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
                                       reservation_id=ready_id)
                     raise
-                if result.get("stop_reason") == "launch_error":
+                if result.get("stop_reason") in ("launch_error", "sandbox_unavailable"):
                     if ready_id:
                         _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
                                       reservation_id=ready_id)
@@ -15856,7 +15863,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                              .get("dsh_bin") or None))
                                 or selected_spec),
                             whole_job_limit=job_budget.max_seconds)
-                        reviewer_executions.append(preflight)
+                        if preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
+                            reviewer_executions.append(preflight)
                         if preflight.get("cost_known") and preflight.get("estimated_cost_usd"):
                             _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
                                          operation_id="reviewer-preflight-%d" % len(reviewer_executions))
@@ -15951,7 +15959,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                     cfg, backup_spec,
                                     dsh_bin=reviewer_backup["bin"]) or backup_spec,
                                 whole_job_limit=job_budget.max_seconds)
-                            reviewer_executions.append(_backup_preflight)
+                            if _backup_preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
+                                reviewer_executions.append(_backup_preflight)
                             if _backup_preflight.get("cost_known") and _backup_preflight.get("estimated_cost_usd"):
                                 _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
                                              operation_id="reviewer-preflight-%d" % len(reviewer_executions))
@@ -18258,6 +18267,13 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
                        else saved.get("job_max_seconds"))
         elapsed = _saved_elapsed_seconds(saved, manifest, max_seconds)
         spent, cost_known = _resume_spend(saved, prior_rounds)
+        if max_cost is not None:
+            try:
+                booked = budget_mod.CostLedger(cfg.state_dir).snapshot(run_id, limit=max_cost)
+                spent = max(spent, float(booked.get("committed") or 0.0))
+                cost_known = cost_known and bool(booked.get("cost_known", True))
+            except Exception:
+                cost_known = False
         overrun = None
         if max_seconds is not None:
             try:

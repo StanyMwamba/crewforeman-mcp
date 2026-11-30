@@ -1371,7 +1371,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
             stderr_tail="", tokens=tokens, saw_usage=False,
             vendor_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
             model=model, cfg=cfg, preset=preset, stalled=False,
-            timed_out=False, stop_reason="error",
+            timed_out=False, stop_reason="sandbox_unavailable",
             transport_session_id=(session_id
                                   if session_resume == "resumed" else None),
             os_sandbox=os_sandbox_meta, session_resume=session_resume)
