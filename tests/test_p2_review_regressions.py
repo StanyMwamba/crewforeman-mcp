@@ -484,14 +484,17 @@ class WholeJobLiveGuardTests(Base):
     def test_provider_qualified_mimo_override_wins_over_builtin(self):
         config_path = self.root / "config.json"
         config_path.write_text(json.dumps({"mimo_prices": {
-            "xiaomi/mimo-v2.6-pro": {"input": 2.0, "cache_hit": 0.0,
-                                    "output": 0.0},
+            "mimo/mimo-v2.6-pro": {"input": 2.0, "output": 0.0},
         }}), encoding="utf-8")
         cfg = load_config(config_path=config_path, env={})
         guard = budget.LiveCostGuard(limit=1.0)
-        observe = harness._worker_usage_observer(
-            cfg, guard, {"model": "xiaomi/mimo-v2.6-pro"}, vendor="mimo")
-        self.assertEqual(observe({"usage": {"input_tokens": 600_000}}, {}), "budget")
+        target = {"model": "mimo-v2.6-pro", "provider": "mimo"}
+        observe = harness._worker_usage_observer(cfg, guard, target, vendor="mimo")
+        estimate = harness._worker_phase_estimate(cfg, [target], 1, 60, "builder")
+        self.assertTrue(estimate["cost_known"])
+        self.assertEqual(observe({"usage": {"input_tokens": 500_000,
+                                                     "cache_read_tokens": 100_000}}, {}),
+                         "budget")
         self.assertAlmostEqual(guard.observed_usd, 1.2, places=6)
 
     def test_mixed_workers_share_meter_at_their_own_prices(self):
