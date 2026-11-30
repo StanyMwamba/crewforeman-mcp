@@ -266,19 +266,23 @@ def estimate_phase_cost(model, phase, agent_count=1, max_seconds=None,
     }
 
 
-def daily_unrecorded_cost(rows, saved_by_run=None):
-    """Count spend absent from the same-day run record."""
-    if saved_by_run is None:
-        pending = [row for row in rows if not row.get("reflected")]
-        return (sum(float(row.get("actual") or 0.0) for row in pending),
-                any(not row.get("cost_known") for row in pending))
-    totals = {}
+def daily_reconciled_cost(rows, saved_by_run, day):
+    """Use dated phase costs and assign only the unallocated run total to its save date."""
+    allocated = {}
+    spent_today = 0.0
+    unknown = False
     for row in rows:
+        if row.get("phase") == "prior":
+            continue
+        actual = float(row.get("actual") or 0.0)
         run_id = row.get("run_id")
-        totals[run_id] = totals.get(run_id, 0.0) + float(row.get("actual") or 0.0)
-    return (sum(max(0.0, total - float(saved_by_run.get(run_id) or 0.0))
-                for run_id, total in totals.items()),
-            any(not row.get("cost_known") for row in rows))
+        allocated[run_id] = allocated.get(run_id, 0.0) + actual
+        if row.get("date") == day:
+            spent_today += actual
+            unknown |= not bool(row.get("cost_known"))
+    residual = sum(max(0.0, float(total or 0.0) - allocated.get(run_id, 0.0))
+                   for run_id, total in saved_by_run.items())
+    return residual, spent_today, unknown
 
 
 class CostLedger:
@@ -536,11 +540,16 @@ class CostLedger:
                 # ``reflected`` is set by store.save_run only after the run's
                 # cost reached the spend ledger. Per-row (not per-run) so a
                 # later phase of the same run is still counted.
-                daily_rows = [
-                    item for item in (data.get("committed") or {}).values()
-                    if str(item.get("date")) == day]
-                daily_committed, committed_unknown = daily_unrecorded_cost(
-                    daily_rows, saved_by_run)
+                committed_rows = list((data.get("committed") or {}).values())
+                if saved_by_run is not None:
+                    base_spent, daily_committed, committed_unknown = daily_reconciled_cost(
+                        committed_rows, saved_by_run, day)
+                else:
+                    daily_rows = [row for row in committed_rows
+                                  if row.get("date") == day and not row.get("reflected")
+                                  and row.get("phase") != "prior"]
+                    daily_committed = sum(float(row.get("actual") or 0.0) for row in daily_rows)
+                    committed_unknown = any(not row.get("cost_known") for row in daily_rows)
                 daily_active = [
                     item for item in reservations.values()
                     if str(item.get("date")) == day]

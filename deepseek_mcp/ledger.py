@@ -29,7 +29,9 @@ def ledger_path(cfg):
 def _entry(run):
     created = str(run.get("created") or "")[:10]
     cost = run.get("estimated_cost_usd")
-    if not isinstance(cost, (int, float)):
+    if isinstance(cost, (int, float)):
+        cost = max(0.0, cost - (run.get("reused_cost_usd") or 0.0))
+    else:
         cost = None
     return {
         "date": created or today_key(),
@@ -46,9 +48,13 @@ def append_run(cfg, run):
     line = json.dumps(_entry(run), ensure_ascii=True, sort_keys=True) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             payload = line.encode("utf-8")
+            if os.fstat(fd).st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":
+                    payload = b"\n" + payload
             if os.write(fd, payload) != len(payload):
                 return False
             os.fsync(fd)
@@ -102,12 +108,7 @@ def rebuild_entries(cfg, day):
         run_id = run.get("id")
         if not run_id or str(run.get("created") or "")[:10] != day:
             continue
-        cost = run.get("estimated_cost_usd")
-        entries[run_id] = {
-            "date": day,
-            "run_id": run_id,
-            "cost": round(float(cost), 6) if isinstance(cost, (int, float)) else None,
-        }
+        entries[run_id] = _entry(run)
     return list(entries.values())
 
 

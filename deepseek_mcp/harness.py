@@ -6467,6 +6467,8 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
             first_phase = False
             prior_known = False
         scope = {"builder_cost_floor": builder_cost_floor} if builder_cost_floor else {}
+        if isinstance(seconds, (int, float)) and seconds > 0:
+            scope["ttl"] = max(getattr(ledger, "ttl", 900), int(seconds) + 120)
         if daily_limit is not None:
             from .ledger import daily_cost_entries
             scope["saved_costs"] = lambda when: daily_cost_entries(cfg, when)
@@ -12372,6 +12374,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     except (TypeError, ValueError):
                         prior_known = False
             if seen_prior:
+                if prior_known:
+                    run["reused_cost_usd"] = prior_spent
                 cost_ledger.record_committed(
                     run["id"], prior_spent if prior_known else None,
                     phase="prior", cost_known=prior_known)

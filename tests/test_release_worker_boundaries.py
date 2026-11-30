@@ -132,6 +132,20 @@ class WorkerBoundaries(unittest.TestCase):
                 ledger.reserve("third-run", "builder", 0.1, daily_limit=10,
                                saved_costs=saved_costs)
 
+    def test_daily_reconciliation_keeps_overnight_phases_on_their_own_date(self):
+        from deepseek_mcp.budget import daily_reconciled_cost
+
+        rows = [
+            {"run_id": "job", "date": "2099-04-01", "actual": 2, "cost_known": True},
+            {"run_id": "job", "date": "2099-04-02", "actual": 3, "cost_known": True},
+            {"run_id": "resume", "phase": "prior", "date": "2099-04-02",
+             "actual": 2, "cost_known": True},
+        ]
+        self.assertEqual(daily_reconciled_cost(rows, {"job": 5}, "2099-04-01"),
+                         (0, 2, False))
+        self.assertEqual(daily_reconciled_cost(rows, {}, "2099-04-02"),
+                         (0, 3, False))
+
     def test_committed_settlement_survives_snapshot_error(self):
         from deepseek_mcp.budget import CostLedger
 
