@@ -1044,6 +1044,7 @@ def probe_muse_limit(cfg=None, *, steps=MUSE_PROBE_STEPS, muse_bin=None,
             except (TypeError, ValueError):
                 cost_known = False
         elif res.get("tokens_in") or res.get("tokens_out"):
+            total_cost += float(res.get("priced_cost_subtotal_usd") or 0.0)
             cost_known = False
         step_max = int(res.get("max_concurrent") or res.get("started") or 0)
         step_refused = bool(res.get("refused"))
@@ -1517,7 +1518,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
                             else session_resume),
             transport_session_id=None, provider_id="", contributor=False,
             warnings=[], usage_models={}, subagent_spawns=0,
-            sandbox=effective_sandbox)
+            sandbox=effective_sandbox, stop_reason="launch_error")
 
     tools = {}
     events_count = 0
@@ -1859,6 +1860,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
     (see :func:`_effective_sandbox`); when ``None`` it falls back to
     the role default.
     """
+    total_cost = 0.0
     if not saw_usage and not usage_models:
         cost, cost_known = None, False
         cost_source = "unknown"
@@ -1904,7 +1906,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
                 bucket["cached"], bucket["output"])
             if not known:
                 priced = False
-                break
+                continue
             total_cost += entry_cost
         if priced:
             cost, cost_known = round(total_cost, 6), True
@@ -1949,6 +1951,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         "reasoning_tokens": tokens_out["reasoning"],
         "total_tokens": tokens_out["total"],
         "estimated_cost_usd": cost,
+        "priced_cost_subtotal_usd": round(total_cost, 6),
         "cost_source": cost_source,
         "cost_known": bool(cost_known),
         "models": [str(model)],

@@ -1964,6 +1964,7 @@ def _sum_executions(executions):
     for execution in executions:
         if execution.get("estimated_cost_usd") is None:
             cost_known = False
+            total_cost += float(execution.get("priced_cost_subtotal_usd") or 0.0)
         else:
             total_cost += _as_cost(execution["estimated_cost_usd"])
         tokens_in += execution.get("tokens_in") or 0
@@ -1983,6 +1984,7 @@ def _sum_executions(executions):
     return {
         "estimated_cost_usd": round(total_cost, 6) if cost_known else None,
         "cost_known": cost_known,
+        "priced_cost_subtotal_usd": round(total_cost, 6),
         "tokens_in": tokens_in,
         "cache_read_tokens": cache_read,
         "tokens_out": tokens_out,
@@ -2066,6 +2068,7 @@ def _reprompt_record(executions, method, session_id, error=None,
         "total_tokens": totals.get("total_tokens") or 0,
         "estimated_cost_usd": totals.get("estimated_cost_usd"),
         "cost_known": totals.get("cost_known", True),
+        "priced_cost_subtotal_usd": totals.get("priced_cost_subtotal_usd"),
         "models": totals.get("models") or {},
         "usage": last.get("usage"),
         "session_id": (last.get("transport_session_id")
@@ -5957,6 +5960,7 @@ def _running_cost(executions):
         cost = (execution or {}).get("estimated_cost_usd", (execution or {}).get("cost"))
         if cost is None:
             known = False
+            total += float((execution or {}).get("priced_cost_subtotal_usd") or 0.0)
         else:
             try:
                 total += _as_cost(cost)
@@ -12766,6 +12770,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 builder = _execute_once(cfg, workspace, task, **_exec_kwargs)
         executions.append(builder)
         used_logs.update(builder.get("session_logs") or [])
+        setup_rows = run.pop("mixed_setup_usage", [])
+        if run.get("muse_concurrency_probe"):
+            setup_rows.append(run["muse_concurrency_probe"])
+        if setup_rows:
+            setup_total = _sum_executions(setup_rows)
+            executions.append(setup_total)
+            subtotal = setup_total["priced_cost_subtotal_usd"]
+            if subtotal:
+                _cost_settle(run, cost_ledger, "builder-setup",
+                             dict(setup_total, estimated_cost_usd=subtotal,
+                                  known_cost_subtotal=not setup_total["cost_known"]),
+                             job_budget, operation_id="builder-setup")
         _cost_settle(run, cost_ledger, "builder", builder, job_budget,
                      operation_id=(admission or {}).get(
                          "reservation", {}).get("id"))
@@ -16645,9 +16661,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         contributor_ok=job_contributor_ok)
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
-                        if reprompt_record.get("cost_known") and reprompt_record.get("estimated_cost_usd"):
+                        reprompt_cost = reprompt_record.get("priced_cost_subtotal_usd")
+                        if reprompt_cost:
+                            accounting = dict(reprompt_record, estimated_cost_usd=reprompt_cost,
+                                              known_cost_subtotal=not reprompt_record.get("cost_known"))
                             _cost_settle(run, cost_ledger, "reviewer-score-followup",
-                                         reprompt_record, job_budget,
+                                         accounting, job_budget,
                                          operation_id="reviewer-score-followup-%d" % len(reviewer_executions))
                         for _log in reprompt_record.get("session_logs") or []:
                             used_logs.add(_log)
@@ -18350,6 +18369,10 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             # result and finish the work item instead of asking again.
             result.pop("convergence_attention", None)
         result["status_vocabulary"] = "3.6"
+        if cost_known or spent > 0:
+            result["estimated_cost_usd"] = spent
+        result["job_cost_usd"] = spent
+        result["job_cost_known"] = cost_known
         try:
             history_runs = load_runs(cfg)
         except Exception:
