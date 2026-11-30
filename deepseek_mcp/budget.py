@@ -172,6 +172,18 @@ def _valid_rate(number):
         return False
 
 
+def _sum_amounts(amounts):
+    """Keep finite known charges even when the full sum cannot be represented."""
+    total = 0.0
+    known = True
+    for amount in amounts:
+        if not _valid_rate(amount) or not math.isfinite(total + amount):
+            known = False
+            continue
+        total += amount
+    return total, known
+
+
 def _complete_price(value):
     """Required rates and any reasoning rate must be finite and nonnegative."""
     if not isinstance(value, dict):
@@ -880,13 +892,13 @@ class CostLedger:
             estimated = float(estimated or 0.0)
         except (TypeError, ValueError):
             estimated = 0.0
-        reserved = sum(float(item.get("estimate") or 0.0)
-                       for item in reservations.values()
-                       if run_id is None or str(item.get("run_id")) == str(run_id))
-        spent = sum(float(item.get("actual") or 0.0)
-                    for item in committed.values()
-                    if run_id is None or str(item.get("run_id")) == str(run_id))
-        known = bool(cost_known)
+        reserved, reserved_known = _sum_amounts(
+            item.get("estimate") or 0.0 for item in reservations.values()
+            if run_id is None or str(item.get("run_id")) == str(run_id))
+        spent, spent_known = _sum_amounts(
+            item.get("actual") or 0.0 for item in committed.values()
+            if run_id is None or str(item.get("run_id")) == str(run_id))
+        known = bool(cost_known) and reserved_known and spent_known
         known = known and all(
             bool(item.get("cost_known"))
             for item in reservations.values()

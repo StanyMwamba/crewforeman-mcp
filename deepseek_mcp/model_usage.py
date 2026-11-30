@@ -28,6 +28,8 @@ import json
 import os
 import re
 
+from . import budget
+
 try:  # pragma: no cover - api is present in supported builds
     from . import api
 except Exception:  # pragma: no cover
@@ -385,6 +387,12 @@ def _cost_source(execution):
     return "unknown"
 
 
+def _add_cost(row, amount):
+    subtotal, finite = budget._sum_amounts((row["cost"], amount))
+    row["cost"] = subtotal
+    row["cost_known"] = row["cost_known"] and finite
+
+
 class ModelUsage:
     """Accumulate executions, then materialise a bounded aggregate on finish.
 
@@ -465,7 +473,7 @@ class ModelUsage:
         if not cost_known or cost is None:
             self._other["cost_known"] = False
         else:
-            self._other["cost"] += _float(cost)
+            _add_cost(self._other, _float(cost))
         return self._other
 
     def add_execution(self, execution):
@@ -552,7 +560,7 @@ class ModelUsage:
                 # The CLI (vendor) or the adapter's own price pass
                 # (price_table) already computed this cost -- use it as-is,
                 # never re-priced from the token buckets.
-                row["cost"] += _float(supplied)
+                _add_cost(row, _float(supplied))
             elif resolved is not None:
                 # Reasoning tokens bill at the output rate unless the price
                 # row carries an explicit reasoning rate.
@@ -563,9 +571,9 @@ class ModelUsage:
                         + model_tokens[3] * reasoning_rate) / 1000000.0
                 if model_tokens[4] == 0 and supplied_known and supplied is not None:
                     cost = _float(supplied)
-                row["cost"] += cost
+                _add_cost(row, cost)
             elif supplied_known and supplied is not None:
-                row["cost"] += _float(supplied)
+                _add_cost(row, _float(supplied))
             else:
                 row["cost_known"] = False
                 self._unpriced.add(label)
@@ -630,7 +638,7 @@ class ModelUsage:
             entry["total_tokens"] += row["total_tokens"]
             entry["models"].append(label)
             if row["cost_known"]:
-                entry["cost"] += row["cost"]
+                _add_cost(entry, row["cost"])
             else:
                 entry["cost_known"] = False
         other = self._other
@@ -646,7 +654,7 @@ class ModelUsage:
             entry["reasoning_tokens"] += other["reasoning_tokens"]
             entry["total_tokens"] += other["total_tokens"]
             if other["cost_known"]:
-                entry["cost"] += other["cost"]
+                _add_cost(entry, other["cost"])
             else:
                 entry["cost_known"] = False
         rollup = {}
@@ -686,27 +694,16 @@ class ModelUsage:
                  "estimated_cost_usd": (round(self._other["cost"], 6)
                                         if self._other["cost_known"] else None),
                  "cost_known": bool(self._other["cost_known"])}
-        known_total = 0.0
-        all_known = bool(self._other["cost_known"])
-        known_total += self._other["cost"] if self._other["cost_known"] else 0.0
         for label in folded:
             other["total_tokens"] += raw[label]["total_tokens"]
-            if raw[label]["cost_known"]:
-                other["estimated_cost_usd"] = (
-                    (other["estimated_cost_usd"] or 0.0)
-                    + raw[label]["estimated_cost_usd"])
-            else:
-                other["estimated_cost_usd"] = None
-                other["cost_known"] = False
-        if not other["models_folded"] and not self._other["total_tokens"]:
-            other["estimated_cost_usd"] = (0.0 if other["cost_known"] else None)
-        for label, item in raw.items():
-            if item["cost_known"]:
-                known_total += item["estimated_cost_usd"]
-            else:
-                all_known = False
-        if not raw and not self._other["total_tokens"] and self._other["cost_known"]:
-            all_known = True
+        other_cost, other_finite = budget._sum_amounts(
+            [self._other["cost"]]
+            + [raw[label]["estimated_cost_usd"] for label in folded])
+        other["cost_known"] &= other_finite
+        other["estimated_cost_usd"] = round(other_cost, 6) if other["cost_known"] else None
+        known_total, finite = budget._sum_amounts(
+            [self._other["cost"]] + [item["estimated_cost_usd"] for item in raw.values()])
+        all_known = bool(self._other["cost_known"]) and finite
         return {
             "version": 1,
             "max_models": self.max_models,

@@ -1243,6 +1243,22 @@ class MimoWorkerCase(unittest.TestCase):
         self.assertIsNone(result["estimated_cost_usd"])
         self.assertEqual(result["priced_cost_subtotal_usd"], first)
 
+    def test_overflowing_tokens_do_not_erase_an_earlier_price_table_charge(self):
+        events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
+        steps = [event for event in events if event["type"] == "step_finish"]
+        steps[0]["part"].pop("cost")
+        steps[0]["part"]["tokens"] = {"output": 1_000_000}
+        steps[1]["part"].pop("cost")
+        steps[1]["part"]["tokens"] = {"input": "bad", "output": 10 ** 320}
+        fixture = self.root / "overflowing-tokens.jsonl"
+        fixture.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+        self.setenv(FAKE_MIMO_FIXTURE=str(fixture))
+        result = mimo_worker.execute(
+            self.cfg(), self.workspace, "run the worker build", timeout=15)
+        self.assertFalse(result["cost_known"])
+        self.assertIsNone(result["estimated_cost_usd"])
+        self.assertEqual(result["priced_cost_subtotal_usd"], 0.87)
+
     def test_mixed_vendor_and_token_priced_steps(self):
         events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
         steps = [event for event in events if event["type"] == "step_finish"]
