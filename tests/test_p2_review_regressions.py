@@ -489,7 +489,7 @@ class WholeJobLiveGuardTests(Base):
                 row = {"input": 1.0, "output": 2.0, "reasoning": invalid}
                 self.assertEqual(
                     mimo_worker._estimate_cost(row, 0, 0, 1_000_000, 1_000_000),
-                    (None, False))
+                    (2.0, False))
                 guard = budget.LiveCostGuard(
                     limit=1.0, model="test-worker",
                     prices={"test-worker": {
@@ -500,7 +500,9 @@ class WholeJobLiveGuardTests(Base):
                     "output_tokens": 1_000_000, "reasoning_tokens": 1_000_000,
                 }))
                 self.assertFalse(guard.cost_known)
-                self.assertEqual(guard.observed_usd, 0.0)
+                self.assertEqual(guard.observed_usd, 2.0)
+                self.assertEqual(mimo_worker._estimate_cost(
+                    row, 0, 0, 1_000_000, 0), (2.0, True))
 
     def test_mimo_meter_uses_separate_reasoning_rate_from_alias(self):
         config_path = self.root / "config.json"

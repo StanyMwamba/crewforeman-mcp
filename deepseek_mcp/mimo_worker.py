@@ -242,8 +242,8 @@ def _cfg_get(cfg, key, default=None):
 
 def _as_int(value):
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -422,7 +422,7 @@ def _coerce_cost(*values):
             continue
         try:
             amount = float(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if math.isfinite(amount) and amount >= 0:
             return amount
@@ -500,13 +500,16 @@ def parse_event(line):
             raw = data["tokens"]
         if not raw and isinstance(event.get("tokens"), dict):
             raw = event["tokens"]
+        tokens = _coerce_tokens(raw)
+        accounted = sum(value for name, value in tokens.items() if name != "total")
+        cost = _coerce_cost(part.get("cost"), data.get("cost"), event.get("cost"))
         parsed = {"kind": "step_finish",
                   "name": _first_str(data.get("name"), event.get("name")),
                   "reason": _first_str(part.get("reason"), data.get("reason"),
                                       event.get("reason")) or None,
-                  "tokens": _coerce_tokens(raw),
-                  "cost": _coerce_cost(part.get("cost"), data.get("cost"),
-                                      event.get("cost"))}
+                  "tokens": tokens, "cost": cost,
+                  "usage_incomplete": cost is None and (
+                      tokens["total"] > accounted or not raw)}
     elif typ == "tool_use":
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
         tool_input = None
@@ -1139,33 +1142,32 @@ def _model_prices(prices, model):
 def _cost_rates(entry):
     if not isinstance(entry, dict):
         return None
-    if any(isinstance(entry.get(key), bool) for key in (
-            "input", "output", "cache_hit", "reasoning", "reasoning_out")):
-        return None
-    try:
-        input_rate = float(entry.get("input"))
-        output_rate = float(entry.get("output"))
-        cache_rate = entry.get("cache_hit")
-        reasoning_rate = entry.get("reasoning", entry.get("reasoning_out"))
-        rates = {
-            "miss": input_rate,
-            "hit": input_rate if cache_rate is None else float(cache_rate),
-            "out": output_rate,
-            "reasoning": output_rate if reasoning_rate is None else float(reasoning_rate),
-        }
-    except (TypeError, ValueError):
-        return None
-    return rates if budget._complete_price(rates) else None
+
+    def rate(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if budget._valid_rate(value) else None
+
+    input_rate = rate(entry.get("input"))
+    output_rate = rate(entry.get("output"))
+    cache = entry.get("cache_hit")
+    reasoning = entry.get("reasoning", entry.get("reasoning_out"))
+    return {
+        "miss": input_rate,
+        "hit": input_rate if cache is None else rate(cache),
+        "out": output_rate,
+        "reasoning": output_rate if reasoning is None else rate(reasoning),
+    }
 
 
 def _estimate_cost(entry, tokens_in, cache_read, tokens_out, reasoning=0):
-    """Return ``(cost, known)``; unknown prices must never yield 0.0."""
-    rates = _cost_rates(entry)
-    if rates is None:
-        return None, False
-    cost = (tokens_in * rates["miss"] + cache_read * rates["hit"]
-            + tokens_out * rates["out"] + reasoning * rates["reasoning"]) / 1000000.0
-    return round(cost, 6), True
+    """Return priced subtotal and whether all emitted tokens could be priced."""
+    return budget._price_usage(
+        _cost_rates(entry), tokens_in, cache_read, tokens_out, reasoning)
 
 
 _MIMO_STATE_DIRS = (
@@ -1329,6 +1331,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
               "output": 0, "reasoning": 0}
     vendor_cost = 0.0
     vendor_cost_steps = 0
+    incomplete_usage = False
     unreported_usage = {"input": 0, "cache_read": 0, "output": 0, "reasoning": 0}
     subagent_spawns = 0
     saw_usage = False
@@ -1480,6 +1483,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                                 "output", "reasoning"):
                         tokens[key] += _as_int(step_tokens.get(key))
                     step_cost = parsed.get("cost")
+                    incomplete_usage |= bool(parsed.get("usage_incomplete"))
                     if step_cost is not None:
                         vendor_cost += step_cost
                         vendor_cost_steps += 1
@@ -1492,6 +1496,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                         live_parsed = parsed
                         if kind == "step_finish":
                             live_parsed = dict(parsed, usage={
+                                "incomplete": parsed.get("usage_incomplete", False),
                                 "input_tokens": _as_int(step_tokens.get("input")),
                                 "cache_read_tokens": _as_int(step_tokens.get("cache_read")),
                                 "cache_write_input_tokens": _as_int(step_tokens.get("cache_write")),
@@ -1646,7 +1651,8 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                               or (session_id
                                   if session_resume == "resumed" else None)),
         os_sandbox=record_sandbox_meta, session_resume=session_resume,
-        owned_files=owned_files, unreported_usage=unreported_usage)
+        owned_files=owned_files, unreported_usage=unreported_usage,
+        incomplete_usage=incomplete_usage)
 
 
 def _is_subagent_spawn(name, tool_input):
@@ -1664,7 +1670,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
             vendor_cost_steps, subagent_spawns, model, cfg, preset,
             stalled, timed_out, stop_reason, transport_session_id,
             os_sandbox=None, session_resume="none", quota=None,
-            owned_files=None, unreported_usage=None):
+            owned_files=None, unreported_usage=None, incomplete_usage=False):
     """Assemble the harness-compatible execution dict.
 
     Use CLI charges where available and price unreported steps from tokens.
@@ -1691,8 +1697,8 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
                 _model_prices(_price_table(cfg), model),
                 remaining.get("input", 0), remaining.get("cache_read", 0),
                 remaining.get("output", 0), remaining.get("reasoning", 0))
-            if cost_known:
-                subtotal += estimated
+            subtotal += estimated
+        cost_known = cost_known and not incomplete_usage
         subtotal = round(subtotal, 6)
         cost = subtotal if cost_known else None
         cost_source = (("vendor" if vendor_cost_steps else "price_table")
@@ -1711,6 +1717,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
             "models": [str(model)],
             "estimated_cost_usd": cost,
             "cost_known": bool(cost_known),
+            "incomplete": not cost_known,
         }
     return {
         "status": status,

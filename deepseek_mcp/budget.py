@@ -163,6 +163,15 @@ def _iso(now=None):
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _valid_rate(number):
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        return False
+    try:
+        return math.isfinite(number) and number >= 0
+    except OverflowError:
+        return False
+
+
 def _complete_price(value):
     """Required rates and any reasoning rate must be finite and nonnegative."""
     if not isinstance(value, dict):
@@ -170,16 +179,39 @@ def _complete_price(value):
     keys = ("hit", "miss", "out")
     if "reasoning" in value:
         keys += ("reasoning",)
-    for key in keys:
-        number = value.get(key)
-        if isinstance(number, bool) or not isinstance(number, (int, float)):
-            return False
-        if not math.isfinite(float(number)) or float(number) < 0:
-            return False
-    return True
+    return all(_valid_rate(value.get(key)) for key in keys)
 
 
-def _prices_for(model, prices=None):
+def _price_usage(rates, inputs, cached, output, reasoning):
+    """Return the priced subtotal and whether all used buckets had a rate."""
+    rates = rates or {}
+    subtotal = 0.0
+    known = (not (inputs or cached or output or reasoning)
+             or all(_valid_rate(rates.get(key)) for key in ("miss", "hit", "out")))
+    for tokens, rate in (
+        (inputs, rates.get("miss")),
+        (cached, rates.get("hit")),
+        (output, rates.get("out")),
+        (reasoning, rates.get("reasoning", rates.get("out"))),
+    ):
+        if not tokens:
+            continue
+        if not _valid_rate(rate):
+            known = False
+            continue
+        try:
+            charge = tokens / 1_000_000.0 * rate
+        except OverflowError:
+            known = False
+            continue
+        if not math.isfinite(charge + subtotal):
+            known = False
+            continue
+        subtotal += charge
+    return subtotal, known
+
+
+def _prices_for(model, prices=None, allow_partial=False):
     if isinstance(model, dict):
         # A structured target (e.g. a dict model_spec forwarded by the
         # xcheck layer) prices by its model name; a nameless one degrades
@@ -196,11 +228,15 @@ def _prices_for(model, prices=None):
         values = table[model]
         # A partial mapping must be "unknown", never silently priced as $0 for
         # the missing rate: that would under-reserve and admit an overspend.
-        return (values, model) if _complete_price(values) else (
+        return (values, model) if (
+                (allow_partial and isinstance(values, dict))
+                or _complete_price(values)) else (
             None, str(model or "unknown"))
     for known, values in table.items():
         if model and str(model).startswith(str(known)):
-            return (values, known) if _complete_price(values) else (
+            return (values, known) if (
+                (allow_partial and isinstance(values, dict))
+                or _complete_price(values)) else (
                 None, known)
     return None, str(model or "unknown")
 
@@ -990,40 +1026,31 @@ class LiveCostGuard:
         reasoning = _num(usage, ("reasoning_tokens",))
         try:
             actual_cost = float(actual_cost)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             actual_cost = None
-        if actual_cost is not None and (not math.isfinite(actual_cost) or actual_cost < 0):
+        if not _valid_rate(actual_cost):
             actual_cost = None
-        if not (inp or cache or out or reasoning) and actual_cost is None:
+        incomplete = bool(usage.get("incomplete"))
+        if not (inp or cache or out or reasoning or incomplete) and actual_cost is None:
             return False
         self.events += 1
         self.observable = True
-        if self.limit is not None and not self.prior_known:
-            self.cost_known = False
-            self.exceeded = True
-            self.reason = ("prior spend is unknown; the whole-job ceiling "
-                           "cannot be enforced")
-            return True
         table = self.prices if price_override is None else price_override
-        prices, _resolved = _prices_for(model or self.model, table)
+        rates, _ = _prices_for(model or self.model, table, allow_partial=True)
         if actual_cost is not None:
-            self.observed_usd += actual_cost
-        elif prices:
-            self.observed_usd += (
-                inp * float(prices.get("miss") or 0.0)
-                + cache * float(prices.get("hit") or 0.0)
-                + out * float(prices.get("out") or 0.0)
-                + reasoning * float(prices.get("reasoning", prices["out"]) or 0.0)
-            ) / 1000000.0
+            subtotal, known = actual_cost, True
         else:
-            self.cost_known = False
-            if self.limit is not None:
-                # Observable usage that cannot be priced cannot be proven
-                # under the ceiling; stop rather than silently count $0.
-                self.exceeded = True
-                self.reason = ("live usage is observable but the model has no "
-                               "local price; cannot enforce the ceiling")
-                return True
+            subtotal, known = _price_usage(rates, inp, cache, out, reasoning)
+            known = known and not incomplete
+        if math.isfinite(self.observed_usd + subtotal):
+            self.observed_usd += subtotal
+        else:
+            known = False
+        self.cost_known = self.cost_known and self.prior_known and known
+        if self.limit is not None and not self.cost_known:
+            self.exceeded = True
+            self.reason = "some live or prior usage could not be priced"
+            return True
         if self.limit is not None and self.projected_usd() > self.limit + 1e-9:
             self.exceeded = True
             self.reason = (
@@ -1047,10 +1074,12 @@ def _num(container, names):
         value = container.get(name)
         if isinstance(value, bool):
             continue
-        if isinstance(value, (int, float)):
-            total += int(value)
-        elif isinstance(value, str) and value.strip().isdigit():
-            total += int(value.strip())
+        if isinstance(value, (int, float)) or (
+                isinstance(value, str) and value.strip().isdigit()):
+            try:
+                total += max(0, int(value))
+            except (ValueError, OverflowError):
+                continue
     return total
 
 
