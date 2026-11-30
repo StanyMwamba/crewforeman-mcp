@@ -5954,7 +5954,7 @@ def _running_cost(executions):
     total = 0.0
     known = True
     for execution in executions or []:
-        cost = (execution or {}).get("estimated_cost_usd")
+        cost = (execution or {}).get("estimated_cost_usd", (execution or {}).get("cost"))
         if cost is None:
             known = False
         else:
@@ -12377,6 +12377,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     except (TypeError, ValueError):
                         prior_known = False
             if seen_prior:
+                source_run = args.get("_source_run_id")
+                if source_run:
+                    source_cost = cost_ledger.snapshot(source_run, limit=job_budget.max_cost_usd)
+                    prior_spent = max(prior_spent, float(source_cost.get("committed") or 0.0))
+                    prior_known = prior_known and bool(source_cost.get("cost_known", True))
                 if prior_known:
                     run["reused_cost_usd"] = prior_spent
                 cost_ledger.record_committed(
@@ -12612,6 +12617,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             except MixedJobUnsplittable as exc:
                 message = str(exc)
                 run.update(status="error", seconds=0, error=message)
+                _cost_release(run, cost_ledger, "builder", job_budget,
+                              reservation_id=(admission or {}).get("reservation", {}).get("id"))
                 path = save_run(run, cfg)
                 _finalize_work(run, cfg)
                 raise RuntimeError(message + _saved_note(run, path))
@@ -12619,6 +12626,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 message = str(builder.get("error") or "builder quota blocked")
                 run.update(status="error", seconds=0, error=message,
                            stop_reason="quota")
+                _cost_release(run, cost_ledger, "builder", job_budget,
+                              reservation_id=(admission or {}).get("reservation", {}).get("id"))
                 path = save_run(run, cfg)
                 _finalize_work(run, cfg)
                 raise RuntimeError(message + _saved_note(run, path))
@@ -15151,6 +15160,17 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 if _preflight_remaining is not None:
                     _preflight_cap = min(_preflight_cap,
                                          float(_preflight_remaining))
+                target_worker = _single_worker_for_target(spec, 1)
+                estimate = (_worker_phase_estimate(
+                    cfg, [target_worker], 1, _preflight_cap, "reviewer-preflight")
+                            if target_worker else None)
+                ready_admission = _cost_admit(
+                    run, cfg, cost_ledger, "reviewer-preflight", 1,
+                    _preflight_cap, job_budget, estimate=estimate)
+                if ready_admission and ready_admission.get("error"):
+                    return {"status": "error", "stop_reason": "budget",
+                            "error": ready_admission["error"], "answer": None}
+                ready_id = (ready_admission or {}).get("reservation", {}).get("id")
                 try:
                     result = _execute_once(
                         cfg, workspace,
@@ -15170,8 +15190,14 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         contributor_ok=job_contributor_ok,
                         whole_job_limit=job_budget.max_seconds)
                 except BaseException:
+                    if ready_id:
+                        _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
+                                      reservation_id=ready_id)
                     raise
                 reviewer_executions.append(result)
+                if ready_id:
+                    _cost_settle(run, cost_ledger, "reviewer-preflight", result, job_budget,
+                                 operation_id=ready_id)
                 used_logs.update(result.get("session_logs") or [])
                 return result
 
