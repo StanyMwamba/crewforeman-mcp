@@ -96,6 +96,18 @@ class WorkerBoundaries(unittest.TestCase):
                                      builder_cost_floor=9.5)
             self.assertEqual(allowed["estimate"], 0.5)
 
+    def test_daily_budget_retains_projected_builder_spend_for_other_jobs(self):
+        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            ledger.reserve("first", "builder", 4, daily_limit=10)
+            ledger.reserve("first", "builder-retry", 1, daily_limit=10,
+                           builder_cost_floor=7)
+            self.assertEqual(ledger.snapshot("first")["reserved"], 8)
+            with self.assertRaises(BudgetExceeded):
+                ledger.reserve("second", "builder", 2.5, daily_limit=10)
+
     def test_committed_settlement_survives_snapshot_error(self):
         from deepseek_mcp.budget import CostLedger
 

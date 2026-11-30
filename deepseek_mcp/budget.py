@@ -446,8 +446,8 @@ class CostLedger:
             now_ts = float(now)
         day = _today(now if now is not None else now_ts)
         lease = self.ttl if ttl is None else max(1, int(ttl))
-        base_spent = _call_spent(spent_today, now)
         with self._locked():
+            base_spent = _call_spent(spent_today, now) if daily_limit is not None else 0.0
             data = self.load()
             reservations = self._active(data.get("reservations") or {},
                                         now_ts)
@@ -471,6 +471,10 @@ class CostLedger:
             builder_reserved = sum(float(item.get("estimate") or 0.0)
                                    for item in builder_reservations)
             builder_adjustment = max(0.0, (builder_cost_floor or 0.0) - builder_reserved)
+            if builder_adjustment and builder_reservations:
+                builder = builder_reservations[0]
+                builder["estimate"] = round(float(builder.get("estimate") or 0.0)
+                                            + builder_adjustment, 6)
             run_reserved += builder_adjustment
             run_committed = sum(
                 float(item.get("actual") or 0.0)
@@ -582,7 +586,7 @@ class CostLedger:
             self._write(data)
             return dict(entry)
 
-    def mark_reflected(self, run_id, total=None, now=None):
+    def mark_reflected(self, run_id, total=None, now=None, append_spend=None):
         """Mark committed rows whose cost reached the spend ledger.
 
         ``total`` is the run's recorded cost at this save. Only rows covered by
@@ -594,6 +598,8 @@ class CostLedger:
         try:
             with self._locked():
                 data = self.load()
+                if append_spend is not None and not append_spend():
+                    return 0
                 committed = data.get("committed") or {}
                 rows = [item for item in committed.values()
                         if str(item.get("run_id")) == run_id]
