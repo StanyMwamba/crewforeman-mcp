@@ -1470,13 +1470,12 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                 if live_usage_cb is not None:
                     try:
                         live_parsed = parsed
-                        if saw_usage:
+                        if kind == "step_finish":
                             live_parsed = dict(parsed, usage={
-                                "input_tokens": tokens["input"],
-                                "cache_read_tokens": tokens["cache_read"],
-                                "cache_write_input_tokens": tokens[
-                                    "cache_write"],
-                                "output_tokens": tokens["output"]})
+                                "input_tokens": _as_int(step_tokens.get("input")),
+                                "cache_read_tokens": _as_int(step_tokens.get("cache_read")),
+                                "cache_write_input_tokens": _as_int(step_tokens.get("cache_write")),
+                                "output_tokens": _as_int(step_tokens.get("output"))})
                         live_stop = live_usage_cb(
                             raw if isinstance(raw, dict) else line,
                             live_parsed)

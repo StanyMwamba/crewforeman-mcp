@@ -261,6 +261,19 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn("verysecretvalue", text)
         self.assertNotIn("sk-" "verysecret", text)
 
+    def test_budget_stop_delivered_during_close_overrides_failed_write(self):
+        client = transport.SdkClient("unused", ".", env={})
+
+        def close():
+            client._budget_stop_reason = "budget"
+
+        with mock.patch.object(client, "start"), mock.patch.object(client, "initialize"), \
+                mock.patch.object(client, "prompt", side_effect=transport.SdkUnavailable), \
+                mock.patch.object(client, "close", side_effect=close):
+            with self.assertRaises(transport.BudgetStopped) as caught:
+                client.run("test")
+        self.assertIsNone(transport.fallback_reason(caught.exception))
+
     def test_budget_stop_during_rpc_write_does_not_request_fallback(self):
         client = transport.SdkClient("unused", ".", env={})
 

@@ -601,6 +601,22 @@ class MimoWorkerCase(unittest.TestCase):
 
     # -- execute() -------------------------------------------------------
 
+    def test_live_usage_reports_each_step_once(self):
+        events = []
+
+        def observe(_event, parsed):
+            if parsed.get("usage"):
+                events.append(parsed)
+
+        result = mimo_worker.execute(
+            self.cfg(), self.workspace, "build something", timeout=15,
+            live_usage_cb=observe)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([event["kind"] for event in events],
+                         ["step_finish", "step_finish"])
+        self.assertEqual(sum(event["usage"]["input_tokens"] for event in events),
+                         result["tokens_in"])
+
     def test_execute_preserves_budget_stop_reason(self):
         result = mimo_worker.execute(
             self.cfg(), self.workspace, "build something", timeout=15,
