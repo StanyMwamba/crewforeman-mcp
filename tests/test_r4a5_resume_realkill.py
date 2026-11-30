@@ -400,7 +400,16 @@ class RealKillResumeCase(unittest.TestCase):
             with open(os.path.join(checkout_root, "wrote.txt"),
                       encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), "unmerged-edit\n")
-            record, _ = self._run_record(run["id"])
+            deadline = time.monotonic() + 5
+            while True:
+                record, _ = self._run_record(run["id"])
+                if any(str(entry.get("pid")) == str(retry_pid)
+                       for entry in record.get("vendor_pids") or []
+                       if isinstance(entry, dict)):
+                    break
+                if time.monotonic() >= deadline:
+                    self.fail("retry PID was not recorded before resume")
+                time.sleep(0.05)
             retry_entry = record["worker_checkouts"]["w0"]
             retry_root = os.path.expanduser(str(retry_entry["root"]))
             self.assertNotEqual(os.path.realpath(checkout_root), os.path.realpath(retry_root))

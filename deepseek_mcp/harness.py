@@ -8600,7 +8600,7 @@ def _load_workspace_slices(workspace):
     return []
 
 
-def _default_slice_planner(cfg, workspace, task, workers, exec_kwargs):
+def _default_slice_planner(cfg, workspace, task, workers, exec_kwargs, usage_sink=None):
     """One cheap planning call that returns PLAN.json-shaped text."""
     prompt = (
         "You are planning a parallel build with %d vendor workers.\n"
@@ -8619,6 +8619,10 @@ def _default_slice_planner(cfg, workspace, task, workers, exec_kwargs):
         model_spec=exec_kwargs.get("model_spec"),
         contributor_ok=exec_kwargs.get("contributor_ok"),
         role="builder")
+    if usage_sink is not None and isinstance(res, dict):
+        usage = _probe_usage_entry("slice-planner", real_vendor_of(res), res)
+        if usage is not None:
+            usage_sink.append(usage)
     return (res or {}).get("answer") or ""
 
 
@@ -8645,7 +8649,8 @@ def _resolve_partition(cfg, workspace, task, workers, run, slices, exec_kwargs):
     planner = (exec_kwargs or {}).pop("slice_planner", None)
     if planner is None:
         planner = (lambda: _default_slice_planner(
-            cfg, workspace, task, workers, exec_kwargs or {}))
+            cfg, workspace, task, workers, exec_kwargs or {},
+            usage_sink=run.setdefault("mixed_setup_usage", [])))
     try:
         planned = _parse_plan_slices(planner())
     except Exception as exc:
@@ -10314,6 +10319,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         usage_sink=probe_usage,
         contributor_ok=exec_kwargs.get("contributor_ok"))
     if quota_error:
+        run.setdefault("mixed_setup_usage", []).extend(probe_usage)
         reg = VendorProcessRegistry()
         for idx, w in enumerate(workers):
             key = "w%d" % idx
@@ -12376,12 +12382,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         prior_spent += _as_cost(cost)
                     except (TypeError, ValueError):
                         prior_known = False
+            source_run = args.get("_source_run_id")
+            if source_run:
+                source_cost = cost_ledger.snapshot(source_run, limit=job_budget.max_cost_usd)
+                prior_spent = max(prior_spent, float(source_cost.get("committed") or 0.0))
+                prior_known = prior_known and bool(source_cost.get("cost_known", True))
+                seen_prior = seen_prior or prior_spent > 0 or not prior_known
             if seen_prior:
-                source_run = args.get("_source_run_id")
-                if source_run:
-                    source_cost = cost_ledger.snapshot(source_run, limit=job_budget.max_cost_usd)
-                    prior_spent = max(prior_spent, float(source_cost.get("committed") or 0.0))
-                    prior_known = prior_known and bool(source_cost.get("cost_known", True))
                 if prior_known:
                     run["reused_cost_usd"] = prior_spent
                 cost_ledger.record_committed(
@@ -12617,8 +12624,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             except MixedJobUnsplittable as exc:
                 message = str(exc)
                 run.update(status="error", seconds=0, error=message)
-                _cost_release(run, cost_ledger, "builder", job_budget,
-                              reservation_id=(admission or {}).get("reservation", {}).get("id"))
+                _builder_reservation = (admission or {}).get("reservation", {}).get("id")
+                setup_usage = run.pop("mixed_setup_usage", [])
+                if setup_usage:
+                    setup_cost, setup_known = _running_cost(setup_usage)
+                    accounting = {"estimated_cost_usd": setup_cost if setup_known else None,
+                                  "cost_known": setup_known}
+                    run.update(accounting)
+                    _cost_settle(run, cost_ledger, "builder", accounting, job_budget,
+                                 operation_id=_builder_reservation)
+                elif _builder_reservation:
+                    _cost_release(run, cost_ledger, "builder", job_budget,
+                                  reservation_id=_builder_reservation)
                 path = save_run(run, cfg)
                 _finalize_work(run, cfg)
                 raise RuntimeError(message + _saved_note(run, path))
@@ -12626,8 +12643,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 message = str(builder.get("error") or "builder quota blocked")
                 run.update(status="error", seconds=0, error=message,
                            stop_reason="quota")
-                _cost_release(run, cost_ledger, "builder", job_budget,
-                              reservation_id=(admission or {}).get("reservation", {}).get("id"))
+                _builder_reservation = (admission or {}).get("reservation", {}).get("id")
+                setup_usage = run.pop("mixed_setup_usage", [])
+                if setup_usage:
+                    setup_cost, setup_known = _running_cost(setup_usage)
+                    accounting = {"estimated_cost_usd": setup_cost if setup_known else None,
+                                  "cost_known": setup_known}
+                    run.update(accounting)
+                    _cost_settle(run, cost_ledger, "builder", accounting, job_budget,
+                                 operation_id=_builder_reservation)
+                elif _builder_reservation:
+                    _cost_release(run, cost_ledger, "builder", job_budget,
+                                  reservation_id=_builder_reservation)
                 path = save_run(run, cfg)
                 _finalize_work(run, cfg)
                 raise RuntimeError(message + _saved_note(run, path))
@@ -15196,8 +15223,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     raise
                 reviewer_executions.append(result)
                 if ready_id:
-                    _cost_settle(run, cost_ledger, "reviewer-preflight", result, job_budget,
-                                 operation_id=ready_id)
+                    if result.get("stop_reason") == "launch_error":
+                        _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
+                                      reservation_id=ready_id)
+                    else:
+                        _cost_settle(run, cost_ledger, "reviewer-preflight", result, job_budget,
+                                     operation_id=ready_id)
                 used_logs.update(result.get("session_logs") or [])
                 return result
 
