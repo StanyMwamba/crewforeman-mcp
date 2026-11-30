@@ -6284,6 +6284,27 @@ def _worker_price_table(cfg, vendor, model):
     return str(known or model), {str(known or model): resolved}
 
 
+def _worker_usage_observer(cfg, guard, target, vendor=None):
+    """Meter one worker against a guard using the model that emitted usage."""
+    if guard is None:
+        return None
+    vendor = vendor or _prompt_vendor_for_target(cfg, target)
+    target_model = _spec_field(target, "model") or getattr(cfg, "dsh_model", None)
+
+    def observe(event, parsed):
+        usage = _usage_from_pair(event, parsed)
+        if usage:
+            model = _model_from_pair(event, parsed) or target_model
+            priced_model, prices = _worker_price_table(cfg, vendor, model)
+            if guard.observe(usage, priced_model, prices=prices):
+                return "budget"
+        if guard.exceeded:
+            return "budget"
+        return None
+
+    return observe
+
+
 def _mixed_builder_estimate(cfg, workers, agents, seconds):
     """Summed builder estimate across mixed workers (each its own pricing).
 
@@ -10671,23 +10692,11 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         cost_ceiling = kw.pop("cost_ceiling_usd", None)
         cost_budget = kw.pop("job_budget", None)
         kw.pop("initial_builder_estimates", None)
-        # Meter THIS worker's normalized usage events with its own
-        # vendor pricing (MiMo/Muse/dsh tables, Codex subscription):
-        # the outer live callback still guards the whole-job ceiling
-        # with the full reserve, while this guard stops a worker whose
-        # own observed spend alone blows the ceiling.
-        worker_guard = None
-        guard_model = None
-        try:
-            if cost_ceiling is not None:
-                _wv = _mixed_worker_vendor(w)
-                guard_model, _gtable = _worker_price_table(
-                    cfg, _wv, _spec_field(target, "model"))
-                worker_guard = budget_mod.LiveCostGuard(
-                    limit=cost_ceiling, reserved=0.0, model=guard_model,
-                    prices=_gtable)
-        except Exception:
-            worker_guard = None
+        worker_guard = kw.pop("mixed_live_guard", None)
+        if worker_guard is None and cost_ceiling is not None:
+            worker_guard = budget_mod.LiveCostGuard(limit=cost_ceiling)
+        worker_usage = _worker_usage_observer(
+            cfg, worker_guard, target, vendor=_mixed_worker_vendor(w))
         kw["label"] = "builder-%s" % (w.get("provider") or w.get("vendor") or idx)
         kw["cancel_check"] = _wrapped_cc
         kw["model_spec"] = target
@@ -10747,28 +10756,10 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             # persist would lose the only resumable handle: a newly
             # observed session bypasses the throttle immediately.
             _publish_live(force=new_session)
-            # Per-worker live cost meter: price this worker's own
-            # normalized usage events with its own vendor pricing.  A
-            # truthy return stops the worker ("budget").
-            if worker_guard is not None:
-                try:
-                    for _src in (event, parsed):
-                        if not isinstance(_src, dict):
-                            continue
-                        _wu = _usage_from_event(_src)
-                        if not _wu:
-                            continue
-                        if worker_guard.observe(_wu, guard_model):
-                            try:
-                                reg._workers[_key][
-                                    "budget_stopped"] = True
-                            except Exception:
-                                pass
-                            _publish_live(force=True)
-                            return "budget"
-                        break
-                except Exception:
-                    pass
+            if worker_usage is not None and worker_usage(event, parsed):
+                reg._workers[_key]["budget_stopped"] = True
+                _publish_live(force=True)
+                return "budget"
             if _base is not None:
                 return _base(event, parsed)
             return None
@@ -12595,16 +12586,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 prior_known=(admission or {}).get("prior_known", True),
                 model=guard_model, prices=guard_prices)
 
-            def live_cb(event, parsed, _guard=live_guard):
-                usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                if not usage:
-                    return None
-                usage_model = _model_from_pair(event, parsed)
-                if task_vendor == "codex":
-                    usage_model = guard_model
-                if _guard.observe(usage, usage_model):
-                    return "budget"
-                return None
+            live_cb = _worker_usage_observer(cfg, live_guard, builder_target)
         _exec_kwargs = dict(
             limit=job_budget.phase_limit(limit),
             progress_cb=progress_cb, label="builder",
@@ -12643,6 +12625,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             # passed to the adapters).
             _exec_kwargs["cost_ledger"] = cost_ledger
             _exec_kwargs["cost_ceiling_usd"] = job_budget.max_cost_usd
+            _exec_kwargs["mixed_live_guard"] = live_guard
+            _exec_kwargs["live_usage_cb"] = None
             _exec_kwargs["job_budget"] = job_budget
             _exec_kwargs["initial_builder_estimates"] = (
                 (_mixed_estimate or {}).get("basis", {}).get("mixed_workers"))
@@ -12911,15 +12895,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 prior_known=_retry_known,
                                 model=getattr(cfg, "dsh_model", None))
 
-                            def retry_live_cb(event, parsed,
-                                              _guard=retry_guard):
-                                usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                                if not usage:
-                                    return None
-                                if _guard.observe(usage,
-                                                  _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                                    return "budget"
-                                return None
+                            retry_live_cb = _worker_usage_observer(
+                                cfg, retry_guard, crosscheck_crew_target or builder_target)
                         retried = _execute_once(
                             cfg, workspace, task, limit=retry_limit,
                             progress_cb=progress_cb, label="builder retry",
@@ -13013,13 +12990,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         prior_known=nudge_known,
                         model=getattr(cfg, "dsh_model", None))
 
-                    def nudge_live_cb(event, parsed, _guard=nudge_live):
-                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                        if not usage:
-                            return None
-                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                            return "budget"
-                        return None
+                    nudge_live_cb = _worker_usage_observer(
+                        cfg, nudge_live, crosscheck_crew_target or builder_target)
                 else:
                     nudge_live_cb = None
                 nudged = _execute_once(
@@ -13120,15 +13092,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         except Exception:
                             backup_live = None
 
-                    def backup_cb(event, parsed, _guard=backup_live):
-                        if _guard is None:
-                            return None
-                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                        if not usage:
-                            return None
-                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                            return "budget"
-                        return None
+                    backup_cb = _worker_usage_observer(
+                        cfg, backup_live, backup_target)
 
                     backup_exec = _execute_once(
                         cfg, workspace, task,
@@ -13519,13 +13484,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     prior_known=_rescue_known,
                     model=getattr(cfg, "dsh_model", None))
 
-                def rescue_live_cb(event, parsed, _guard=rescue_guard):
-                    usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                    if not usage:
-                        return None
-                    if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                        return "budget"
-                    return None
+                rescue_live_cb = _worker_usage_observer(
+                    cfg, rescue_guard, crosscheck_crew_target or builder_target)
             finisher = _execute_once(
                 cfg, workspace, finisher_task, limit=rescue_limit,
                 progress_cb=progress_cb, label="finisher", exclude_logs=used_logs,
@@ -13879,13 +13839,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         prior_known=_wave_known,
                         model=getattr(cfg, "dsh_model", None))
 
-                    def wave_live_cb(event, parsed, _guard=wave_guard):
-                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                        if not usage:
-                            return None
-                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                            return "budget"
-                        return None
+                    wave_live_cb = _worker_usage_observer(
+                        cfg, wave_guard, builder_target)
                 extra = _execute_once(
                     cfg, workspace, extra_task, limit=extra_limit,
                     progress_cb=progress_cb, label="wave %d builder" % wave_number,
@@ -14235,13 +14190,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         prior_known=_rev_known,
                         model=getattr(cfg, "dsh_model", None))
 
-                    def rev_live_cb(event, parsed, _guard=rev_guard):
-                        usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                        if not usage:
-                            return None
-                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                            return "budget"
-                        return None
+                    rev_live_cb = _worker_usage_observer(
+                        cfg, rev_guard, crosscheck_crew_target or builder_target)
                 if checkpoint:
                     try:
                         checkpoint.begin("gate")
@@ -17172,13 +17122,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     prior_known=_rev_known,
                     model=getattr(cfg, "dsh_model", None))
 
-                def revision_live_cb(event, parsed, _guard=revision_guard):
-                    usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
-                    if not usage:
-                        return None
-                    if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
-                        return "budget"
-                    return None
+                revision_live_cb = _worker_usage_observer(
+                    cfg, revision_guard, builder_target)
             # R3: capture the tree *before* the revision writes, so the next
             # review's connector diff is exactly what this revision changed.
             # Capturing after it made the next diff empty and discarded the

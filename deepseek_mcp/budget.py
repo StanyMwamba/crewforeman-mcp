@@ -965,15 +965,15 @@ class LiveCostGuard:
         remaining = max(0.0, self.reserved - self.observed_usd)
         return self.prior_committed + self.observed_usd + remaining
 
-    def observe(self, usage, model=None):
-        """Add one usage event; return True when the next boundary must stop."""
+    def observe(self, usage, model=None, prices=None):
+        """Add a usage event using its own price table when supplied."""
         lock = self.__dict__.get("_lock")
         if lock is None:
-            return self._observe_inner(usage, model)
+            return self._observe_inner(usage, model, prices)
         with lock:
-            return self._observe_inner(usage, model)
+            return self._observe_inner(usage, model, prices)
 
-    def _observe_inner(self, usage, model=None):
+    def _observe_inner(self, usage, model=None, price_override=None):
         """Add one usage event; return True when the next boundary must stop."""
         if not isinstance(usage, dict):
             return False
@@ -994,7 +994,8 @@ class LiveCostGuard:
             self.reason = ("prior spend is unknown; the whole-job ceiling "
                            "cannot be enforced")
             return True
-        prices, _resolved = _prices_for(model or self.model, self.prices)
+        table = self.prices if price_override is None else price_override
+        prices, _resolved = _prices_for(model or self.model, table)
         if prices:
             self.observed_usd += (
                 inp * float(prices.get("miss") or 0.0)

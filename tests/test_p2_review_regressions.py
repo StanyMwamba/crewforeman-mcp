@@ -470,6 +470,17 @@ class SettleIdempotencyTests(Base):
 
 
 class WholeJobLiveGuardTests(Base):
+    def test_mixed_workers_share_meter_at_their_own_prices(self):
+        cfg = load_config(config_path=self.root / "config.json", env={})
+        guard = budget.LiveCostGuard(limit=1.0)
+        dsh = harness._worker_usage_observer(
+            cfg, guard, {"model": "deepseek-flash"}, vendor="dsh")
+        mimo = harness._worker_usage_observer(
+            cfg, guard, {"model": "mimo-v2.6-pro"}, vendor="mimo")
+        self.assertIsNone(dsh({"usage": {"input_tokens": 4_000_000}}, {}))
+        self.assertEqual(mimo({"usage": {"input_tokens": 1_380_000}}, {}), "budget")
+        self.assertAlmostEqual(guard.observed_usd, 1.2003, places=6)
+
     TINY = {"inputTokens": 10, "completion_tokens": 1}
 
     def test_prior_committed_spend_is_enforced(self):
