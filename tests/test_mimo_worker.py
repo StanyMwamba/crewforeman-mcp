@@ -800,11 +800,12 @@ class MimoWorkerCase(unittest.TestCase):
     def test_execute_cfg_price_override(self):
         self.setenv(FAKE_MIMO_MODE="no_cost")
         result = mimo_worker.execute(
-            self.cfg(mimo_prices={"other/vendor-9000": {
-                "input": 1.0, "cache_hit": 0.5, "output": 2.0}}),
+            self.cfg(mimo_prices={"other:vendor-9000": {
+                "input": 1.0, "cache_hit": 0.5, "output": 2.0,
+                "reasoning": 0.5}}),
             self.workspace, "priced", model="other/vendor-9000", timeout=15)
         self.assertTrue(result["cost_known"])
-        expected = round((60 * 1.0 + 30 * 0.5 + 45 * 2.0) / 1e6, 6)
+        expected = round((60 * 1.0 + 30 * 0.5 + 45 * 2.0 + 15 * 0.5) / 1e6, 6)
         self.assertEqual(result["estimated_cost_usd"], expected)
         self.assertEqual(result["cost_source"], "price_table")
         self.assert_cost_invariant(result)

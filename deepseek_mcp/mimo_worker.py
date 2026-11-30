@@ -1127,28 +1127,41 @@ def _price_table(cfg):
 
 def _model_prices(prices, model):
     name = str(model or "")
-    for key in (name, name.split("/")[-1], name.split(":")[-1]):
-        if not key:
-            continue
+    qualified = name.replace(":", "/")
+    bare = qualified.rsplit("/", 1)[-1]
+    for key in (name, qualified, qualified.replace("/", ":"), bare):
         entry = prices.get(key)
-        if isinstance(entry, dict):
+        if key and isinstance(entry, dict):
             return entry
     return None
 
 
-def _estimate_cost(entry, tokens_in, cache_read, tokens_out):
-    """Return ``(cost, known)``; unknown prices must never yield 0.0."""
+def _cost_rates(entry):
     if not isinstance(entry, dict):
-        return None, False
+        return None
     try:
-        input_price = float(entry.get("input"))
-        output_price = float(entry.get("output"))
-        cache_raw = entry.get("cache_hit", input_price)
-        cache_price = float(input_price if cache_raw is None else cache_raw)
+        input_rate = float(entry.get("input"))
+        output_rate = float(entry.get("output"))
+        cache_rate = entry.get("cache_hit")
+        reasoning_rate = entry.get("reasoning", entry.get("reasoning_out"))
+        rates = {
+            "miss": input_rate,
+            "hit": input_rate if cache_rate is None else float(cache_rate),
+            "out": output_rate,
+            "reasoning": output_rate if reasoning_rate is None else float(reasoning_rate),
+        }
     except (TypeError, ValueError):
+        return None
+    return rates
+
+
+def _estimate_cost(entry, tokens_in, cache_read, tokens_out, reasoning=0):
+    """Return ``(cost, known)``; unknown prices must never yield 0.0."""
+    rates = _cost_rates(entry)
+    if rates is None:
         return None, False
-    cost = (tokens_in * input_price + cache_read * cache_price
-            + tokens_out * output_price) / 1000000.0
+    cost = (tokens_in * rates["miss"] + cache_read * rates["hit"]
+            + tokens_out * rates["out"] + reasoning * rates["reasoning"]) / 1000000.0
     return round(cost, 6), True
 
 
@@ -1479,8 +1492,8 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                                 "input_tokens": _as_int(step_tokens.get("input")),
                                 "cache_read_tokens": _as_int(step_tokens.get("cache_read")),
                                 "cache_write_input_tokens": _as_int(step_tokens.get("cache_write")),
-                                "output_tokens": (_as_int(step_tokens.get("output"))
-                                                  + _as_int(step_tokens.get("reasoning")))})
+                                "output_tokens": _as_int(step_tokens.get("output")),
+                                "reasoning_tokens": _as_int(step_tokens.get("reasoning"))})
                         live_stop = live_usage_cb(
                             raw if isinstance(raw, dict) else line,
                             live_parsed)
@@ -1670,12 +1683,11 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         remaining = (unreported_usage or {}) if vendor_cost_steps else tokens
         subtotal = float(vendor_cost)
         cost_known = True
-        output = remaining.get("output", 0) + remaining.get("reasoning", 0)
-        if remaining.get("input") or remaining.get("cache_read") or output:
+        if any(remaining.get(key) for key in ("input", "cache_read", "output", "reasoning")):
             estimated, cost_known = _estimate_cost(
                 _model_prices(_price_table(cfg), model),
                 remaining.get("input", 0), remaining.get("cache_read", 0),
-                output)
+                remaining.get("output", 0), remaining.get("reasoning", 0))
             if cost_known:
                 subtotal += estimated
         subtotal = round(subtotal, 6)
