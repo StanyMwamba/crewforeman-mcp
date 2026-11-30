@@ -3073,9 +3073,8 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
         except Exception:
             parsed = None
         try:
-            raw_usage = _usage_from_event(event)
+            raw_usage = transport_mod._extract_usage(event)
             if raw_usage:
-                raw_usage = dict(raw_usage)
                 if raw_usage.get("input_tokens") is not None:
                     raw_usage["input_tokens"] = max(
                         raw_usage["input_tokens"]
@@ -6420,11 +6419,11 @@ def _worker_phase_estimate(cfg, workers, agents, seconds, phase):
             model = (_cfg_value(cfg, "dsh_model", "")
                      or _cfg_value(cfg, "model", "")
                      or model_policy.DEFAULT_MODEL)
-        _gmodel, table = _worker_price_table(cfg, vendor, model)
-        prices = None
-        for row in table.values():
-            prices = row
-            break
+        if vendor == "dsh" and phase.startswith("reviewer"):
+            prices, _ = _prices_for(model, _reviewer_price_table(cfg))
+        else:
+            _gmodel, table = _worker_price_table(cfg, vendor, model)
+            prices = next(iter(table.values()), None)
         if vendor == "codex":
             part = {"cost_usd": 0.0, "cost_known": True, "model": model,
                     "phase": phase, "agents": wagents,
@@ -6473,13 +6472,13 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
     has_ceiling = (job_budget.max_cost_usd is not None
                    or daily_limit is not None)
     if estimate is None:
+        model = (model or getattr(cfg, "dsh_model", None)
+                 or getattr(cfg, "model", None))
+        if prices is None and phase.startswith("reviewer"):
+            prices, _ = _prices_for(model, _reviewer_price_table(cfg))
         estimate = budget_mod.estimate_phase_cost(
-            model if model is not None else (
-                getattr(cfg, "dsh_model", None)
-                or getattr(cfg, "model", None)),
-            phase, agents, seconds,
-            prices=({model: prices} if (
-                model is not None and prices is not None) else None))
+            model, phase, agents, seconds,
+            prices={model: prices} if prices is not None else None)
     if ledger is None:
         if has_ceiling:
             return {"error": "cost ledger unavailable; refusing a paid phase "
@@ -6558,6 +6557,18 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
             "prior_committed": prior_committed, "prior_known": prior_known}
 
 
+def _worker_started(execution):
+    """Distinguish a stopped paid process from a rejected worker launch."""
+    if not isinstance(execution, dict):
+        return False
+    if execution.get("stop_reason") in ("launch_error", "sandbox_unavailable"):
+        return False
+    return (execution.get("status") != "error"
+            or execution.get("exit_code") is not None
+            or execution.get("stop_reason") == "budget"
+            or bool(execution.get("transport_session_id")))
+
+
 def _settle_or_release_retry(run, ledger, phase, admission, execution,
                              job_budget, operation_id=None):
     """Settle or release one mixed retry reservation explicitly.
@@ -6572,8 +6583,7 @@ def _settle_or_release_retry(run, ledger, phase, admission, execution,
             return None
         if isinstance(admission, dict) and admission.get("error"):
             return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
-        if operation_id and isinstance(execution, dict) and (
-                execution.get("status") != "error" or execution.get("exit_code") is not None):
+        if operation_id and _worker_started(execution):
             try:
                 return _cost_settle(run, ledger, phase, execution,
                                     job_budget,
@@ -8847,7 +8857,8 @@ class VendorProcessRegistry:
         return [k for k, w in self._workers.items()
                 if w["status"] not in ("failed", "cancelled", "done")]
 
-    def record_usage(self, key, tokens_in=0, tokens_out=0, cost=None):
+    def record_usage(self, key, tokens_in=0, tokens_out=0, cost=None,
+                     cost_known=None, subtotal=None):
         """(e) Per-vendor usage/cost and limits recorded.
 
         A non-numeric cost (a subscription label such as Codex's
@@ -8857,19 +8868,21 @@ class VendorProcessRegistry:
         w = self._workers.get(str(key))
         if w is None:
             return
-        w["usage"]["tokens_in"] += int(tokens_in or 0)
-        w["usage"]["tokens_out"] += int(tokens_out or 0)
-        if cost is None:
-            w["usage"]["cost_known"] = False
-            return
-        try:
-            w["usage"]["estimated_cost_usd"] = (
-                float(w["usage"]["estimated_cost_usd"]) + float(cost))
-        except (TypeError, ValueError):
-            # Either side is a subscription label: keep a label (never a
-            # mix of label + dollars), preferring the incoming one.
-            w["usage"]["estimated_cost_usd"] = cost
-            w["usage"]["cost_known"] = True
+        usage = w["usage"]
+        usage["tokens_in"] += int(tokens_in or 0)
+        usage["tokens_out"] += int(tokens_out or 0)
+        usage["cost_known"] &= (cost is not None and cost_known is not False)
+        amount = cost if cost is not None else subtotal
+        priced = usage.get("priced_cost_subtotal_usd", 0.0)
+        if amount is not None:
+            priced += _as_cost(amount)
+        usage["priced_cost_subtotal_usd"] = round(priced, 6)
+        if not usage["cost_known"]:
+            usage["estimated_cost_usd"] = None
+        elif cost == "subscription":
+            usage["estimated_cost_usd"] = cost
+        else:
+            usage["estimated_cost_usd"] = usage["priced_cost_subtotal_usd"]
 
     def usage_totals(self):
         """(e) Per-vendor usage/cost + concurrency limits snapshot."""
@@ -10561,10 +10574,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         real = real_vendor_of(res)
         if real == "unknown":
             real = str(w.get("vendor") or "dsh")
-        # A launch failure (error with no exit code) executed NO vendor:
-        # it must never be reported or billed (3.15.1 I.3).
-        launched = not (str(res.get("status") or "") == "error"
-                        and res.get("exit_code") is None)
+        launched = _worker_started(res)
         if launched:
             # Every paid attempt is recorded up front (registry totals
             # are additive): a later write-verification failure or a
@@ -10577,7 +10587,9 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 pass
             reg.record_usage(key, tokens_in=res.get("tokens_in"),
                              tokens_out=res.get("tokens_out"),
-                             cost=res.get("estimated_cost_usd"))
+                             cost=res.get("estimated_cost_usd"),
+                             cost_known=res.get("cost_known"),
+                             subtotal=res.get("priced_cost_subtotal_usd"))
         # Verify the worker produced its OWN assignment BEFORE merging:
         # a worker that reports SUCCESS without producing fresh files in
         # its own private tree fails here (the sibling still merges; the
@@ -10846,6 +10858,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         if failures[idx] is None and results[idx] is not None and (
                 results[idx].get("status") != "error"):
             return
+        if (results[idx] or {}).get("stop_reason") == "budget":
+            return
         # Per-worker retry: a sibling failure reruns ONLY this worker's
         # slices once instead of failing the whole builder silently.
         if bool(base_cc(*()) if base_cc else False):
@@ -10982,8 +10996,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 settlement = _settle_or_release_retry(
                     run, _ledger, "builder-retry", _radm,
                     retry_result, _budget, operation_id=_reservation)
-                if isinstance(settlement, dict) and settlement.get("cost_known"):
-                    settled_retry_costs[idx] = _as_cost(settlement.get("actual") or 0)
+                if isinstance(settlement, dict) and settlement.get("actual") is not None:
+                    settled_retry_costs[idx] = _as_cost(settlement["actual"])
         except Exception:
             pass
 
@@ -11471,6 +11485,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             usage_rows.append(result)
     merged.update(_sum_executions(usage_rows))
     merged["usage_executions"] = usage_rows
+    if any(row.get("stop_reason") == "budget" for row in usage_rows):
+        merged["stop_reason"] = "budget"
     merged["errors"] = []
     for idx, w in enumerate(workers):
         if failures[idx] is not None:
@@ -11530,19 +11546,18 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         if not tot.get("executed"):
             continue
         v = tot["vendor"]
-        u = usage_by_vendor.setdefault(
-            v, {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0})
-        u["tokens_in"] += tot["usage"]["tokens_in"]
-        u["tokens_out"] += tot["usage"]["tokens_out"]
-        # Subscription-billed vendors report a cost label, not dollars:
-        # it is preserved in per_vendor, never summed or invented here.
-        try:
-            _cost = _as_cost(tot["usage"]["estimated_cost_usd"])
-        except (TypeError, ValueError):
-            _cost = None
-        if _cost is not None:
-            u["cost_usd"] = round(u["cost_usd"] + _cost, 6)
-            cost_by_vendor[v] = round(cost_by_vendor.get(v, 0.0) + _cost, 6)
+        u = usage_by_vendor.setdefault(v, {
+            "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
+            "cost_known": True, "priced_cost_subtotal_usd": 0.0,
+        })
+        usage = tot["usage"]
+        u["tokens_in"] += usage["tokens_in"]
+        u["tokens_out"] += usage["tokens_out"]
+        u["cost_known"] &= usage["cost_known"]
+        u["priced_cost_subtotal_usd"] = round(
+            u["priced_cost_subtotal_usd"] + usage.get("priced_cost_subtotal_usd", 0), 6)
+        u["cost_usd"] = u["priced_cost_subtotal_usd"] if u["cost_known"] else None
+        cost_by_vendor[v] = u["cost_usd"]
     run["usage_by_vendor"] = usage_by_vendor
     run["cost_by_vendor"] = cost_by_vendor
     return merged

@@ -298,6 +298,10 @@ class HarnessSdkWiringTests(unittest.TestCase):
 
             def run(self, *args, **kwargs):
                 captured["run"] = kwargs
+                kwargs["usage_observer"]({
+                    "data": {"usage": {"inputTokens": 10, "cacheReadTokens": 4,
+                                       "outputTokens": 7}},
+                }, {})
                 return {"answer": "ok", "events": [], "usage": {}}
 
             def close(self, timeout=None):
@@ -319,13 +323,17 @@ class HarnessSdkWiringTests(unittest.TestCase):
                                       FakeClient):
                 result = harness._sdk_execution(
                     cfg, Path(ws), "task", 5, None, "reviewer",
-                    policy, None, time.time(), 1.0, cancel_check=cancel)
+                    policy, None, time.time(), 1.0, cancel_check=cancel,
+                    live_usage_cb=lambda event, _parsed: captured.update(
+                        live_usage=harness._usage_from_event(event)))
 
         self.assertTrue(result["os_sandbox_wrapped"])
         self.assertEqual(captured["init"]["command"][0], "sandbox-exec")
         self.assertEqual(captured["init"]["command"][3:][-2:],
                          ["--profile", "sdk"])
         self.assertIs(captured["run"]["cancel_check"], cancel)
+        self.assertEqual(captured["live_usage"], {
+            "input_tokens": 6, "cache_read_tokens": 4, "output_tokens": 7})
 
 
 if __name__ == "__main__":
