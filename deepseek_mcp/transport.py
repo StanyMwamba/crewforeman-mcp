@@ -480,6 +480,8 @@ class SdkClient:
         if usage_observer is not None:
             self._usage_observer = usage_observer
         self._cancel_check = cancel_check
+        failure = None
+        prompt_started = False
         try:
             self.start()
             self.initialize(provider=provider, model=model,
@@ -489,18 +491,25 @@ class SdkClient:
                 self.resume(session_id, timeout=remaining())
             elif session_id:
                 self._session_id = str(session_id)
+            prompt_started = True
             self.prompt(task, timeout=remaining())
             result = self.wait(timeout=remaining())
-        except TransportError as exc:
-            if self._budget_stop_reason is not None and not isinstance(exc, BudgetStopped):
-                raise BudgetStopped("live usage crossed the SDK budget ceiling") from exc
-            raise
+        except (TransportError, OSError) as exc:
+            failure = exc
         finally:
-            self._cancel_check = previous_check
-            self._usage_observer = previous_observer
-            self.close()
+            try:
+                # Let the reader finish delivering any observed budget stop
+                # before checking the verdict or dropping the observer.
+                self.close()
+            finally:
+                self._cancel_check = previous_check
+                self._usage_observer = previous_observer
         if self._budget_stop_reason is not None:
-            raise BudgetStopped("live usage crossed the SDK budget ceiling")
+            raise BudgetStopped("live usage crossed the SDK budget ceiling") from failure
+        if failure is not None:
+            if prompt_started and fallback_reason(failure) is not None:
+                raise TransportError("SDK connection failed after prompt submission began") from failure
+            raise failure
         result["seconds"] = round(time.monotonic() - started, 3)
         result["transport"] = "sdk"
         return result
