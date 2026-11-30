@@ -1,18 +1,4 @@
-"""Round 4a-5 F1: resume restores the private checkout of a REAL killed run.
-
-Wave-2 cross-check finding F1 (Lead-I): ``test_r4a5_resume_checkout.py``
-interrupts via an in-process ``H._execute_once`` spy plus a test-written
-``"interrupted"`` status -- never an actual killed fake-CLI subprocess.
-This module closes that gap: a real 2-worker isolated dispatch runs the
-repo's fake-CLI machinery as genuine OS subprocesses, the test SIGKILLs
-the blocking worker's fake CLI mid-run, and the public
-``crewforeman_resume`` tool must restore that worker's private checkout
-with its unmerged edit intact and no ``checkout_data_loss``.
-
-Fails on pre-R4A5 code: the old dispatch persists no ``worker_checkouts``
-record, so the resume reseeds a fresh checkout and the edit is gone
-(the resumed fake reports ``missing`` instead of ``saw:unmerged-edit``).
-"""
+"""A real fake-worker failure retries in a fresh checkout and blocks concurrent resume."""
 
 import json
 import os
@@ -70,7 +56,7 @@ if task.lstrip().startswith("Reply with exactly READY"):
 
 workspace = Path(_flag("--dir") or _flag("--workspace") or _flag("--cd")
                  or Path.cwd())
-root = Path(os.environ["RK_ROOT"])
+root = Path(os.environ["FAKE_DSH_RK_ROOT"])
 state_path = root / "rk-state.json"
 try:
     state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -114,8 +100,8 @@ if count == 0:
     _emit({"type": "tool_call", "name": "write"})
     verdict = "wrote:blocked"
 else:
-    if prior == "unmerged-edit\\n":
-        verdict = "saw:unmerged-edit"
+    if prior == "retry-edit\\n":
+        verdict = "saw:retry-edit"
     elif prior is None:
         verdict = "missing:rewrote"
     else:
@@ -127,7 +113,7 @@ else:
     # this write, so it still distinguishes restore from reseed.
     try:
         target.write_text(prior if isinstance(prior, str)
-                          else "redone-after-loss\\n", encoding="utf-8")
+                          else "retry-edit\\n", encoding="utf-8")
     except OSError:
         pass
 with open(str(root / "rk-finals.jsonl"), "a", encoding="utf-8") as handle:
@@ -210,7 +196,7 @@ class RealKillResumeCase(unittest.TestCase):
         env = base_env(self.root, fake_dsh=self.fake,
                        sessions=self.root / "sessions")
         env.update({
-            "RK_ROOT": str(self.root),
+            "FAKE_DSH_RK_ROOT": str(self.root),
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",
             "DSH_REVIEW_PREFLIGHT": "0",
@@ -294,7 +280,7 @@ class RealKillResumeCase(unittest.TestCase):
 
     # -- the F1 regression test --------------------------------------
 
-    def test_killed_fake_cli_run_resumes_with_checkout_intact(self):
+    def test_live_retry_refuses_concurrent_resume(self):
         from unittest import mock
         task = "Build it."
         slices = [{"name": "s1", "goal": "write it",
@@ -384,12 +370,8 @@ class RealKillResumeCase(unittest.TestCase):
                     for line in argv_lines if line.strip()),
                 "no real subprocess launch of the fake CLI observed: %r"
                 % (argv_lines,))
-            # THE INTERRUPT: actually kill the fake CLI mid-run.  The
-            # dispatch retries once in the same checkout; the retry
-            # stays blocked (it ignores the gate) so the interrupt
-            # dispatch can never reach its join/cleanup -- a completed
-            # dispatch always removes its private checkouts, which is
-            # exactly what a real crash-recovery resume must survive.
+            # Interrupt the first worker. The retry must start clean and
+            # keep its own unmerged work available for a later resume.
             self._kill_fake(pid)
             killed = {pid}
             retry_pid = None
@@ -409,7 +391,7 @@ class RealKillResumeCase(unittest.TestCase):
                 time.sleep(0.1)
             self.assertTrue(
                 retry_pid,
-                "the bounded retry never started in the same checkout "
+                "the bounded retry never started "
                 "(dispatch alive: %s)" % (t.is_alive(),))
             self.assertTrue(
                 t.is_alive(),
@@ -418,18 +400,15 @@ class RealKillResumeCase(unittest.TestCase):
             with open(os.path.join(checkout_root, "wrote.txt"),
                       encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), "unmerged-edit\n")
-            # Only resume-phase verdicts may remain: the blocked retry
-            # already reported "saw" (same checkout), so clear the log
-            # to keep the restore pin meaningful.
-            try:
-                pre = (self.root / "rk-finals.jsonl").read_text(
-                    encoding="utf-8").splitlines()
-            except OSError:
-                pre = []
-            self.assertIn(
-                "saw:unmerged-edit", [line.strip() for line in pre],
-                "the retry must have seen the edit in the same "
-                "checkout: %r" % (pre,))
+            record, _ = self._run_record(run["id"])
+            retry_entry = record["worker_checkouts"]["w0"]
+            retry_root = os.path.expanduser(str(retry_entry["root"]))
+            self.assertNotEqual(os.path.realpath(checkout_root), os.path.realpath(retry_root))
+            checkout_root = retry_root
+            pre = (self.root / "rk-finals.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertIn("missing:rewrote", pre)
+            self.assertEqual(Path(checkout_root, "wrote.txt").read_text(encoding="utf-8"),
+                             "retry-edit\n")
             try:
                 (self.root / "rk-finals.jsonl").write_text(
                     "", encoding="utf-8")
@@ -465,49 +444,20 @@ class RealKillResumeCase(unittest.TestCase):
                                               "subagents": 0,
                                               "workspace": str(self.ws)})
             _cp.begin("builder")
-            # Let the resumed invocation finish promptly, then resume
-            # through the PUBLIC tool.
-            (self.root / "rk-gate").write_text("x", encoding="utf-8")
+            # The public resume entry point must reject a live retry.
             fn, kind = _public_resume_fn()
             if kind == "tool_resume":
                 payload = {"run_id": run["id"]}
             else:
                 payload = {"run_id": run["id"],
                            "resume_run_id": run["id"]}
-            out = _bind_call(
-                fn, {"args": payload, "payload": payload,
-                     "params": payload, "request": payload,
-                     "cfg": self.cfg, "config": self.cfg})
-            self.assertFalse(
-                isinstance(out, dict) and str(
-                    out.get("status") or "").lower() in (
-                        "error", "refused", "not_found", "not-found"),
-                "public resume refused the killed run: %r" % (out,))
-        # The resumed worker must have SEEN the unmerged edit (not a
-        # reseeded empty checkout) and left it byte-identical.
-        finals = []
-        try:
-            finals = (self.root / "rk-finals.jsonl").read_text(
-                encoding="utf-8").splitlines()
-        except OSError:
-            pass
-        self.assertIn(
-            "saw:unmerged-edit", [line.strip() for line in finals],
-            "the resumed fake CLI did not see the interrupted worker's "
-            "edit (old code reseeds fresh and reports missing): %r "
-            "resume=%r" % (finals, out))
-        record2, _ = self._latest_record()
-        self.assertFalse(
-            record2.get("checkout_data_loss"),
-            "a clean checkout restore must not report data loss: %r"
-            % (record2.get("checkout_data_loss"),))
-        entry2 = ((record2.get("worker_checkouts") or {}).get("w0") or {})
-        self.assertEqual(
-            os.path.realpath(os.path.expanduser(
-                str(entry2.get("root") or ""))),
-            os.path.realpath(checkout_root),
-            "resume must restore the SAME private checkout, not reseed: "
-            "%r" % (entry2,))
+            with self.assertRaisesRegex(RuntimeError, "original worker .* still running"):
+                _bind_call(
+                    fn, {"args": payload, "payload": payload,
+                         "params": payload, "request": payload,
+                         "cfg": self.cfg, "config": self.cfg})
+            self.assertEqual(Path(checkout_root, "wrote.txt").read_text(encoding="utf-8"),
+                             "retry-edit\n")
         # Release the interrupt dispatch: kill the still-blocked retry
         # (second real kill) and let the thread finish.  Its terminal
         # cleanup runs after every assertion above is recorded.
