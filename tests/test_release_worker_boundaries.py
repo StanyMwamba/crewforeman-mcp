@@ -64,6 +64,25 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual(settle["released"], 1)
             self.assertEqual(ledger.snapshot("job")["reserved"], 2)
 
+    def test_builder_aggregate_does_not_bill_settled_retry_twice(self):
+        from deepseek_mcp.budget import CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            run = {"id": "job"}
+            budget = SimpleNamespace(max_cost_usd=None)
+            initial = ledger.reserve("job", "builder", 2)
+            retry = ledger.reserve("job", "builder-retry", 1)
+            execution = {"status": "ok", "cost_known": True, "estimated_cost_usd": 1}
+            settled = harness._settle_or_release_retry(
+                run, ledger, "builder-retry", {"reservation": retry}, execution,
+                budget, operation_id=retry["id"])
+            aggregate = dict(execution, estimated_cost_usd=3,
+                             previously_settled_cost_usd=settled["actual"])
+            harness._cost_settle(run, ledger, "builder", aggregate, budget,
+                                 operation_id=initial["id"])
+            self.assertEqual(ledger.snapshot("job")["committed"], 3)
+
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

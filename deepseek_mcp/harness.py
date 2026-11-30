@@ -6530,7 +6530,7 @@ def _settle_or_release_retry(run, ledger, phase, admission, execution,
             return None
         if isinstance(admission, dict) and admission.get("error"):
             return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
-        if isinstance(execution, dict) and execution.get(
+        if operation_id and isinstance(execution, dict) and execution.get(
                 "status") != "error":
             try:
                 return _cost_settle(run, ledger, phase, execution,
@@ -6558,6 +6558,8 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
         return None
     known = bool((execution or {}).get("cost_known"))
     actual = (execution or {}).get("estimated_cost_usd") if known else None
+    if actual is not None and execution.get("previously_settled_cost_usd"):
+        actual = max(0.0, _as_cost(actual) - execution["previously_settled_cost_usd"])
     try:
         scope = {"reservation_id": operation_id} if phase == "builder-retry" and operation_id else {}
         result = ledger.settle(run["id"], actual, phase=phase,
@@ -8052,6 +8054,7 @@ def _merge_worker_files(worker_root, rels, workspace):
         _backup_dir = _tempfile_mod.mkdtemp(prefix="cfm-merge-")
     except Exception:
         _backup_dir = None
+    linked_backups = []
     rels = list(rels or [])
     for rel in rels:
         text = str(rel or "").replace("\\", "/")
@@ -8110,6 +8113,9 @@ def _merge_worker_files(worker_root, rels, workspace):
                     os.makedirs(os.path.dirname(_dst_backup),
                                 exist_ok=True)
                     if os.stat(dst, follow_symlinks=False).st_nlink > 1:
+                        link_backup_dir = tempfile.mkdtemp(prefix=".crewforeman-rollback-", dir=parent)
+                        linked_backups.append(link_backup_dir)
+                        _dst_backup = os.path.join(link_backup_dir, "original")
                         os.link(dst, _dst_backup, follow_symlinks=False)
                         restore_copy = os.replace
                     else:
@@ -8246,6 +8252,8 @@ def _merge_worker_files(worker_root, rels, workspace):
             shutil.rmtree(_backup_dir, ignore_errors=True)
     except Exception:
         pass
+    for link_backup_dir in linked_backups:
+        shutil.rmtree(link_backup_dir, ignore_errors=True)
     return sorted(copied), sorted(set(failed))
 
 
@@ -10482,6 +10490,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         return task
 
     retired_worker_roots = []
+    settled_retry_costs = {}
 
     def _finish_one(idx, w, res):
         """Record one worker result; returns True when it counts as done."""
@@ -10796,10 +10805,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         _radm = None
         if _ceiling is not None:
             try:
-                _spent_rows = [a for tried in attempts
-                               for a in (tried or [])]
-                _spent_rows.extend(
-                    r for r in results if isinstance(r, dict))
+                # Every launched result is added once to attempts.
+                _spent_rows = [entry for tried in attempts for entry in tried]
                 _spent, _known = _running_cost(_spent_rows)
             except Exception:
                 _spent, _known = 0.0, False
@@ -10899,9 +10906,11 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         try:
             _reservation = (_radm.get("reservation", {}).get("id")
                             if isinstance(_radm, dict) else None)
-            _settle_or_release_retry(
+            settlement = _settle_or_release_retry(
                 run, _ledger, "builder-retry", _radm,
                 results[idx], _budget, operation_id=_reservation)
+            if isinstance(settlement, dict) and settlement.get("cost_known"):
+                settled_retry_costs[idx] = _as_cost(settlement.get("actual") or 0)
         except Exception:
             pass
 
@@ -11381,6 +11390,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         except Exception:
             pass
     merged = merge_vendor_results([r for r in results if isinstance(r, dict)])
+    merged["previously_settled_cost_usd"] = sum(settled_retry_costs.values())
     # Account every paid attempt, not just the surviving retry: a
     # superseded attempt (verify-failed or errored, then retried) is in
     # ``attempts`` but absent from ``results``.  Answers/status stay
