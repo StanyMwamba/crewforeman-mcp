@@ -10609,6 +10609,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         cost_ledger = kw.pop("cost_ledger", None)
         cost_ceiling = kw.pop("cost_ceiling_usd", None)
         cost_budget = kw.pop("job_budget", None)
+        kw.pop("initial_builder_estimates", None)
         # Meter THIS worker's normalized usage events with its own
         # vendor pricing (MiMo/Muse/dsh tables, Codex subscription):
         # the outer live callback still guards the whole-job ceiling
@@ -10846,18 +10847,22 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 with retry_cost_lock:
                     initial_rows = [entry for rows in initial_outcomes.values() for entry in rows]
                     initial_spend, initial_known = _running_cost(initial_rows)
-                    outstanding = [worker for i, worker in enumerate(workers)
-                                   if i not in initial_outcomes]
-                    pending = _worker_phase_estimate(
-                        cfg, outstanding, _wagents, _rsec, "builder")
+                    initial_estimates = exec_kwargs.get("initial_builder_estimates")
+                    outstanding = [i for i in range(len(workers)) if i not in initial_outcomes]
+                    pending_parts = [
+                        initial_estimates[i] if initial_estimates and i < len(initial_estimates)
+                        else _worker_phase_estimate(cfg, [workers[i]], _wagents, _rsec, "builder")
+                        for i in outstanding]
+                    pending_known = all(part.get("cost_known") for part in pending_parts)
+                    pending_cost = sum(part.get("cost_usd") or 0.0 for part in pending_parts)
                     bounded = (_ceiling is not None or getattr(cfg, "daily_limit_usd", None) is not None)
-                    if bounded and (not initial_known or not pending.get("cost_known")):
+                    if bounded and (not initial_known or not pending_known):
                         _radm = {"error": "unfinished builder cost cannot be estimated"}
                     else:
                         _radm = _cost_admit(
                             run, cfg, _ledger, "builder-retry", _wagents,
                             _rsec, _budget, estimate=_rest,
-                            builder_cost_floor=initial_spend + (pending.get("cost_usd") or 0.0))
+                            builder_cost_floor=initial_spend + pending_cost)
             except Exception as exc:
                 _radm = {"error": str(exc)}
             if isinstance(_radm, dict) and _radm.get("error"):
@@ -12586,6 +12591,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             _exec_kwargs["cost_ledger"] = cost_ledger
             _exec_kwargs["cost_ceiling_usd"] = job_budget.max_cost_usd
             _exec_kwargs["job_budget"] = job_budget
+            _exec_kwargs["initial_builder_estimates"] = (
+                (_mixed_estimate or {}).get("basis", {}).get("mixed_workers"))
             try:
                 builder = _dispatch_mixed_workers(
                     cfg, workspace, task, _mixed_workers, run=run,
