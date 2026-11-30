@@ -39,16 +39,15 @@ def _reserved_today(cfg, now=None, reservation_ledger=None, saved_by_run=None):
         reserved = sum(float(item.get("estimate") or 0.0)
                        for item in active.values()
                        if str(item.get("date")) == day)
-        committed_rows = [item for item in (data.get("committed") or {}).values()
-                          if str(item.get("date")) == day]
-        committed, unknown_commitment = budget.daily_unrecorded_cost(
-            committed_rows, saved_by_run)
+        committed_rows = list((data.get("committed") or {}).values())
+        residual, committed, unknown_commitment = budget.daily_reconciled_cost(
+            committed_rows, saved_by_run or {}, day)
         unknown = unknown_commitment or any(
             not item.get("cost_known") for item in active.values() if str(item.get("date")) == day)
-        return round(reserved + committed, 6), unknown
+        return round(residual + committed, 6), round(reserved, 6), unknown
     except Exception:
         # A corrupt/unreadable reservation ledger cannot prove headroom.
-        return 0.0, True
+        return 0.0, 0.0, True
 
 
 def budget_state(cfg, now=None, model_usage=None):
@@ -63,10 +62,8 @@ def budget_state(cfg, now=None, model_usage=None):
     try:
         with reservation_ledger._locked():
             now = now or dt.datetime.now().astimezone()
-            saved = ledger.daily_cost_entries(cfg, now) if cfg.daily_limit_usd is not None else None
-            spent = (sum(float(value or 0.0) for value in saved.values())
-                     if saved is not None else spend_today(cfg, now))
-            reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger, saved)
+            saved = ledger.daily_cost_entries(cfg, now)
+            spent, reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger, saved)
     except Exception:
         spent = spend_today(cfg, now)
         reserved, reserved_unknown = 0.0, True
