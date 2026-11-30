@@ -6467,6 +6467,9 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
             first_phase = False
             prior_known = False
         scope = {"builder_cost_floor": builder_cost_floor} if builder_cost_floor else {}
+        if daily_limit is not None:
+            from .ledger import daily_cost_entries
+            scope["saved_costs"] = lambda when: daily_cost_entries(cfg, when)
         reservation = ledger.reserve(
             run["id"], phase, estimate.get("cost_usd"),
             cost_known=bool(estimate.get("cost_known")),

@@ -266,6 +266,21 @@ def estimate_phase_cost(model, phase, agent_count=1, max_seconds=None,
     }
 
 
+def daily_unrecorded_cost(rows, saved_by_run=None):
+    """Count spend absent from the same-day run record."""
+    if saved_by_run is None:
+        pending = [row for row in rows if not row.get("reflected")]
+        return (sum(float(row.get("actual") or 0.0) for row in pending),
+                any(not row.get("cost_known") for row in pending))
+    totals = {}
+    for row in rows:
+        run_id = row.get("run_id")
+        totals[run_id] = totals.get(run_id, 0.0) + float(row.get("actual") or 0.0)
+    return (sum(max(0.0, total - float(saved_by_run.get(run_id) or 0.0))
+                for run_id, total in totals.items()),
+            any(not row.get("cost_known") for row in rows))
+
+
 class CostLedger:
     """Filesystem-backed reservations shared by concurrent jobs.
 
@@ -420,7 +435,7 @@ class CostLedger:
     # -- admission -------------------------------------------------------
     def reserve(self, run_id, phase, estimate, ttl=None, cost_known=True,
                 job_limit=None, daily_limit=None, spent_today=0.0, now=None,
-                allow_overrun=False, settled_run_ids=None, builder_cost_floor=None):
+                allow_overrun=False, settled_run_ids=None, builder_cost_floor=None, saved_costs=None):
         """Reserve an estimate; raise when a ceiling would be exceeded.
 
         ``spent_today`` is settled spend already recorded elsewhere today.
@@ -441,13 +456,15 @@ class CostLedger:
             value = 0.0
         job_limit = _money(job_limit)
         daily_limit = _money(daily_limit)
-        now_ts = self.clock()
-        if isinstance(now, (int, float)):
-            now_ts = float(now)
-        day = _today(now if now is not None else now_ts)
         lease = self.ttl if ttl is None else max(1, int(ttl))
         with self._locked():
-            base_spent = _call_spent(spent_today, now) if daily_limit is not None else 0.0
+            now_ts = float(now) if isinstance(now, (int, float)) else self.clock()
+            day = _today(now if now is not None else now_ts)
+            clock_date = now if isinstance(now, dt.datetime) else dt.datetime.fromtimestamp(now_ts).astimezone()
+            saved_by_run = saved_costs(clock_date) if daily_limit is not None and saved_costs else None
+            base_spent = (sum(float(value or 0.0) for value in saved_by_run.values())
+                          if saved_by_run is not None else
+                          _call_spent(spent_today, now) if daily_limit is not None else 0.0)
             data = self.load()
             reservations = self._active(data.get("reservations") or {},
                                         now_ts)
@@ -521,15 +538,14 @@ class CostLedger:
                 # later phase of the same run is still counted.
                 daily_rows = [
                     item for item in (data.get("committed") or {}).values()
-                    if str(item.get("date")) == day
-                    and not bool(item.get("reflected"))]
-                daily_committed = sum(
-                    float(item.get("actual") or 0.0) for item in daily_rows)
+                    if str(item.get("date")) == day]
+                daily_committed, committed_unknown = daily_unrecorded_cost(
+                    daily_rows, saved_by_run)
                 daily_active = [
                     item for item in reservations.values()
                     if str(item.get("date")) == day]
-                if any(not bool(item.get("cost_known"))
-                       for item in daily_rows + daily_active):
+                if committed_unknown or any(not bool(item.get("cost_known"))
+                                            for item in daily_active):
                     self._write(data)
                     raise CostUnknown(
                         "today's committed or reserved ledger contains an "
