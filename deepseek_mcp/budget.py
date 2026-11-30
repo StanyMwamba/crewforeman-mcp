@@ -965,15 +965,15 @@ class LiveCostGuard:
         remaining = max(0.0, self.reserved - self.observed_usd)
         return self.prior_committed + self.observed_usd + remaining
 
-    def observe(self, usage, model=None, prices=None):
+    def observe(self, usage, model=None, prices=None, actual_cost=None):
         """Add a usage event using its own price table when supplied."""
         lock = self.__dict__.get("_lock")
         if lock is None:
-            return self._observe_inner(usage, model, prices)
+            return self._observe_inner(usage, model, prices, actual_cost)
         with lock:
-            return self._observe_inner(usage, model, prices)
+            return self._observe_inner(usage, model, prices, actual_cost)
 
-    def _observe_inner(self, usage, model=None, price_override=None):
+    def _observe_inner(self, usage, model=None, price_override=None, actual_cost=None):
         """Add one usage event; return True when the next boundary must stop."""
         if not isinstance(usage, dict):
             return False
@@ -984,7 +984,13 @@ class LiveCostGuard:
                              "cache_write_input_tokens"))
         out = _num(usage, ("outputTokens", "output_tokens",
                            "completion_tokens"))
-        if not (inp or cache or out):
+        try:
+            actual_cost = float(actual_cost)
+        except (TypeError, ValueError):
+            actual_cost = None
+        if actual_cost is not None and (not math.isfinite(actual_cost) or actual_cost < 0):
+            actual_cost = None
+        if not (inp or cache or out) and actual_cost is None:
             return False
         self.events += 1
         self.observable = True
@@ -996,7 +1002,9 @@ class LiveCostGuard:
             return True
         table = self.prices if price_override is None else price_override
         prices, _resolved = _prices_for(model or self.model, table)
-        if prices:
+        if actual_cost is not None:
+            self.observed_usd += actual_cost
+        elif prices:
             self.observed_usd += (
                 inp * float(prices.get("miss") or 0.0)
                 + cache * float(prices.get("hit") or 0.0)
