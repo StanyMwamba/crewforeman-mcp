@@ -203,6 +203,17 @@ class SdkUsagePriceTests(unittest.TestCase):
             cfg, self.raw, label="reviewer round 1")
         self.assertIsNone(cost)
 
+    def test_selected_sdk_reviewer_model_controls_settlement_cost(self):
+        cfg = _SdkCfg(
+            dsh_model="deepseek-flash",
+            reviewer_prices={MODEL: {"input": 10.0, "cache_read": 0.0,
+                                     "output": 0.0}})
+        execution = harness._sdk_budget_execution(
+            cfg, {}, {}, time.time(), self.raw, 3, "sess-1",
+            label="reviewer round 1", model=MODEL)
+        self.assertEqual(execution["models"], [MODEL])
+        self.assertAlmostEqual(execution["estimated_cost_usd"], 8.0, places=9)
+
     def test_budget_execution_threads_reviewer_label(self):
         execution = harness._sdk_budget_execution(
             self.cfg, {}, {}, time.time(), self.raw, 3, "sess-1",

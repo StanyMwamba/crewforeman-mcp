@@ -484,6 +484,8 @@ class ModelUsage:
         reviewer = _is_reviewer(role)
         table = self.reviewer_prices if reviewer else self.prices
         tokens = _tokens(execution)
+        usage = execution.get("usage")
+        incomplete = isinstance(usage, dict) and bool(usage.get("incomplete"))
         score = execution.get("score")
         if score is None:
             score = execution.get("quality_score")
@@ -542,7 +544,10 @@ class ModelUsage:
                 # missing price row.
                 supplied = None
                 supplied_known = False
-            if (source in ("vendor", "price_table")
+            if incomplete:
+                row["cost_known"] = False
+                self._unpriced.add(label)
+            elif (source in ("vendor", "price_table", "sdk_usage")
                     and supplied_known and supplied is not None):
                 # The CLI (vendor) or the adapter's own price pass
                 # (price_table) already computed this cost -- use it as-is,

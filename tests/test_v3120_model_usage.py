@@ -50,6 +50,19 @@ class ModelUsageTests(unittest.TestCase):
         self.assertFalse(result["totals"]["cost_known"])
         self.assertIn("ac" "me/widget", result["unpriced_models"])
 
+    def test_partial_session_logs_keep_vendor_cost_unknown(self):
+        result = build_model_usage([{
+            "role": "builder", "models": {"deepseek-flash": {"input": 100}},
+            "tokens_in": 100, "total_tokens": 100,
+            "cost_source": "session_logs", "cost_known": False,
+            "usage": {"incomplete": True},
+        }], cfg=_cfg())
+        label = "deepseek-official/deepseek-flash"
+        self.assertFalse(result["models"][label]["cost_known"])
+        self.assertIsNone(result["models"][label]["estimated_cost_usd"])
+        self.assertFalse(next(iter(result["by_vendor"].values()))["cost_known"])
+        self.assertFalse(result["totals"]["cost_known"])
+
     def test_reviewer_prices_not_applied_to_builder(self):
         cfg = _cfg()
         cfg.model_prices = {"deepseek-flash": {"input": 1.0, "cache_read": 0.0,
