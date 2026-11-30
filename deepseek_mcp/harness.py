@@ -4557,6 +4557,12 @@ def _is_codex_execution(cfg, target=None, dsh_bin=None):
     return _is_codex_bin(effective)
 
 
+def _qualified_mimo_model(model, provider):
+    if model and "/" not in model and provider:
+        return "%s/%s" % (provider, model)
+    return model
+
+
 def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
                          progress_cb=None, label="builder", policy=None,
                          session_id=None, cancel_check=None,
@@ -4581,10 +4587,8 @@ def _execute_mimo_target(cfg, workspace, task, target=None, limit=None,
                 {}, cfg, reviewer=str(label).startswith("reviewer"))
         sandbox = (policy.get("sandbox") if isinstance(policy, dict)
                    else policy if isinstance(policy, str) else None)
-        model = _spec_field(target, "model") or None
-        provider = _spec_field(target, "provider")
-        if model and "/" not in model and provider:
-            model = "%s/%s" % (provider, model)
+        model = _qualified_mimo_model(_spec_field(target, "model") or None,
+                                      _spec_field(target, "provider"))
         timeout = limit
         if timeout is None and whole_job_limit is not _WHOLE_JOB_LIMIT_UNSET:
             timeout = whole_job_limit
@@ -6221,17 +6225,16 @@ def _worker_price_table(cfg, vendor, model):
         short = str(model or "").split(sep)[-1].strip()
         if short and short not in candidates:
             candidates.append(short)
-    if vendor == "mimo":
-        from . import mimo_worker
+    if vendor in ("mimo", "muse"):
+        from . import mimo_worker, muse_worker
+        adapter = mimo_worker if vendor == "mimo" else muse_worker
         selected = str(model or "unknown")
-        prices = _normalise_prices(mimo_worker._model_prices(
-            mimo_worker._price_table(cfg), selected))
-        return selected, {selected: prices}
-    if vendor == "muse":
-        from . import muse_worker
-        selected = str(model or "unknown")
-        prices = _normalise_prices(muse_worker._model_prices(
-            muse_worker._price_table(cfg), selected))
+        row = adapter._model_prices(adapter._price_table(cfg), selected) or {}
+        cache = row.get("cache_hit")
+        prices = _normalise_prices({
+            "input": row.get("input"), "output": row.get("output"),
+            "cache_hit": row.get("input") if cache is None else cache,
+        })
         return selected, {selected: prices}
     if vendor == "codex":
         return "codex-subscription", {"codex-subscription": {
@@ -6253,6 +6256,7 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
         return None
     vendor = vendor or _prompt_vendor_for_target(cfg, target)
     target_model = _spec_field(target, "model") or getattr(cfg, "dsh_model", None)
+    provider = _spec_field(target, "provider")
 
     def observe(event, parsed):
         models = parsed.get("models") if vendor == "muse" and isinstance(parsed, dict) else None
@@ -6266,7 +6270,10 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
             rows = [(_model_from_pair(event, parsed), _usage_from_pair(event, parsed))]
         for model, usage in rows:
             if usage:
-                priced_model, prices = _worker_price_table(cfg, vendor, model or target_model)
+                model = model or target_model
+                if vendor == "mimo":
+                    model = _qualified_mimo_model(model, provider)
+                priced_model, prices = _worker_price_table(cfg, vendor, model)
                 guard.observe(usage, priced_model, prices=prices)
         return "budget" if guard.exceeded else None
 
@@ -6408,6 +6415,8 @@ def _worker_phase_estimate(cfg, workers, agents, seconds, phase):
             model = (_cfg_value(cfg, "dsh_model", "")
                      or _cfg_value(cfg, "model", "")
                      or model_policy.DEFAULT_MODEL)
+        if vendor == "mimo":
+            model = _qualified_mimo_model(model, w.get("provider"))
         if vendor == "dsh" and phase.startswith("reviewer"):
             prices, _ = _prices_for(model, _reviewer_price_table(cfg))
         else:
@@ -9015,6 +9024,27 @@ def _mixed_worker_target(cfg, worker, exec_kwargs=None):
     return target, transport, dsh_bin, True
 
 
+def _resolve_mixed_worker_targets(cfg, workers, exec_kwargs):
+    targets = []
+    for worker in workers:
+        try:
+            targets.append(_mixed_worker_target(cfg, worker, exec_kwargs))
+        except Exception as exc:
+            name = worker.get("provider") or worker.get("vendor") or "unknown"
+            raise MixedJobUnsplittable(
+                "refused: cannot resolve a target for mixed job worker %s: %s"
+                % (name, exc)) from exc
+    return targets
+
+
+def _mixed_cost_inputs(workers, targets):
+    return [
+        dict(worker, model=_spec_field(target, "model"),
+             provider=_spec_field(target, "provider") or worker.get("provider"))
+        for worker, (target, _transport, _bin, _force_dsh) in zip(workers, targets)
+    ]
+
+
 def _prompt_vendor_for_target(cfg, target):
     """Vendor word for prompt building: ``mimo``/``muse``/``codex`` keep native
     instructions; every other target keeps the dsh wording."""
@@ -10326,14 +10356,9 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     # target): MiMo/Muse/Codex workers get their own worker target and
     # binary, and the dsh entry resolves the real dsh default target and
     # binary even when the job-level target names another worker.
-    worker_targets = []
-    for w in workers:
-        try:
-            worker_targets.append(_mixed_worker_target(cfg, w, exec_kwargs))
-        except Exception as exc:
-            raise MixedJobUnsplittable(
-                "refused: cannot resolve a target for mixed job worker %s: "
-                "%s" % (w.get("provider") or w.get("vendor") or "?", exc))
+    worker_targets = (exec_kwargs.pop("resolved_worker_targets", None)
+                      or _resolve_mixed_worker_targets(cfg, workers, exec_kwargs))
+    priced_workers = _mixed_cost_inputs(workers, worker_targets)
 
     # Probe the EXACT model of every worker before any launch: a quota
     # failure prevents the whole team launch (no worker process starts) and
@@ -10865,7 +10890,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 # over the vendor default (the legacy helper
                 # ignored it and under-reserved the retry).
                 _rest = _worker_phase_estimate(
-                    cfg, [w], _wagents, _rsec, "builder-retry")
+                    cfg, [priced_workers[idx]], _wagents, _rsec, "builder-retry")
                 with retry_cost_lock:
                     initial_rows = [entry for rows in initial_outcomes.values() for entry in rows]
                     initial_spend, initial_known = _running_cost(initial_rows)
@@ -10873,7 +10898,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                     outstanding = [i for i in range(len(workers)) if i not in initial_outcomes]
                     pending_parts = [
                         initial_estimates[i] if initial_estimates and i < len(initial_estimates)
-                        else _worker_phase_estimate(cfg, [workers[i]], _wagents, _rsec, "builder")
+                        else _worker_phase_estimate(cfg, [priced_workers[i]], _wagents, _rsec, "builder")
                         for i in outstanding]
                     pending_known = all(part.get("cost_known") for part in pending_parts)
                     pending_cost = sum(part.get("cost_usd") or 0.0 for part in pending_parts)
@@ -11694,6 +11719,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 api_key_env=str(saved_target.get("api_key_env")
                                 or "DEEPSEEK_API_KEY"),
                 source=str(saved_target.get("source") or "config"))
+        elif len(_workers) == 1 and not explicit_target and not args.get("_mixed_slices"):
+            builder_target, _, _, _ = _mixed_worker_target(cfg, _workers[0])
         else:
             builder_target = _resolve_target(
                 cfg, args.get("builder_provider") or "",
@@ -12508,27 +12535,31 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             _save_gate_baseline(cfg, run["id"], builder_before)
         builder_writing = ((builder_policy or {}).get("sandbox")
                            != "read-only")
-        # C.1: the builder estimate must use the workers that will
-        # actually run.  A mixed builder admits (and reserves) the SUM
-        # of the per-worker vendor-priced estimates -- never the
-        # dsh-only figure, which under-reserved a MiMo builder by ~450x.
         execution_target = crosscheck_crew_target or builder_target
-        _mixed_admit_workers = (
-            run.get("workers") or parse_workers(args, cfg))
-        if not _mixed_admit_workers:
-            # Standalone job (no workers list): admit with the resolved
-            # builder target's own pricing, never the dsh fallback.
-            _single = _single_worker_for_target(
+        mixed_workers = run.get("workers") or parse_workers(args, cfg)
+        use_mixed = len(mixed_workers) >= 2 or bool(args.get("_mixed_slices"))
+        resolved_targets = None
+        if use_mixed:
+            try:
+                resolved_targets = _resolve_mixed_worker_targets(
+                    cfg, mixed_workers, {"model_spec": execution_target,
+                                         "transport_name": run["transport"]})
+            except MixedJobUnsplittable as exc:
+                run.update(status="error", seconds=0, error=str(exc))
+                path = _save_terminal(run, cfg, history_runs, trace, cancel_check)
+                raise RuntimeError(str(exc) + _saved_note(run, path)) from exc
+            admit_workers = _mixed_cost_inputs(mixed_workers, resolved_targets)
+        else:
+            single = _single_worker_for_target(
                 execution_target, run.get("subagents") or 1)
-            if _single is not None:
-                _mixed_admit_workers = [_single]
+            admit_workers = [single] if single is not None else []
         _mixed_estimate = None
-        if _mixed_admit_workers:
+        if admit_workers:
             # R4A5: every worker count (a standalone MiMo builder
             # included) takes the vendor-priced path instead of falling
             # back to cfg.dsh_model.
             _mixed_estimate = _worker_phase_estimate(
-                cfg, _mixed_admit_workers,
+                cfg, admit_workers,
                 run.get("subagents") or 1,
                 job_budget.phase_limit(limit), "builder")
         admission = _cost_admit(run, cfg, cost_ledger, "builder",
@@ -12567,10 +12598,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             role="builder",
             contributor_ok=job_contributor_ok,
             whole_job_limit=job_budget.max_seconds)
-        _mixed_workers = run.get("workers") or parse_workers(args, cfg)
-        # Focused resume narrows to ONE unfinished worker but must keep
-        # its assignment and session: route on resume intent, not count.
-        if len(_mixed_workers) >= 2 or args.get("_mixed_slices"):
+        if use_mixed:
+            _exec_kwargs["resolved_worker_targets"] = resolved_targets
             # Resume restores each worker's live session and (for focused
             # recovery) only the unfinished slices.
             _exec_kwargs["worker_sessions"] = (
@@ -12598,7 +12627,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 (_mixed_estimate or {}).get("basis", {}).get("mixed_workers"))
             try:
                 builder = _dispatch_mixed_workers(
-                    cfg, workspace, task, _mixed_workers, run=run,
+                    cfg, workspace, task, mixed_workers, run=run,
                     slices=args.get("_mixed_slices"),
                     exec_kwargs=_exec_kwargs,
                     prompt_builder=_mixed_prompt_builder)
@@ -13401,17 +13430,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 path = _save_terminal(run, cfg, history_runs, trace,
                                       cancel_check)
                 raise RuntimeError(rescue_block + _saved_note(run, path))
-            try:
-                _rescue_workers = (run.get("workers")
-                                   or parse_workers(args, cfg))
-            except Exception:
-                _rescue_workers = run.get("workers") or []
-            if not _rescue_workers:
-                _single = _single_worker_for_target(
-                    crosscheck_crew_target or builder_target,
-                    max(1, int(run.get("subagents") or 1)))
-                if _single is not None:
-                    _rescue_workers = [_single]
+            _single = _single_worker_for_target(
+                crosscheck_crew_target or builder_target,
+                max(1, int(run.get("subagents") or 1)))
+            _rescue_workers = [_single] if _single is not None else []
             _rescue_estimate = (_worker_phase_estimate(
                 cfg, _rescue_workers,
                 max(1, int(run.get("subagents") or 1)), rescue_limit,
@@ -14111,17 +14133,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         "could not build the gate revision task: %s"
                         % api.redact_secrets(str(exc))[:300])
                     break
-                try:
-                    _rev_workers = (run.get("workers")
-                                    or parse_workers(args, cfg))
-                except Exception:
-                    _rev_workers = run.get("workers") or []
-                if not _rev_workers:
-                    _single = _single_worker_for_target(
-                        crosscheck_crew_target or builder_target,
-                        max(1, int(run.get("subagents") or 1)))
-                    if _single is not None:
-                        _rev_workers = [_single]
+                _single = _single_worker_for_target(
+                    crosscheck_crew_target or builder_target,
+                    max(1, int(run.get("subagents") or 1)))
+                _rev_workers = [_single] if _single is not None else []
                 _rev_estimate = (_worker_phase_estimate(
                     cfg, _rev_workers,
                     max(1, int(run.get("subagents") or 1)),

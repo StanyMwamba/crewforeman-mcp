@@ -154,6 +154,7 @@ class MimoPhasePricingTests(_FakeRoot):
         self.assertIsInstance(run, dict,
                               "no run record returned; cannot check the "
                               "builder reservation")
+        self.assertEqual(run.get("builder_transport"), "mimo")
         ledger_blob = json.dumps(
             {"cost_ledger": run.get("cost_ledger"),
              "cost_ledger_events": run.get("cost_ledger_events")},
