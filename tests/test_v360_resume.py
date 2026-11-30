@@ -405,6 +405,12 @@ class ResumeIntegrationTests(unittest.TestCase):
             "# Independent review\n\n"
             "Final quality score: 8.7/10\n")
         review_md = self.workspace / "REVIEW.md"
+        outside = self.root / "outside-review.txt"
+        outside.write_text("retain original contents", encoding="utf-8")
+        try:
+            review_md.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pass
         metadata = {"spec": {
             "prompt": "R5a over-budget accepted review",
             "workspace": str(self.workspace),
@@ -417,11 +423,12 @@ class ResumeIntegrationTests(unittest.TestCase):
         }}
         checkpoint = self._checkpoint(run_id, ["builder", "review-1"], metadata)
         checkpoint.finish("builder", status="done", answer="done",
-                          output_files=["deliverable.md"], seconds=1.0)
+                          output_files=["deliverable.md"], seconds=1.0,
+                          estimated_cost_usd=0.005)
         checkpoint.finish(
             "review-1", status="done", accepted=True, score=8.7, blocking=0,
             report_text=report_text, report=str(review_md), seconds=2.0,
-            cost=5.0)
+            cost=None, priced_cost_subtotal_usd=5.0, cost_known=False)
         runs_dir = self.root / "runs"
         runs_dir.mkdir(parents=True, exist_ok=True)
         (runs_dir / (run_id + ".json")).write_text(json.dumps({
@@ -429,7 +436,8 @@ class ResumeIntegrationTests(unittest.TestCase):
             "prompt": "R5a over-budget accepted review",
             "workspace": str(self.workspace), "title": "R5a over budget",
             "subagents": 0, "quality_used": False, "independent_review": True,
-            "quality_rounds": 1, "status": "running",
+            "quality_rounds": 1, "status": "ok",
+            "estimated_cost_usd": 0.005, "cost_known": True,
             "created": "2026-01-01T00:00:00+00:00",
             "output_files": ["deliverable.md"],
         }), encoding="utf-8")
@@ -441,6 +449,11 @@ class ResumeIntegrationTests(unittest.TestCase):
         self.assertEqual(run.get("stop_reason"), "budget")
         self.assertEqual(run.get("review_status"), "stopped")
         self.assertFalse(run.get("review_passed"))
+        self.assertIsNone(run["estimated_cost_usd"])
+        self.assertAlmostEqual(run["job_cost_usd"], 5.005)
+        self.assertEqual(outside.read_text(encoding="utf-8"),
+                         "retain original contents")
+        self.assertFalse(review_md.is_symlink())
         saved = json.loads(
             (runs_dir / (run_id + ".json")).read_text(encoding="utf-8"))
         self.assertEqual(saved.get("status"), "budget_exceeded")

@@ -795,6 +795,26 @@ class MuseRunRecordUsageTests(_FakeRoot):
         self.assertIsNone(run.get("usage_unknown_reason"), run)
         self.assertIn("muse-ember-1.0", run.get("models") or {})
 
+    def test_capped_muse_builder_uses_cached_limits_without_paid_probes(self):
+        cfg = self._cfg(DSH_BUILDER_PROVIDER="muse",
+                        DSH_BUILDER_MODEL="muse-ember-1.0")
+        args = {"prompt": "Write hello.txt with hello.",
+                "workspace": str(self.workspace),
+                "subagents": 0,
+                "quality": False,
+                "independent_review": False,
+                "builder_provider": "muse",
+                "builder_model": "muse-ember-1.0",
+                "job_max_cost_usd": 5.0}
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            with mock.patch("deepseek_mcp.muse_worker.probe_muse_limit") as probe:
+                with mock.patch.object(H, "_quota_probe_targets") as quota:
+                    _text, run, _path = H.run_harness(args, cfg)
+        probe.assert_not_called()
+        quota.assert_not_called()
+        self.assertEqual(run["status"], "ok")
+        self.assertAlmostEqual(run["job_cost_usd"], 0.065736)
+
     def test_cancelled_run_keeps_streamed_usage(self):
         # Discriminating: the cancelled exit folds builder-phase totals
         # BEFORE _apply_execution runs.  The fake streams one real-shaped
