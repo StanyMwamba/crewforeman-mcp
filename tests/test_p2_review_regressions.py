@@ -481,6 +481,22 @@ class WholeJobLiveGuardTests(Base):
         ]}), "budget")
         self.assertAlmostEqual(guard.observed_usd, 1.75, places=6)
 
+    def test_mimo_meter_uses_separate_reasoning_rate_from_alias(self):
+        config_path = self.root / "config.json"
+        config_path.write_text(json.dumps({"mimo_prices": {
+            "xiaomi:mimo-v2.6-pro": {"input": 1.0, "output": 2.0,
+                                      "reasoning": 0.5},
+        }}), encoding="utf-8")
+        cfg = load_config(config_path=config_path, env={})
+        guard = budget.LiveCostGuard(limit=0.3)
+        observe = harness._worker_usage_observer(
+            cfg, guard, {"model": "xiaomi/mimo-v2.6-pro"}, vendor="mimo")
+        self.assertIsNone(observe(
+            {"model": "xiaomi:mimo-v2.6-pro"},
+            {"kind": "step_finish", "usage": {"output_tokens": 100_000,
+                                               "reasoning_tokens": 100_000}}))
+        self.assertAlmostEqual(guard.observed_usd, 0.25, places=6)
+
     def test_mimo_meter_uses_reported_step_cost_when_available(self):
         cfg = load_config(config_path=self.root / "config.json", env={})
         guard = budget.LiveCostGuard(limit=1.0)

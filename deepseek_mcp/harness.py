@@ -6230,11 +6230,14 @@ def _worker_price_table(cfg, vendor, model):
         adapter = mimo_worker if vendor == "mimo" else muse_worker
         selected = str(model or "unknown")
         row = adapter._model_prices(adapter._price_table(cfg), selected) or {}
-        cache = row.get("cache_hit")
-        prices = _normalise_prices({
-            "input": row.get("input"), "output": row.get("output"),
-            "cache_hit": row.get("input") if cache is None else cache,
-        })
+        if vendor == "mimo":
+            prices = mimo_worker._cost_rates(row)
+        else:
+            cache = row.get("cache_hit")
+            prices = _normalise_prices({
+                "input": row.get("input"), "output": row.get("output"),
+                "cache_hit": row.get("input") if cache is None else cache,
+            })
         return selected, {selected: prices}
     if vendor == "codex":
         return "codex-subscription", {"codex-subscription": {

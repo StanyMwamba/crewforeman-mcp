@@ -984,13 +984,14 @@ class LiveCostGuard:
                              "cache_write_input_tokens"))
         out = _num(usage, ("outputTokens", "output_tokens",
                            "completion_tokens"))
+        reasoning = _num(usage, ("reasoning_tokens",))
         try:
             actual_cost = float(actual_cost)
         except (TypeError, ValueError):
             actual_cost = None
         if actual_cost is not None and (not math.isfinite(actual_cost) or actual_cost < 0):
             actual_cost = None
-        if not (inp or cache or out) and actual_cost is None:
+        if not (inp or cache or out or reasoning) and actual_cost is None:
             return False
         self.events += 1
         self.observable = True
@@ -1009,6 +1010,7 @@ class LiveCostGuard:
                 inp * float(prices.get("miss") or 0.0)
                 + cache * float(prices.get("hit") or 0.0)
                 + out * float(prices.get("out") or 0.0)
+                + reasoning * float(prices.get("reasoning", prices["out"]) or 0.0)
             ) / 1000000.0
         else:
             self.cost_known = False
