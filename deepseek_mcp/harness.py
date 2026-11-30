@@ -6257,6 +6257,8 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
     vendor = vendor or _prompt_vendor_for_target(cfg, target)
     target_model = _spec_field(target, "model") or getattr(cfg, "dsh_model", None)
     provider = _spec_field(target, "provider")
+    if vendor == "mimo":
+        target_model = _qualified_mimo_model(target_model, provider)
 
     def observe(event, parsed):
         models = parsed.get("models") if vendor == "muse" and isinstance(parsed, dict) else None
@@ -6268,13 +6270,22 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
             }) for row in models if isinstance(row, dict)]
         else:
             rows = [(_model_from_pair(event, parsed), _usage_from_pair(event, parsed))]
+        actual_cost = (parsed.get("cost") if vendor == "mimo"
+                       and isinstance(parsed, dict) and parsed.get("kind") == "step_finish"
+                       else None)
         for model, usage in rows:
-            if usage:
+            if usage or actual_cost is not None:
                 model = model or target_model
                 if vendor == "mimo":
+                    if model == str(target_model or "").rsplit("/", 1)[-1]:
+                        model = target_model
                     model = _qualified_mimo_model(model, provider)
+                    if usage:
+                        usage = dict(usage)
+                        usage.pop("cache_write_input_tokens", None)
                 priced_model, prices = _worker_price_table(cfg, vendor, model)
-                guard.observe(usage, priced_model, prices=prices)
+                guard.observe(usage or {}, priced_model, prices=prices,
+                              actual_cost=actual_cost)
         return "budget" if guard.exceeded else None
 
     return observe
@@ -6354,12 +6365,11 @@ def _single_worker_for_target(target, agents):
     """
     try:
         if isinstance(target, str):
-            provider = target.strip()
-            model = ""
+            provider, model, vendor = target.strip(), "", ""
         else:
-            # _spec_field covers dict specs and ModelTarget objects.
             provider = str(_spec_field(target, "provider") or "").strip()
             model = str(_spec_field(target, "model") or "").strip()
+            vendor = str(_spec_field(target, "vendor") or "").strip()
     except Exception:
         return None
     if not provider and not model:
@@ -6369,6 +6379,8 @@ def _single_worker_for_target(target, agents):
     except (TypeError, ValueError):
         wagents = 1
     worker = {"provider": provider or "deepseek", "agents": wagents}
+    if vendor:
+        worker["vendor"] = vendor
     if model:
         worker["model"] = model
     return worker
@@ -8897,8 +8909,9 @@ class VendorProcessRegistry:
 
 def _mixed_worker_vendor(worker):
     """Canonical vendor key (``mimo``/``muse``/``codex``/``dsh``) for a worker."""
-    text = str((worker or {}).get("vendor")
-               or (worker or {}).get("provider") or "dsh").strip().lower()
+    worker = worker or {}
+    text = " ".join(str(worker.get(key) or "")
+                    for key in ("vendor", "provider", "model")).lower()
     if "mimo" in text or "xiaomi" in text:
         return "mimo"
     if "muse" in text or "meta" in text:
@@ -14158,21 +14171,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     gate_blocked = "error"
                     gate_record["gate_error"] = message
                     break
-                rev_guard = None
-                rev_live_cb = None
-                if job_budget.max_cost_usd is not None:
-                    rev_prior, _rev_known = _guard_prior(
-                        rev_admission, *_running_cost(executions))
-                    rev_guard = budget_mod.LiveCostGuard(
-                        limit=job_budget.max_cost_usd,
-                        reserved=(rev_admission or {}).get(
-                            "estimate", {}).get("cost_usd") or 0.0,
-                        prior_committed=rev_prior,
-                        prior_known=_rev_known,
-                        model=getattr(cfg, "dsh_model", None))
-
-                    rev_live_cb = _worker_usage_observer(
-                        cfg, rev_guard, crosscheck_crew_target or builder_target)
                 if checkpoint:
                     try:
                         checkpoint.begin("gate")
@@ -14186,6 +14184,35 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 revision = None
                 revision_attempts = 0
                 for _attempt in range(2):
+                    if _attempt:
+                        if job_budget.time_exceeded():
+                            break
+                        rev_admission = _cost_admit(
+                            run, cfg, cost_ledger, "gate-revision",
+                            max(1, int(run.get("subagents") or 1)),
+                            job_budget.phase_limit(limit), job_budget,
+                            estimate=_rev_estimate)
+                        if rev_admission and rev_admission.get("error"):
+                            revision = dict(
+                                revision, stop_reason="budget",
+                                error=("cost admission refused the gate revision retry: %s"
+                                       % rev_admission["error"]))
+                            break
+                    rev_guard = None
+                    rev_live_cb = None
+                    if job_budget.max_cost_usd is not None:
+                        rev_prior, _rev_known = _guard_prior(
+                            rev_admission, *_running_cost(executions))
+                        rev_guard = budget_mod.LiveCostGuard(
+                            limit=job_budget.max_cost_usd,
+                            reserved=(rev_admission or {}).get(
+                                "estimate", {}).get("cost_usd") or 0.0,
+                            prior_committed=rev_prior,
+                            prior_known=_rev_known,
+                            model=getattr(cfg, "dsh_model", None))
+
+                        rev_live_cb = _worker_usage_observer(
+                            cfg, rev_guard, crosscheck_crew_target or builder_target)
                     revision_attempts += 1
                     revision = _execute_once(
                         cfg, workspace, revision_task,
@@ -14220,7 +14247,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     "revision",
                     crosscheck_crew_target or builder_target, cfg),
                 rev_health)
-                    if str(revision.get("status")) == "ok":
+                    if (str(revision.get("status")) == "ok"
+                            or revision.get("stop_reason") == "budget"
+                            or (rev_guard is not None and rev_guard.exceeded)):
                         break
                     if _is_no_balance(revision):
                         break
@@ -14248,9 +14277,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 run["deterministic_gate"] = gate_record
                 if (str(revision.get("stop_reason")) == "budget"
                         or (rev_guard is not None and rev_guard.exceeded)):
-                    message = ("live cost usage crossed the whole-job ceiling; "
-                               "the gate revision was stopped at an event "
-                               "boundary")
+                    message = (revision.get("error")
+                               or "the gate revision reached the whole-job cost ceiling")
                     run["status"] = "budget_exceeded"
                     run["stop_reason"] = "budget"
                     run["status_detail"] = status_mod.STATUS_MEANING[

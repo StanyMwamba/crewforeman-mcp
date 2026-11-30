@@ -481,6 +481,26 @@ class WholeJobLiveGuardTests(Base):
         ]}), "budget")
         self.assertAlmostEqual(guard.observed_usd, 1.75, places=6)
 
+    def test_mimo_meter_uses_reported_step_cost_when_available(self):
+        cfg = load_config(config_path=self.root / "config.json", env={})
+        guard = budget.LiveCostGuard(limit=1.0)
+        observe = harness._worker_usage_observer(
+            cfg, guard, {"model": "mimo-v2.6-pro", "provider": "mimo"}, vendor="mimo")
+        self.assertIsNone(observe({}, {"kind": "step_finish", "cost": 0.0,
+                                      "usage": {"input_tokens": 9_000_000}}))
+        self.assertEqual(observe({}, {"kind": "step_finish", "cost": 1.1,
+                                     "usage": {"input_tokens": 1}}), "budget")
+        self.assertEqual(guard.observed_usd, 1.1)
+
+    def test_targeted_admission_uses_configured_gateway_vendor(self):
+        cfg = load_config(config_path=self.root / "config.json", env={})
+        worker = harness._single_worker_for_target(
+            {"model": "xiaomi/mimo-v2.6-pro", "vendor": "Xiaomi",
+             "provider": "gateway"}, 1)
+        estimate = harness._worker_phase_estimate(cfg, [worker], 1, 60, "builder")
+        self.assertTrue(estimate["cost_known"])
+        self.assertEqual(estimate["basis"]["mixed_workers"][0]["vendor"], "mimo")
+
     def test_provider_qualified_mimo_override_wins_over_builtin(self):
         config_path = self.root / "config.json"
         config_path.write_text(json.dumps({"mimo_prices": {
