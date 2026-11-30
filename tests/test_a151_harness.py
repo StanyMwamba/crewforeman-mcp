@@ -166,6 +166,9 @@ class TestMixedTeamDispatch(unittest.TestCase):
         self.assertEqual(len(merged["errors"]), 1)
         self.assertEqual(merged["errors"][0]["vendor"], "mimo")
         self.assertEqual(len(merged["answers"]), 1)
+        self.assertFalse(merged["cost_known"])
+        self.assertIsNone(merged["estimated_cost_usd"])
+        self.assertEqual(merged["priced_cost_subtotal_usd"], 0.002)
 
 
 # ---- A.3: lifecycle (cancel both, failure isolation, usage) --------

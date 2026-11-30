@@ -1967,18 +1967,11 @@ def _restore_review_report(workspace, data):
 
 
 def _sum_executions(executions):
-    total_cost = 0.0
-    cost_known = True
+    executions = [row for row in executions if not row.get("budget_only")]
+    total_cost, cost_known = _running_cost(executions)
     tokens_in = cache_read = tokens_out = total_tokens = 0
     models = {}
     for execution in executions:
-        if execution.get("budget_only"):
-            continue
-        if execution.get("estimated_cost_usd") is None:
-            cost_known = False
-            total_cost += float(execution.get("priced_cost_subtotal_usd") or 0.0)
-        else:
-            total_cost += _as_cost(execution["estimated_cost_usd"])
         tokens_in += execution.get("tokens_in") or 0
         cache_read += execution.get("cache_read_tokens") or 0
         tokens_out += execution.get("tokens_out") or 0
@@ -2936,6 +2929,25 @@ def _sdk_usage_cost(cfg, raw_usage, label=None, model=None):
     return usage, cost
 
 
+def _sdk_usage_fields(usage, model):
+    """Expose uncached input and preserve the selected model's token bucket."""
+    total_input = usage.get("input_tokens")
+    cache = usage.get("cache_read_tokens")
+    output = usage.get("output_tokens")
+    uncached = None if total_input is None else max(total_input - (cache or 0), 0)
+    total = None if total_input is None else total_input + (output or 0)
+    return {
+        "tokens_in": uncached,
+        "cache_read_tokens": cache,
+        "tokens_out": output,
+        "total_tokens": total,
+        "models": {model: {"input": uncached or 0, "cache_read": cache or 0,
+                           "output": output or 0}},
+        "usage": (dict(usage, input_tokens=uncached, total_tokens=total)
+                  if total_input is not None else None),
+    }
+
+
 def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
                           event_count, session_id, label=None, model=None):
     """Execution record for an SDK run stopped by the live cost ceiling."""
@@ -2948,19 +2960,12 @@ def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
         "tools_used": {}, "events": event_count,
         "output_files": [], "seconds": round(time.time() - started, 1),
         "stderr_tail": "", "session_logs": [],
-        "tokens_in": usage.get("input_tokens"),
-        "cache_read_tokens": usage.get("cache_read_tokens"),
-        "tokens_out": usage.get("output_tokens"),
-        "total_tokens": sum(
-            value for value in usage.values()
-            if isinstance(value, (int, float))),
+        **_sdk_usage_fields(usage, model),
         "estimated_cost_usd": cost,
         "cost_source": "sdk_usage" if cost is not None else "unknown",
         "cost_known": cost is not None,
         "usage_unknown_reason": (
             None if cost is not None else "SDK live usage unavailable"),
-        "models": [model],
-        "usage": usage if usage.get("input_tokens") is not None else None,
         "stalled": False, "stalled_step": None, "stall_elapsed": None,
         "stall_seconds": _stall_seconds(cfg),
         "stall_max_seconds": _stall_max_seconds(cfg),
@@ -3068,6 +3073,15 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
         except Exception:
             parsed = None
         try:
+            raw_usage = _usage_from_event(event)
+            if raw_usage:
+                raw_usage = dict(raw_usage)
+                if raw_usage.get("input_tokens") is not None:
+                    raw_usage["input_tokens"] = max(
+                        raw_usage["input_tokens"]
+                        - (raw_usage.get("cache_read_tokens") or 0), 0)
+                event = {"type": "usage", "data": {
+                    "model": _model_from_event(event) or model, "usage": raw_usage}}
             reason = live_usage_cb(event, parsed or {})
         except Exception:
             return None
@@ -3204,16 +3218,11 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
         "seconds": round(time.time() - started, 1),
         "stderr_tail": "",
         "session_logs": [],
-        "tokens_in": usage.get("input_tokens"),
-        "cache_read_tokens": usage.get("cache_read_tokens"),
-        "tokens_out": usage.get("output_tokens"),
-        "total_tokens": None,
+        **_sdk_usage_fields(usage, model),
         "estimated_cost_usd": cost,
         "cost_source": "sdk_usage" if cost is not None else "unknown",
         "cost_known": cost is not None,
         "usage_unknown_reason": None if cost is not None else "SDK usage unavailable",
-        "models": [model],
-        "usage": usage if usage.get("input_tokens") is not None else None,
         "stalled": False, "stalled_step": None, "stall_elapsed": None,
         "stall_seconds": _stall_seconds(cfg),
         "stall_max_seconds": _stall_max_seconds(cfg),
@@ -5975,10 +5984,13 @@ def _running_cost(executions):
     total = 0.0
     known = True
     for execution in executions or []:
-        cost = (execution or {}).get("estimated_cost_usd", (execution or {}).get("cost"))
+        execution = execution or {}
+        cost = execution.get("estimated_cost_usd", execution.get("cost"))
+        if execution.get("cost_known") is False:
+            known = False
         if cost is None:
             known = False
-            total += float((execution or {}).get("priced_cost_subtotal_usd") or 0.0)
+            total += float(execution.get("priced_cost_subtotal_usd") or 0.0)
         else:
             try:
                 total += _as_cost(cost)
@@ -7337,15 +7349,10 @@ def merge_vendor_results(results):
     every vendor failed.  Per-vendor cost/usage is preserved in
     ``per_vendor`` and summed into the top-level totals.
     """
-    merged = {
-        "status": "ok", "answers": [], "errors": [],
-        "tokens_in": 0, "tokens_out": 0, "total_tokens": 0,
-        "estimated_cost_usd": 0.0, "cost_known": True,
-        "per_vendor": [], "transport": "mixed",
-    }
-    for res in results or []:
-        if not isinstance(res, dict):
-            continue
+    counted = [res for res in (results or []) if isinstance(res, dict)]
+    merged = {"status": "ok", "answers": [], "errors": [],
+              "per_vendor": [], "transport": "mixed"}
+    for res in counted:
         vendor = (res.get("vendor") or res.get("transport") or "unknown")
         merged["per_vendor"].append({
             "vendor": vendor,
@@ -7357,46 +7364,27 @@ def merge_vendor_results(results):
             "error": res.get("error"),
         })
         if res.get("status") == "error":
-            merged["errors"].append({"vendor": vendor,
-                                     "error": res.get("error")})
+            merged["errors"].append({"vendor": vendor, "error": res.get("error")})
         if res.get("answer"):
-            merged["answers"].append({"vendor": vendor,
-                                      "answer": res.get("answer")})
-        for key in ("tokens_in", "tokens_out", "total_tokens"):
-            val = res.get(key)
-            if isinstance(val, (int, float)):
-                merged[key] += val
-        cost = res.get("estimated_cost_usd")
-        if cost is None:
-            merged["cost_known"] = False
-        else:
-            try:
-                merged["estimated_cost_usd"] += _as_cost(cost)
-            except (TypeError, ValueError):
-                # Subscription-billed vendors (Codex) report a non-numeric
-                # cost label instead of dollars: never crash the merge and
-                # never invent a number — the raw label is preserved in
-                # per_vendor.  The dollar sum covers metered vendors only.
-                pass
+            merged["answers"].append({"vendor": vendor, "answer": res["answer"]})
+    merged.update(_sum_executions(counted))
     # R7-F3/F4: only dict results count.  An empty (or all-skipped)
     # input is an error, never a vacuous ok; skipped non-dict entries
     # must not dilute an all-failed merge into partial.  R11 c2-F1:
     # counted dicts whose status is all "skipped" carry no answers and
     # no errors either, so they error too instead of a vacuous ok.
-    _counted = [res for res in (results or []) if isinstance(res, dict)]
-    if not _counted:
+    if not counted:
         merged["status"] = "error"
         merged["errors"].append({"vendor": "none",
                                  "error": "no vendor results to merge"})
-    elif merged["errors"] and len(merged["errors"]) == len(_counted):
+    elif merged["errors"] and len(merged["errors"]) == len(counted):
         merged["status"] = "error"
     elif merged["errors"]:
         merged["status"] = "partial"
-    elif all(res.get("status") == "skipped" for res in _counted):
+    elif all(res.get("status") == "skipped" for res in counted):
         merged["status"] = "error"
         merged["errors"].append({"vendor": "none",
                                  "error": "all vendor results skipped"})
-    merged["estimated_cost_usd"] = round(merged["estimated_cost_usd"], 6)
     return merged
 
 
@@ -11476,38 +11464,13 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
             pass
     merged = merge_vendor_results([r for r in results if isinstance(r, dict)])
     merged["previously_settled_cost_usd"] = sum(settled_retry_costs.values())
-    # Account every paid attempt, not just the surviving retry: a
-    # superseded attempt (verify-failed or errored, then retried) is in
-    # ``attempts`` but absent from ``results``.  Answers/status stay
-    # final-only; only the additive meters fold in.
-    try:
-        for idx, tried in enumerate(attempts):
-            final = results[idx] if idx < len(results) else None
-            for att in tried or []:
-                if att is final or not isinstance(att, dict):
-                    continue
-                for key in ("tokens_in", "tokens_out", "total_tokens"):
-                    try:
-                        val = att.get(key)
-                        if isinstance(val, (int, float)) and isinstance(
-                                merged.get(key), (int, float)):
-                            merged[key] += val
-                    except Exception:
-                        pass
-                try:
-                    cost = att.get("estimated_cost_usd")
-                    if cost is None:
-                        merged["cost_known"] = False
-                    else:
-                        merged["estimated_cost_usd"] = _as_cost(
-                            merged.get("estimated_cost_usd") or 0.0
-                        ) + _as_cost(cost)
-                except (TypeError, ValueError):
-                    pass
-        merged["estimated_cost_usd"] = round(
-            float(merged.get("estimated_cost_usd") or 0.0), 6)
-    except Exception:
-        pass
+    # Earlier paid attempts still contribute usage after a successful retry.
+    usage_rows = [result for group in attempts for result in group]
+    for result in results:
+        if isinstance(result, dict) and not any(result is row for row in usage_rows):
+            usage_rows.append(result)
+    merged.update(_sum_executions(usage_rows))
+    merged["usage_executions"] = usage_rows
     merged["errors"] = []
     for idx, w in enumerate(workers):
         if failures[idx] is not None:
@@ -16261,8 +16224,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 while review is None or (
                         review.get("status") != "ok"
                         and not reviewer_blocked):
+                    review_target = backup_spec if review_backup_used else selected_spec
                     _revw_single = _single_worker_for_target(
-                        selected_spec,
+                        review_target,
                         max(1, int(run.get("subagents") or 1)))
                     _revw_workers = ([_revw_single]
                                      if _revw_single is not None else [])
@@ -16299,14 +16263,24 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     review_prior, _review_known = _guard_prior(
                         admission,
                         *_running_cost(executions + reviewer_executions))
+                    review_vendor = _prompt_vendor_for_target(cfg, review_target)
+                    review_model = (_spec_field(review_target, "model")
+                                    or getattr(cfg, "dsh_model", None))
                     if job_budget.max_cost_usd is not None:
+                        if review_vendor == "dsh":
+                            rates, _ = _prices_for(review_model, _reviewer_price_table(cfg))
+                            guard_model = review_model
+                            guard_prices = {review_model: rates}
+                        else:
+                            guard_model, guard_prices = _worker_price_table(
+                                cfg, review_vendor, review_model)
                         live_guard = budget_mod.LiveCostGuard(
                             limit=job_budget.max_cost_usd,
                             reserved=(admission or {}).get("estimate", {}).get(
                                 "cost_usd") or 0.0,
                             prior_committed=review_prior,
                             prior_known=_review_known,
-                            model=getattr(cfg, "dsh_model", None))
+                            model=guard_model, prices=guard_prices)
 
                     def review_live_cb(event, parsed, _guard=live_guard):
                         if _guard is None:
@@ -16314,7 +16288,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                         if not usage:
                             return None
-                        if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
+                        observed_model = _model_from_pair(event, parsed)
+                        if review_vendor == "codex":
+                            observed_model = guard_model
+                        if _guard.observe(usage, observed_model):
                             return "budget"
                         return None
 
@@ -17698,7 +17675,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                            dict) else {}))
         for execution in usage_executions:
             if not execution.get("budget_only"):
-                usage_aggregate.add_execution(execution)
+                for usage_execution in execution.get("usage_executions", [execution]):
+                    usage_aggregate.add_execution(usage_execution)
         for item in run.get("model_competition_scores") or []:
             try:
                 usage_aggregate.add_score(item.get("label"),
