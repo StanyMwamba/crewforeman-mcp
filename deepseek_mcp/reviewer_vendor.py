@@ -783,6 +783,8 @@ def _failure_class(execution):
         stop = str(getattr(execution, "stop_reason", "") or "").strip().lower()
         timed_out = bool(getattr(execution, "timed_out", False))
         stalled = bool(getattr(execution, "stalled", False))
+    if stop == "budget":
+        return "budget"
     if stop in _STALL or timed_out or stalled:
         return "stalled"
     if status in _STALL:
@@ -927,6 +929,11 @@ def select_candidate(candidates, builder_vendors, preflight_fn,
             entry["state"] = "same_vendor_preflight_failed"
             entry["class"] = failure_class
 
+    if (any(entry.get("class") == "budget" for entry in active)
+            and not any(entry.get("state") == "same_vendor_preflight_ok"
+                        for entry in active)):
+        return {"status": "budget_exceeded", "candidate": None,
+                "same_vendor": False, "candidates": prepared, "attention": None}
     attention = build_attention(prepared, sorted(builders), policy=policy)
     return {
         "status": "paused",

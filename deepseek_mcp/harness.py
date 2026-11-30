@@ -649,6 +649,7 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         "models": models,
         "unknown_models": unknown_models,
         "estimated_cost_usd": round(total_cost, 6) if cost_known else None,
+        "priced_cost_subtotal_usd": round(total_cost, 6),
         "cost_known": cost_known,
     }
 
@@ -668,7 +669,8 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
     aggregate = {
         "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0,
         "total_tokens": 0, "messages": 0, "models": {}, "unknown_models": [],
-        "estimated_cost_usd": 0.0, "cost_known": True,
+        "estimated_cost_usd": 0.0, "priced_cost_subtotal_usd": 0.0,
+        "cost_known": True,
     }
     readable = []
     unreadable = 0
@@ -694,7 +696,7 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
         for key in ("input_tokens", "cache_read_tokens", "output_tokens",
                     "total_tokens", "messages"):
             aggregate[key] += parsed[key]
-        aggregate["estimated_cost_usd"] += parsed["estimated_cost_usd"] or 0.0
+        aggregate["priced_cost_subtotal_usd"] += parsed["priced_cost_subtotal_usd"]
         for model, bucket in parsed["models"].items():
             target = aggregate["models"].setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
             for field in ("input", "cache_read", "output"):
@@ -707,6 +709,9 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
         if unreadable and resolve_zstd(cfg) is None:
             reason = "zstd binary not found; harness cost unknown"
         return None, [str(p) for p in paths], reason
+    aggregate["priced_cost_subtotal_usd"] = round(
+        aggregate["priced_cost_subtotal_usd"], 6)
+    aggregate["incomplete"] = bool(unreadable)
     if unreadable:
         aggregate["cost_known"] = False
         aggregate["estimated_cost_usd"] = None
@@ -727,7 +732,7 @@ def read_session_usage(cfg, workspace, since, session_ids=None, exclude_paths=No
             reason = "unrecognised model or no usage entries in session logs"
     else:
         aggregate["cost_known"] = True
-        aggregate["estimated_cost_usd"] = round(aggregate["estimated_cost_usd"], 6)
+        aggregate["estimated_cost_usd"] = aggregate["priced_cost_subtotal_usd"]
         reason = None
     return aggregate, readable, reason
 
@@ -955,9 +960,12 @@ def _review_round_usage(record, cfg):
         total = usage.get("total_tokens")
     tokens_in, cache, out = int(tokens_in or 0), int(cache or 0), int(out or 0)
     total = int(total if total is not None else tokens_in + cache + out)
-    models = dict(record.get("models") or {})
-    model = str(record.get("model") or getattr(cfg, "dsh_model", None)
-                or "deepseek-flash")
+    raw_models = record.get("models")
+    models = dict(raw_models) if isinstance(raw_models, dict) else {}
+    sdk_model = (raw_models[0] if isinstance(raw_models, list)
+                 and len(raw_models) == 1 else None)
+    model = str(record.get("model") or sdk_model
+                or getattr(cfg, "dsh_model", None) or "deepseek-flash")
     if not models:
         models = {model: {"input": tokens_in, "cache_read": cache,
                           "output": out}}
@@ -966,7 +974,7 @@ def _review_round_usage(record, cfg):
     has_tokens = bool(tokens_in or cache or out or any(
         any(bucket.get(key) for key in ("input", "cache_read", "output"))
         for bucket in models.values() if isinstance(bucket, dict)))
-    if (cost is None or known is False) and has_tokens:
+    if (cost is None or known is False) and has_tokens and not usage.get("incomplete"):
         priced = 0.0
         resolvable = True
         reviewer_prices = _reviewer_price_table(cfg)
@@ -982,11 +990,15 @@ def _review_round_usage(record, cfg):
         if resolvable:
             cost = round(priced, 6)
             known = True
-    if cost is None or known is False:
+    if cost is None or known is False or usage.get("incomplete"):
         cost = None
         known = False
+    subtotal = (cost if known else record.get("priced_cost_subtotal_usd"))
+    if subtotal is None:
+        subtotal = usage.get("priced_cost_subtotal_usd")
     return {
         "tokens_in": tokens_in,
+        "priced_cost_subtotal_usd": subtotal,
         "cache_read_tokens": cache,
         "tokens_out": out,
         "total_tokens": total,
@@ -1013,16 +1025,9 @@ def _merge_preflight_usage(record, preflight, cfg):
             and "estimated_cost_usd" in preflight_record):
         preflight_record["cost"] = preflight_record.get("estimated_cost_usd")
     usage = _review_round_usage(preflight_record, cfg)
-    if not usage.get("tokens_in") and not usage.get("tokens_out"):
-        # A failed/empty pre-flight still gets an explicit zero record so the
-        # round can say it was charged/checked.
-        pass
     merged["preflight_usage"] = usage
-    if not any(int(usage.get(field) or 0) for field in
-               ("tokens_in", "cache_read_tokens", "tokens_out",
-                "total_tokens")):
-        # A ping with no readable usage must not perturb the paid round's
-        # totals or make a known review cost unknown by adding a zero model.
+    if (usage.get("cost_known") and not usage.get("cost")
+            and not usage.get("total_tokens")):
         return merged
     for field in ("tokens_in", "cache_read_tokens", "tokens_out",
                   "total_tokens"):
@@ -1053,10 +1058,11 @@ def _merge_preflight_usage(record, preflight, cfg):
             _as_cost(merged["cost"]) + _as_cost(usage["cost"]), 6)
         merged["cost_known"] = True
     else:
-        # Let _review_round_usage try to reprice the combined model buckets;
-        # otherwise the combined cost remains explicitly unknown.
+        known_subtotal, _ = _running_cost([merged, usage])
         merged["cost"] = None
         merged["cost_known"] = False
+        merged["priced_cost_subtotal_usd"] = known_subtotal
+        base_usage["incomplete"] = True
     return merged
 
 
@@ -2098,7 +2104,8 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                            policy=None, transport_name=None, limit=None,
                            cancel_check=None, budget=None, used_logs=None,
                            dsh_bin=None, model_spec=None,
-                           contributor_ok=None, patch=None):
+                           contributor_ok=None, patch=None,
+                           allow_paid=True):
     """One score re-prompt for one reviewer report.
 
     Resume the same reviewer session when it has an id; only a non-ok/dead
@@ -2108,6 +2115,9 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
     """
     review = review if isinstance(review, dict) else {}
     session_id = review.get("transport_session_id")
+    if not allow_paid:
+        return _reprompt_record([], "skipped", session_id,
+                                skipped_reason="cost ceiling is configured")
     report = str(report_text or review.get("answer") or "")
     remaining = None
     if budget is not None:
@@ -4264,6 +4274,7 @@ def _execute_once_impl(cfg, workspace, task, limit=None, progress_cb=None, label
             total_tokens=usage.get("total_tokens"),
             usage=usage,
             estimated_cost_usd=usage.get("estimated_cost_usd"),
+            priced_cost_subtotal_usd=usage.get("priced_cost_subtotal_usd"),
             cost_source="session_logs",
             cost_known=bool(usage.get("cost_known")),
             models=usage.get("models"),
@@ -15409,6 +15420,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             selected.get("candidates") or []))
                     if selected.get("status") == "selected":
                         selected_reviewer = selected.get("candidate")
+                    elif selected.get("status") == "budget_exceeded":
+                        review_degraded = True
+                        review_status = "stopped"
+                        review_error = "cost admission refused reviewer selection"
+                        run.update(status="budget_exceeded", stop_reason="budget",
+                                   error=review_error, review_in_flight=False)
                     elif _selection_infrastructure_failure(selected):
                         review_degraded = True
                         review_status = "error"
@@ -16680,16 +16697,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                  if review_backup_used else (selected_reviewer or {}).get("dsh_bin")),
                         model_spec=backup_spec if review_backup_used else selected_spec,
                         patch=None if review_backup_used else (selected_reviewer or {}).get("patch"),
-                        contributor_ok=job_contributor_ok)
+                        contributor_ok=job_contributor_ok,
+                        allow_paid=_optional_paid_setup_allowed(run, cfg))
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
-                        reprompt_cost = reprompt_record.get("priced_cost_subtotal_usd")
-                        if reprompt_cost:
-                            accounting = dict(reprompt_record, estimated_cost_usd=reprompt_cost,
-                                              known_cost_subtotal=not reprompt_record.get("cost_known"))
-                            _cost_settle(run, cost_ledger, "reviewer-score-followup",
-                                         accounting, job_budget,
-                                         operation_id="reviewer-score-followup-%d" % len(reviewer_executions))
+                        _cost_settle(run, cost_ledger, "reviewer-score-followup",
+                                     reprompt_record, job_budget,
+                                     operation_id="reviewer-score-followup-%d" % len(reviewer_executions))
                         for _log in reprompt_record.get("session_logs") or []:
                             used_logs.add(_log)
                     if reprompt_record.get("score") is not None:
@@ -18343,7 +18357,8 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             if budget_mod.JobBudget(None, max_cost).cost_exceeded(
                     spent, cost_known):
                 overrun = "budget"
-        if overrun and result.get("status") in (None, "", "running", "ok"):
+        if overrun and result.get("status") in (
+                None, "", "running", "ok", "ok_rescued", "ok_below_gate"):
             result["status"] = ("deadline_exceeded" if overrun == "deadline"
                                 else "budget_exceeded")
             result["stop_reason"] = ("deadline" if overrun == "deadline"

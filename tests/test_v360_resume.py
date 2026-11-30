@@ -484,6 +484,15 @@ class ResumeIntegrationTests(unittest.TestCase):
         checkpoint.finish("review-1", status="done", accepted=True,
                           score=9.0, blocking=0, cost=0.02,
                           report_text="# Independent review")
+        harness.save_run({
+            "id": run_id, "kind": "harness",
+            "created": "2026-01-01T00:00:00+00:00",
+            "workspace": str(self.workspace), "prompt": "Test the effective cost limit.",
+            "status": "ok_rescued", "review_passed": True,
+            "authority": envelope.to_dict(), "authority_version": envelope.version,
+            "job_max_cost_usd": 10.0, "estimated_cost_usd": 0.025,
+            "cost_known": True,
+        }, cfg)
         _text, run, _path = harness.resume_harness(
             {"resume_run_id": run_id}, cfg)
         self.assertEqual(run["status"], "budget_exceeded")
