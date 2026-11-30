@@ -320,20 +320,31 @@ def estimate_phase_cost(model, phase, agent_count=1, max_seconds=None,
 def daily_reconciled_cost(rows, saved_by_run, day):
     """Use dated phase costs and assign only the unallocated run total to its save date."""
     allocated = {}
-    spent_today = 0.0
+    incomplete_allocations = set()
+    todays_charges = []
     unknown = False
     for row in rows:
         if row.get("phase") == "prior":
             continue
-        actual = float(row.get("actual") or 0.0)
+        actual = row.get("actual") or 0.0
         run_id = row.get("run_id")
-        allocated[run_id] = allocated.get(run_id, 0.0) + actual
+        allocated[run_id], finite = _sum_amounts((allocated.get(run_id, 0.0), actual))
+        if not finite:
+            incomplete_allocations.add(run_id)
         if row.get("date") == day:
-            spent_today += actual
+            todays_charges.append(actual)
             unknown |= not bool(row.get("cost_known"))
-    residual = sum(max(0.0, float(total or 0.0) - allocated.get(run_id, 0.0))
-                   for run_id, total in saved_by_run.items())
-    return residual, spent_today, unknown
+    spent_today, finite_spend = _sum_amounts(todays_charges)
+    unallocated = []
+    for run_id, total in saved_by_run.items():
+        if total is None:
+            continue
+        if run_id in incomplete_allocations or not _valid_rate(total):
+            unknown = True
+            continue
+        unallocated.append(max(0.0, total - allocated.get(run_id, 0.0)))
+    residual, finite_residual = _sum_amounts(unallocated)
+    return residual, spent_today, unknown or not finite_spend or not finite_residual
 
 
 class CostLedger:
@@ -928,15 +939,15 @@ class CostLedger:
         base = _call_spent(spent_today, now)
         data = self.load()
         reservations = self._active(data.get("reservations") or {}, now_ts)
-        reserved = sum(float(item.get("estimate") or 0.0)
-                       for item in reservations.values()
-                       if str(item.get("date")) == day)
-        committed = 0.0
+        amounts = [base] + [
+            item.get("estimate") or 0.0 for item in reservations.values()
+            if str(item.get("date")) == day]
         if include_committed:
-            committed = sum(float(item.get("actual") or 0.0)
-                            for item in (data.get("committed") or {}).values()
-                            if str(item.get("date")) == day)
-        return round(base + reserved + committed, 6)
+            amounts.extend(item.get("actual") or 0.0
+                           for item in (data.get("committed") or {}).values()
+                           if str(item.get("date")) == day)
+        subtotal, _ = _sum_amounts(amounts)
+        return round(subtotal, 6)
 
     def check_live(self, run_id, phase, observed_cost, limit):
         """Whether an observed live cost may continue under the job ceiling.

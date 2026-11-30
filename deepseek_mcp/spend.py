@@ -36,18 +36,20 @@ def _reserved_today(cfg, now=None, reservation_ledger=None, saved_by_run=None):
         day = today_key(now)
         data = ledger.load()
         active = ledger._active(data.get("reservations") or {}, ledger.clock())
-        reserved = sum(float(item.get("estimate") or 0.0)
-                       for item in active.values()
-                       if str(item.get("date")) == day)
+        reserved, reserved_known = budget._sum_amounts(
+            item.get("estimate") or 0.0 for item in active.values()
+            if str(item.get("date")) == day)
         committed_rows = list((data.get("committed") or {}).values())
         residual, committed, unknown_commitment = budget.daily_reconciled_cost(
             committed_rows, saved_by_run or {}, day)
-        unknown = unknown_commitment or any(
+        spent, spent_known = budget._sum_amounts((committed, residual))
+        unknown = unknown_commitment or not spent_known or not reserved_known or any(
             not item.get("cost_known") for item in active.values() if str(item.get("date")) == day)
-        return round(residual + committed, 6), round(reserved, 6), unknown
+        return round(spent, 6), round(reserved, 6), unknown
     except Exception:
         # A corrupt/unreadable reservation ledger cannot prove headroom.
-        return sum(float(value or 0.0) for value in (saved_by_run or {}).values()), 0.0, True
+        spent, _ = budget._sum_amounts((saved_by_run or {}).values())
+        return spent, 0.0, True
 
 
 def budget_state(cfg, now=None, model_usage=None):
@@ -66,9 +68,11 @@ def budget_state(cfg, now=None, model_usage=None):
             spent, reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger, saved)
     except Exception:
         saved = ledger.daily_cost_entries(cfg, now)
-        spent = sum(float(value or 0.0) for value in saved.values())
+        spent, _ = budget._sum_amounts(saved.values())
         reserved, reserved_unknown = 0.0, True
-    effective = round(spent + reserved, 6)
+    effective, effective_known = budget._sum_amounts((spent, reserved))
+    effective = round(effective, 6)
+    reserved_unknown |= not effective_known
     alert = cfg.daily_alert_usd
     limit = cfg.daily_limit_usd
     alert_crossed = alert is not None and effective >= float(alert)

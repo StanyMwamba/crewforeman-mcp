@@ -742,12 +742,11 @@ def _reviewer_usage_aggregate(entries):
     input_tokens = cached_tokens = output_tokens = total_tokens = 0
     models = {}
     known = True
-    cost = 0.0
-    seen = False
+    cost_rows = []
     for entry in entries or []:
         if not isinstance(entry, dict) or entry.get("kind", "review") != "review":
             continue
-        seen = True
+        cost_rows.append(entry)
         usage = entry.get("usage") if isinstance(entry.get("usage"), dict) else {}
         inp = entry.get("tokens_in")
         cached = entry.get("cache_read_tokens")
@@ -773,11 +772,8 @@ def _reviewer_usage_aggregate(entries):
             target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
             for field in ("input", "cache_read", "output"):
                 target[field] += int(bucket.get(field) or 0)
-        if entry.get("cost_known") and isinstance(entry.get("cost"), (int, float)):
-            cost += _as_cost(entry["cost"])
-        else:
-            known = False
-    known = bool(known and seen)
+    cost, known = _running_cost(cost_rows)
+    known = bool(cost_rows) and known
     return {
         "input": input_tokens,
         "cached": cached_tokens,
@@ -785,7 +781,8 @@ def _reviewer_usage_aggregate(entries):
         "total": total_tokens,
         "models": models,
         "cost_known": known,
-        "estimated_cost_usd": round(cost, 6) if known else None,
+        "estimated_cost_usd": cost if known else None,
+        "priced_cost_subtotal_usd": cost,
     }
 
 
@@ -1052,17 +1049,11 @@ def _merge_preflight_usage(record, preflight, cfg):
         "total_tokens": merged["total_tokens"],
     })
     merged["usage"] = base_usage
-    if (merged.get("cost_known") and usage.get("cost_known")
-            and merged.get("cost") is not None
-            and usage.get("cost") is not None):
-        merged["cost"] = round(
-            _as_cost(merged["cost"]) + _as_cost(usage["cost"]), 6)
-        merged["cost_known"] = True
-    else:
-        known_subtotal, _ = _running_cost([merged, usage])
-        merged["cost"] = None
-        merged["cost_known"] = False
-        merged["priced_cost_subtotal_usd"] = known_subtotal
+    subtotal, known = _running_cost([merged, usage])
+    merged["cost"] = subtotal if known else None
+    merged["cost_known"] = known
+    merged["priced_cost_subtotal_usd"] = subtotal
+    if not known:
         base_usage["incomplete"] = True
     return merged
 

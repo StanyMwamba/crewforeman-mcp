@@ -472,7 +472,7 @@ class ModelUsage:
         self._other["total_tokens"] += tokens[4]
         if not cost_known or cost is None:
             self._other["cost_known"] = False
-        else:
+        if cost is not None:
             _add_cost(self._other, _float(cost))
         return self._other
 
@@ -493,7 +493,9 @@ class ModelUsage:
         table = self.reviewer_prices if reviewer else self.prices
         tokens = _tokens(execution)
         usage = execution.get("usage")
-        incomplete = isinstance(usage, dict) and bool(usage.get("incomplete"))
+        incomplete = ((isinstance(usage, dict) and bool(usage.get("incomplete")))
+                      or (execution.get("cost_known") is False
+                          and execution.get("priced_cost_subtotal_usd") is not None))
         score = execution.get("score")
         if score is None:
             score = execution.get("quality_score")
@@ -503,9 +505,11 @@ class ModelUsage:
             self._unattributed += 1
             score = None
         if not labels:
-            self._add_other(tokens, execution.get("estimated_cost_usd"),
-                            bool(execution.get("cost_known")) and
-                            execution.get("estimated_cost_usd") is not None)
+            estimate = execution.get("estimated_cost_usd")
+            self._add_other(
+                tokens, estimate if estimate is not None
+                else execution.get("priced_cost_subtotal_usd"),
+                bool(execution.get("cost_known")) and estimate is not None)
             return self
 
         # A multi-model dict can carry a token bucket per model.  A bare list
@@ -554,6 +558,8 @@ class ModelUsage:
                 supplied_known = False
             if incomplete:
                 row["cost_known"] = False
+                if len(labels) == 1:
+                    _add_cost(row, execution.get("priced_cost_subtotal_usd", 0.0))
                 self._unpriced.add(label)
             elif (source in ("vendor", "price_table", "sdk_usage")
                     and supplied_known and supplied is not None):
@@ -637,10 +643,8 @@ class ModelUsage:
             entry["reasoning_tokens"] += row["reasoning_tokens"]
             entry["total_tokens"] += row["total_tokens"]
             entry["models"].append(label)
-            if row["cost_known"]:
-                _add_cost(entry, row["cost"])
-            else:
-                entry["cost_known"] = False
+            _add_cost(entry, row["cost"])
+            entry["cost_known"] &= row["cost_known"]
         other = self._other
         if (other["tokens_in"] or other["cache_read_tokens"]
                 or other["cache_write_tokens"] or other["tokens_out"]
@@ -653,14 +657,13 @@ class ModelUsage:
             entry["output_tokens"] += other["tokens_out"]
             entry["reasoning_tokens"] += other["reasoning_tokens"]
             entry["total_tokens"] += other["total_tokens"]
-            if other["cost_known"]:
-                _add_cost(entry, other["cost"])
-            else:
-                entry["cost_known"] = False
+            _add_cost(entry, other["cost"])
+            entry["cost_known"] &= other["cost_known"]
         rollup = {}
         for vendor in sorted(buckets):
             entry = buckets[vendor]
             entry["models"] = sorted(entry["models"])
+            entry["priced_cost_subtotal_usd"] = round(entry["cost"], 6)
             entry["cost"] = (round(entry["cost"], 6)
                              if entry["cost_known"] else None)
             rollup[vendor] = entry
@@ -678,6 +681,7 @@ class ModelUsage:
             item["estimated_cost_usd"] = (
                 round(row["cost"], 6) if row["cost_known"] else None)
             item["cost_known"] = bool(row["cost_known"])
+            item["priced_cost_subtotal_usd"] = round(row["cost"], 6)
             item["cost_source"] = (row["cost_sources"][0]
                                    if row["cost_sources"] else "unknown")
             item["scores"] = scores
@@ -698,12 +702,14 @@ class ModelUsage:
             other["total_tokens"] += raw[label]["total_tokens"]
         other_cost, other_finite = budget._sum_amounts(
             [self._other["cost"]]
-            + [raw[label]["estimated_cost_usd"] for label in folded])
-        other["cost_known"] &= other_finite
+            + [raw[label]["priced_cost_subtotal_usd"] for label in folded])
+        other["cost_known"] &= other_finite and all(raw[label]["cost_known"] for label in folded)
+        other["priced_cost_subtotal_usd"] = round(other_cost, 6)
         other["estimated_cost_usd"] = round(other_cost, 6) if other["cost_known"] else None
         known_total, finite = budget._sum_amounts(
-            [self._other["cost"]] + [item["estimated_cost_usd"] for item in raw.values()])
-        all_known = bool(self._other["cost_known"]) and finite
+            [self._other["cost"]] + [item["priced_cost_subtotal_usd"] for item in raw.values()])
+        all_known = (bool(self._other["cost_known"]) and finite
+                     and all(item["cost_known"] for item in raw.values()))
         return {
             "version": 1,
             "max_models": self.max_models,
@@ -716,6 +722,7 @@ class ModelUsage:
                 "estimated_cost_usd": (round(known_total, 6)
                                        if all_known else None),
                 "cost_known": bool(all_known),
+                "priced_cost_subtotal_usd": round(known_total, 6),
             },
         }
 
