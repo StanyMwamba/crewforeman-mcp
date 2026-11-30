@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from deepseek_mcp import model_policy
 from deepseek_mcp import muse_worker
@@ -349,6 +350,19 @@ class MuseWorkerTest(unittest.TestCase):
                 pass
 
     # -- resume ----------------------------------------------------------
+
+    def test_invalid_resume_invocation_never_lists_sessions(self):
+        for options in (
+            {"session_id": "../outside"},
+            {"session_id": "known", "approval_mode": "invalid"},
+            {"session_id": "known", "reasoning_effort": "invalid"},
+        ):
+            with self.subTest(options=options):
+                lister = mock.Mock(return_value=["known"])
+                result = self._execute(session_lister=lister, **options)
+                self.assertEqual(result["stop_reason"], "launch_error")
+                lister.assert_not_called()
+        self.assertFalse(_read_argv_rows(self.env["FAKE_MUSE_ARGV"]))
 
     def test_resume_validates_session_id(self):
         result = self._execute(

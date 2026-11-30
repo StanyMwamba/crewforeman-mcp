@@ -781,6 +781,14 @@ class MuseRunRecordUsageTests(_FakeRoot):
         # (64576*1.0 + 0*0.1 + 290*4.0) / 1e6 fallback Ember prices.
         self.assertAlmostEqual(run.get("estimated_cost_usd") or 0.0,
                                0.065736, places=6)
+        probe_charge = run["builder_probe_usage"]["muse"]["cost_usd"]
+        self.assertGreater(probe_charge, 0)
+        concurrency_charge = run["muse_concurrency_probe"]["estimated_cost_usd"]
+        self.assertGreater(concurrency_charge, 0)
+        expected_spend = run["estimated_cost_usd"] + probe_charge + concurrency_charge
+        self.assertAlmostEqual(run["job_cost_usd"], expected_spend, places=6)
+        self.assertAlmostEqual(run["cost_ledger"]["committed"],
+                               expected_spend, places=6)
         usage = run.get("usage") or {}
         self.assertEqual(usage.get("input_tokens"), 64576)
         self.assertEqual(usage.get("output_tokens"), 290)
