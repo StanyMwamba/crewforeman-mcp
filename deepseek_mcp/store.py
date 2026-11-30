@@ -389,8 +389,19 @@ def save_run(run, cfg, ledger=True):
             total = run.get("estimated_cost_usd")
             if not isinstance(total, (int, float)):
                 total = 0.0
+            appended = False
+
+            def append_spend():
+                nonlocal appended
+                appended = ledger.append_run(cfg, run)
+                return appended
+
             budget.CostLedger(cfg.state_dir).mark_reflected(
-                run["id"], total=total, append_spend=lambda: ledger.append_run(cfg, run))
+                run["id"], total=total, append_spend=append_spend)
+            if not appended:
+                # A lock timeout must not discard the completed spend.
+                # Leave reservations unreflected until a later successful save.
+                ledger.append_run(cfg, run)
         except Exception:
             pass
     return str(base.with_suffix(".md"))

@@ -108,6 +108,16 @@ class WorkerBoundaries(unittest.TestCase):
             with self.assertRaises(BudgetExceeded):
                 ledger.reserve("second", "builder", 2.5, daily_limit=10)
 
+    def test_retry_refuses_when_daily_builder_reservation_is_missing(self):
+        from deepseek_mcp.budget import CostLedger, CostUnknown
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            with self.assertRaises(CostUnknown):
+                ledger.reserve("job", "builder-retry", 1, daily_limit=10,
+                               builder_cost_floor=7)
+            self.assertEqual(ledger.snapshot("job")["reserved"], 0)
+
     def test_committed_settlement_survives_snapshot_error(self):
         from deepseek_mcp.budget import CostLedger
 

@@ -21,7 +21,7 @@ def spend_today(cfg, now=None):
     return ledger.spend_today(cfg, now=now)
 
 
-def _reserved_today(cfg, now=None):
+def _reserved_today(cfg, now=None, reservation_ledger=None):
     """Active cost reservations for today (P2-3), best effort.
 
     Reservations are money that a concurrent job has already committed to
@@ -30,7 +30,7 @@ def _reserved_today(cfg, now=None):
     """
     try:
         from . import budget
-        ledger = budget.CostLedger(
+        ledger = reservation_ledger or budget.CostLedger(
             getattr(cfg, "state_dir", None),
             ttl=getattr(cfg, "cost_reservation_ttl_seconds", 900))
         day = today_key(now)
@@ -63,8 +63,15 @@ def budget_state(cfg, now=None, model_usage=None):
     / ``ModelUsage.finish`` returns) contributes a ``by_vendor`` rollup to the
     payload.  All pre-existing keys are unchanged.
     """
-    spent = spend_today(cfg, now)
-    reserved, reserved_unknown = _reserved_today(cfg, now)
+    from . import budget
+    reservation_ledger = budget.CostLedger(getattr(cfg, "state_dir", None))
+    try:
+        with reservation_ledger._locked():
+            spent = spend_today(cfg, now)
+            reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger)
+    except Exception:
+        spent = spend_today(cfg, now)
+        reserved, reserved_unknown = 0.0, True
     effective = round(spent + reserved, 6)
     alert = cfg.daily_alert_usd
     limit = cfg.daily_limit_usd
