@@ -194,6 +194,7 @@ class ResumeAttentionTests(unittest.TestCase):
     def test_chosen_per_job_model_is_executed_with_its_spec(self):
         option = "Anthropic/claude-opus-5-5 (same vendor)"
         attention = _attention("Anthropic", "claude-opus-5-5", option)
+        attention["evidence"]["candidates"][0]["name"] = "job-reviewer"
         target = types.SimpleNamespace(
             provider="anthropic", model="claude-opus-5-5",
             vendor="Anthropic")

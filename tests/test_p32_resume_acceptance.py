@@ -71,7 +71,7 @@ task = sys.argv[-1] if len(sys.argv) else ''
 workspace = Path.cwd()
 if 'INDEPENDENT REVIEWER' in task:
     resumed = 'Resumed review checkpoint' in task
-    source = 'RESUME_REPORT' if resumed else 'FIRST_REPORT'
+    source = 'FAKE_DSH_RESUME_REPORT' if resumed else 'FAKE_DSH_FIRST_REPORT'
     report = Path(os.environ[source]).read_text(encoding='utf-8')
     (workspace / 'REVIEW.md').write_text(report, encoding='utf-8')
     if resumed:
@@ -80,7 +80,7 @@ if 'INDEPENDENT REVIEWER' in task:
     print(json.dumps({'type': 'error', 'message': 'Insufficient Balance'}),
           flush=True)
     sys.exit(1)
-real = os.environ['WRAP_REAL_DSH']
+real = os.environ['FAKE_DSH_WRAP_REAL_DSH']
 os.execv(real, [real] + sys.argv[1:])
 '''
 
@@ -133,9 +133,9 @@ class ResumeAcceptanceTests(unittest.TestCase):
         resume_path.write_text(resume_report, encoding="utf-8")
         env = base_env(root, fake_dsh=wrapper)
         env.update({
-            "WRAP_REAL_DSH": str(fake),
-            "FIRST_REPORT": str(first_path),
-            "RESUME_REPORT": str(resume_path),
+            "FAKE_DSH_WRAP_REAL_DSH": str(fake),
+            "FAKE_DSH_FIRST_REPORT": str(first_path),
+            "FAKE_DSH_RESUME_REPORT": str(resume_path),
             "DSH_REVIEW_PREFLIGHT": "0",
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",

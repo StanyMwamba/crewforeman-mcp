@@ -6469,6 +6469,9 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
         scope = {"builder_cost_floor": builder_cost_floor} if builder_cost_floor else {}
         if isinstance(seconds, (int, float)) and seconds > 0:
             scope["ttl"] = max(getattr(ledger, "ttl", 900), int(seconds) + 120)
+        elif has_ceiling:
+            scope["live_owner"] = {"pid": os.getpid(),
+                                   "started": platforms.proc_start_time(os.getpid())}
         if daily_limit is not None:
             from .ledger import daily_cost_entries
             scope["saved_costs"] = lambda when: daily_cost_entries(cfg, when)
@@ -13193,6 +13196,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 output_files=builder.get("output_files") or [],
                 transport=builder.get("transport") or "headless",
                 seconds=builder.get("seconds"),
+                estimated_cost_usd=builder.get("estimated_cost_usd"),
                 error=(builder.get("error") or "")[:500] or None,
             )
         except Exception:
@@ -15789,6 +15793,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 or selected_spec),
                             whole_job_limit=job_budget.max_seconds)
                         reviewer_executions.append(preflight)
+                        if preflight.get("cost_known") and preflight.get("estimated_cost_usd"):
+                            _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
+                                         operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                         used_logs.update(preflight.get("session_logs") or [])
                         _answered = (
                             preflight.get("status") == "ok"
@@ -15881,6 +15888,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                     dsh_bin=reviewer_backup["bin"]) or backup_spec,
                                 whole_job_limit=job_budget.max_seconds)
                             reviewer_executions.append(_backup_preflight)
+                            if _backup_preflight.get("cost_known") and _backup_preflight.get("estimated_cost_usd"):
+                                _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
+                                             operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                             used_logs.update(
                                 _backup_preflight.get("session_logs") or [])
                             review_backup_identity = (
@@ -18422,6 +18432,13 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             saved["attention_" + name] = args.get(name)
             resume_args["attention_" + name] = args.get(name)
     if builder_phase.get("status") == "done":
+        if "estimated_cost_usd" in builder_data:
+            prior_builder_cost = builder_data["estimated_cost_usd"]
+        else:
+            prior_builder_cost = saved.get("estimated_cost_usd")
+            completed_review_cost, known_review_cost = _running_cost(prior_rounds)
+            if isinstance(prior_builder_cost, (int, float)) and known_review_cost:
+                prior_builder_cost = max(0.0, prior_builder_cost - completed_review_cost)
         resume_args["_prior_builder"] = {
             "status": "ok",
             "answer": saved.get("answer"),
@@ -18429,7 +18446,7 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             "output_files": builder_data.get("output_files")
             or saved.get("output_files") or [],
             "session_logs": [],
-            "estimated_cost_usd": saved.get("estimated_cost_usd"),
+            "estimated_cost_usd": prior_builder_cost,
             "tokens_in": saved.get("tokens_in"),
             "cache_read_tokens": saved.get("cache_read_tokens"),
             "tokens_out": saved.get("tokens_out"),

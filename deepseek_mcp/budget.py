@@ -419,7 +419,16 @@ class CostLedger:
             except (TypeError, ValueError):
                 expires = 0
             if expires and expires <= now_ts:
-                continue
+                owner = item.get("live_owner") or {}
+                if not owner:
+                    continue
+                from . import platforms
+                pid = owner.get("pid")
+                if not platforms.pid_alive(pid):
+                    continue
+                current_start = platforms.proc_start_time(pid)
+                if current_start and owner.get("started") and current_start != owner["started"]:
+                    continue
             active[key] = item
         return active
 
@@ -439,7 +448,7 @@ class CostLedger:
     # -- admission -------------------------------------------------------
     def reserve(self, run_id, phase, estimate, ttl=None, cost_known=True,
                 job_limit=None, daily_limit=None, spent_today=0.0, now=None,
-                allow_overrun=False, settled_run_ids=None, builder_cost_floor=None, saved_costs=None):
+                allow_overrun=False, settled_run_ids=None, builder_cost_floor=None, saved_costs=None, live_owner=None):
         """Reserve an estimate; raise when a ceiling would be exceeded.
 
         ``spent_today`` is settled spend already recorded elsewhere today.
@@ -581,6 +590,8 @@ class CostLedger:
             reservation["overrun"] = bool(
                 over_limit and allow_overrun and run_committed <= 0
                 and run_reserved <= 0)
+            if live_owner:
+                reservation["live_owner"] = dict(live_owner)
             reservations[reservation["id"]] = reservation
             data["reservations"] = reservations
             self._write(data)

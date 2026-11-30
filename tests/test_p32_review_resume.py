@@ -184,7 +184,7 @@ class ResumeIntegrationTests(unittest.TestCase):
             "    print(json.dumps({'type': 'error',\n"
             "                      'message': 'Insufficient Balance'}), flush=True)\n"
             "    sys.exit(1)\n"
-            "real = os.environ['WRAP_REAL_DSH']\n"
+            "real = os.environ['FAKE_DSH_WRAP_REAL_DSH']\n"
             "os.execv(real, [real] + sys.argv[1:])\n")
         return write_fake_script(path, body)
 
@@ -198,7 +198,7 @@ class ResumeIntegrationTests(unittest.TestCase):
         wrapper = self._wrapper(root, fake)
         env = base_env(root, fake_dsh=wrapper)
         env.update({
-            "WRAP_REAL_DSH": str(fake),
+            "FAKE_DSH_WRAP_REAL_DSH": str(fake),
             "DSH_REVIEW_PREFLIGHT": "0",
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",
@@ -473,7 +473,7 @@ class LiveProgressResumeTests(unittest.TestCase):
             "workspace = Path.cwd()\n"
             "if 'INDEPENDENT REVIEWER' in task:\n"
             "    if 'Resumed review checkpoint' not in task:\n"
-            "        Path(os.environ['LIVE_FIRST_TASK']).write_text(task)\n"
+            "        Path(os.environ['FAKE_DSH_LIVE_FIRST_TASK']).write_text(task)\n"
             "        progress = (\n"
             "            '@@REVIEW_PROGRESS@@ area=deliverables | status=checked\\n'\n"
             "            '@@REVIEW_PROGRESS@@ defect=blocking | area=deliverables | '\n"
@@ -485,7 +485,7 @@ class LiveProgressResumeTests(unittest.TestCase):
             "                       'content': [{'type': 'text',\n"
             "                                    'text': progress}]}}}), flush=True)\n"
             "        os.kill(os.getpid(), signal.SIGKILL)\n"
-            "    Path(os.environ['LIVE_RESUME_TASK']).write_text(task)\n"
+            "    Path(os.environ['FAKE_DSH_LIVE_RESUME_TASK']).write_text(task)\n"
             "    report = ('# Independent review\\n\\n## Score\\n'\n"
             "              'Final quality score: 9.0/10\\n\\n'\n"
             "              '## Blocking defects\\nNone\\n\\n'\n"
@@ -515,8 +515,8 @@ class LiveProgressResumeTests(unittest.TestCase):
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",
             "DSH_QUALITY_CONVERGENCE": "observe",
-            "LIVE_FIRST_TASK": str(root / "first-task.txt"),
-            "LIVE_RESUME_TASK": str(root / "resume-task.txt"),
+            "FAKE_DSH_LIVE_FIRST_TASK": str(root / "first-task.txt"),
+            "FAKE_DSH_LIVE_RESUME_TASK": str(root / "resume-task.txt"),
         })
         args = {"prompt": "Build a tiny note.", "workspace": str(workspace),
                 "sandbox": "danger", "quality": True,

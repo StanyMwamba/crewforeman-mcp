@@ -26,9 +26,9 @@ import sys
 
 task = sys.argv[-1] if len(sys.argv) > 1 else ""
 first = task.splitlines()[0] if task else ""
-with open(os.environ["COUNT_OUT"], "a", encoding="utf-8") as handle:
+with open(os.environ["FAKE_DSH_COUNT_OUT"], "a", encoding="utf-8") as handle:
     handle.write(json.dumps({"first": first, "chars": len(task)}) + "\n")
-fake = os.environ["COUNT_FAKE_DSH"]
+fake = os.environ["FAKE_DSH_COUNT_FAKE_DSH"]
 os.execv(fake, [fake] + sys.argv[1:])
 '''
 
@@ -114,8 +114,8 @@ class ReviewResumeTests(unittest.TestCase):
     def _counted_env(self, counter, **extra):
         wrapper = _write_script(self.root / "count-wrapper", COUNT_WRAPPER)
         env = dict(self.env)
-        env.update({"COUNT_FAKE_DSH": str(self.fake),
-                    "COUNT_OUT": str(counter),
+        env.update({"FAKE_DSH_COUNT_FAKE_DSH": str(self.fake),
+                    "FAKE_DSH_COUNT_OUT": str(counter),
                     "DSH_BIN": str(wrapper)})
         env.update(extra)
         return wrapper, env

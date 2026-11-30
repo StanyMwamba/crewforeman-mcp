@@ -312,15 +312,15 @@ class AuthorityRunIntegrationTests(unittest.TestCase):
             self.wrapper,
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
-            "with open(os.environ['P2_COUNT_OUT'], 'a') as handle:\n"
+            "with open(os.environ['FAKE_DSH_P2_COUNT_OUT'], 'a') as handle:\n"
             "    handle.write('call\\n')\n"
-            "fake = os.environ['P2_FAKE_DSH']\n"
+            "fake = os.environ['FAKE_DSH_P2_FAKE_DSH']\n"
             "os.execv(fake, [fake] + sys.argv[1:])\n")
         self.env = base_env(self.root, fake_dsh=self.wrapper,
                             sessions=self.root / "sessions")
         self.env.update({
-            "P2_COUNT_OUT": str(self.counter),
-            "P2_FAKE_DSH": str(self.fake),
+            "FAKE_DSH_P2_COUNT_OUT": str(self.counter),
+            "FAKE_DSH_P2_FAKE_DSH": str(self.fake),
             "DSH_AUTO_SKILLS": "off",
             "DSH_LIVE_SCALING": "0",
         })
