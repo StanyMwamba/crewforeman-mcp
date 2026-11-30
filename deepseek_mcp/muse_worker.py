@@ -393,8 +393,10 @@ def build_argv(task, workspace, model, role="builder", session_id=None,
             raise ValueError("invalid reasoning_effort; expected one of %s"
                              % ", ".join(REASONING_EFFORTS))
         argv.extend(["--reasoning-effort", effort])
-    if session_id:
-        argv.extend(["--session-id", str(session_id)])
+    if session_id is not None:
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", session_id):
+            raise ValueError("invalid Muse session ID")
+        argv.extend(["--session-id", session_id])
     steps = _positive_int(max_model_steps)
     if steps is not None:
         argv.extend(["--max-model-steps", str(steps)])
@@ -967,6 +969,7 @@ def _run_one_muse_probe_step(cfg, n, model, binary, timeout=20.0,
         "cache_read_tokens": result.get("cache_read_tokens") or 0,
         "tokens_out": result.get("tokens_out") or 0,
         "estimated_cost_usd": result.get("estimated_cost_usd"),
+        "priced_cost_subtotal_usd": result.get("priced_cost_subtotal_usd"),
         "cost_known": bool(result.get("cost_known")),
         "seconds": result.get("seconds") or 0.0,
     }
@@ -1449,19 +1452,6 @@ def execute(cfg, workspace, task, model=None, role="builder",
     effective_session = session_id
     effective_task = task
     provisional_resume = False
-    if session_id:
-        if _validate_muse_session(session_id, session_lister=session_lister,
-                                  muse_bin=binary):
-            session_resume = "resumed"
-        else:
-            # No `muse resume` probe: the real 1.4.24 CLI never exits 0
-            # headless (`Failed to initialize input reader`).  Pass
-            # --session-id regardless -- the CLI continues a stopped
-            # session transparently and adopts an unknown id fresh --
-            # and label the outcome after the run from the observed
-            # stream (same stream id, first sequence > 1 means the
-            # prior log continued).
-            provisional_resume = True
     if reasoning_effort is None:
         reasoning_effort = _cfg_get(cfg, "muse_reasoning_effort", None) or None
     if max_model_steps is None:
@@ -1514,11 +1504,24 @@ def execute(cfg, workspace, task, model=None, role="builder",
             tokens={"input": 0, "cache_read": 0, "cache_write": 0,
                     "output": 0, "reasoning": 0},
             saw_usage=False, model=model, cfg=cfg, role=role,
-            session_resume=("failed" if provisional_resume
-                            else session_resume),
+            session_resume="failed" if session_id is not None else "none",
             transport_session_id=None, provider_id="", contributor=False,
             warnings=[], usage_models={}, subagent_spawns=0,
             sandbox=effective_sandbox, stop_reason="launch_error")
+
+    if session_id:
+        if _validate_muse_session(session_id, session_lister=session_lister,
+                                  muse_bin=binary):
+            session_resume = "resumed"
+        else:
+            # No `muse resume` probe: the real 1.4.24 CLI never exits 0
+            # headless (`Failed to initialize input reader`).  Pass
+            # --session-id regardless -- the CLI continues a stopped
+            # session transparently and adopts an unknown id fresh --
+            # and label the outcome after the run from the observed
+            # stream (same stream id, first sequence > 1 means the
+            # prior log continued).
+            provisional_resume = True
 
     tools = {}
     events_count = 0

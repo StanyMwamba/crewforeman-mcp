@@ -295,7 +295,7 @@ class ResumeIntegrationTests(unittest.TestCase):
         redacted workspace before restoring REVIEW.md.
         """
         run_id = "accepted-checkpoint-only-1"
-        home = self.root / "home"
+        home = self.root / "synthetic-user-root"
         workspace = home / "DeepSeek-MCP" / "harness-workspace"
         workspace.mkdir(parents=True)
         review_md = workspace / "REVIEW.md"
@@ -311,17 +311,26 @@ class ResumeIntegrationTests(unittest.TestCase):
         }}
         checkpoint = self._checkpoint(run_id, ["builder", "review-1"], metadata)
         checkpoint.finish("builder", status="done", answer="done",
-                          output_files=["deliverable.md"], seconds=1.0)
+                          output_files=["deliverable.md"], seconds=1.0,
+                          estimated_cost_usd=0.025)
         checkpoint.finish(
             "review-1", status="done", accepted=True, score=8.7, blocking=0,
             report_text="# Independent review\n\nFinal quality score: 8.7/10\n",
-            report="~/DeepSeek-MCP/harness-workspace/REVIEW.md", seconds=2.0)
+            report="~/DeepSeek-MCP/harness-workspace/REVIEW.md", seconds=2.0,
+            cost=None, priced_cost_subtotal_usd=0.05, cost_known=False)
         self.assertFalse((self.root / "runs" / (run_id + ".json")).exists())
         cfg = self._cfg(self.root / "no-such-dsh-binary")
+        ledger = harness.budget_mod.CostLedger(cfg.state_dir)
+        ledger.settle(run_id, 0.09, phase="review", cost_known=False)
         with mock.patch.dict(os.environ, {"HOME": str(home),
                                           "USERPROFILE": str(home)}, clear=False):
-            _text, run, _path = harness.resume_harness(
-                {"resume_run_id": run_id}, cfg)
+            for _ in range(2):
+                _text, run, _path = harness.resume_harness(
+                    {"resume_run_id": run_id}, cfg)
+                self.assertEqual(run["job_cost_usd"], 0.09)
+                self.assertFalse(run["job_cost_known"])
+                self.assertEqual(run["priced_cost_subtotal_usd"], 0.075)
+                self.assertIsNone(run["estimated_cost_usd"])
         self.assertEqual(run.get("status"), "ok")
         self.assertEqual(run.get("review_status"), "accepted")
         saved_path = self.root / "runs" / (run_id + ".json")

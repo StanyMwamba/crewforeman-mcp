@@ -1962,6 +1962,8 @@ def _sum_executions(executions):
     tokens_in = cache_read = tokens_out = total_tokens = 0
     models = {}
     for execution in executions:
+        if execution.get("budget_only"):
+            continue
         if execution.get("estimated_cost_usd") is None:
             cost_known = False
             total_cost += float(execution.get("priced_cost_subtotal_usd") or 0.0)
@@ -2211,8 +2213,8 @@ def _merge_reprompt_usage(entry, record):
             and entry_view.get("cost") is not None):
         entry_view["estimated_cost_usd"] = entry_view.get("cost")
     totals = _sum_executions([entry_view, record])
-    for key in ("estimated_cost_usd", "cost_known", "tokens_in",
-                "cache_read_tokens", "tokens_out", "total_tokens", "models"):
+    for key in ("estimated_cost_usd", "priced_cost_subtotal_usd",
+                "cost_known", "tokens_in", "cache_read_tokens", "tokens_out", "total_tokens", "models"):
         if key in totals:
             entry[key] = totals[key]
     # Review entries keep the priced cost under ``cost`` (not
@@ -5840,6 +5842,7 @@ def _prior_rounds(manifest):
                 "creative_cap": bool(data.get("creative_cap")),
                 "seconds": data.get("seconds"),
                 "cost": data.get("cost"),
+                "priced_cost_subtotal_usd": data.get("priced_cost_subtotal_usd"),
                 "tokens_in": data.get("tokens_in"),
                 "cache_read_tokens": data.get("cache_read_tokens"),
                 "tokens_out": data.get("tokens_out"),
@@ -5873,6 +5876,7 @@ def _prior_rounds(manifest):
                 "fixes": list(data.get("fixes") or []),
                 "seconds": data.get("seconds"),
                 "cost": data.get("cost"),
+                "priced_cost_subtotal_usd": data.get("priced_cost_subtotal_usd"),
                 "tokens_in": data.get("tokens_in"),
                 "cache_read_tokens": data.get("cache_read_tokens"),
                 "tokens_out": data.get("tokens_out"),
@@ -5996,21 +6000,20 @@ def _saved_elapsed_seconds(saved, manifest, limit=None):
     return round(max(0.0, total), 1)
 
 
-def _resume_spend(saved, prior_rounds):
-    """Estimated spend already booked by a checkpointed run."""
-    executions = saved.get("executions")
-    if executions:
-        return _running_cost(executions)
-    rows = []
-    builder = saved.get("builder") or {}
-    builder_cost = builder.get("cost")
-    if builder_cost is None:
-        builder_cost = saved.get("estimated_cost_usd")
-    if builder_cost is not None:
-        rows.append({"estimated_cost_usd": builder_cost})
-    for item in prior_rounds or []:
-        rows.append({"estimated_cost_usd": (item or {}).get("cost")})
-    return _running_cost(rows)
+def _resume_spend(saved, prior_rounds, builder_data=None):
+    """Recover work charges from a run record or its completed phases."""
+    rows = saved.get("executions")
+    if not rows:
+        builder = builder_data or {}
+        if "estimated_cost_usd" not in builder:
+            builder = saved.get("builder")
+        rows = ([builder] if builder else []) + list(prior_rounds or [])
+    spent, known = _running_cost(rows)
+    whole = saved.get("estimated_cost_usd")
+    if whole is not None:
+        return max(spent, _as_cost(whole)), bool(saved.get("cost_known", True))
+    spent = max(spent, float(saved.get("priced_cost_subtotal_usd") or 0.0))
+    return spent, known and bool(rows) and bool(saved.get("cost_known", True))
 
 
 def _scaling_candidates(workspace, files, answer):
@@ -6572,6 +6575,8 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
     known = bool((execution or {}).get("cost_known"))
     actual = ((execution or {}).get("estimated_cost_usd")
               if known or (execution or {}).get("known_cost_subtotal") else None)
+    if actual is None:
+        actual = (execution or {}).get("priced_cost_subtotal_usd")
     if actual is not None and execution.get("previously_settled_cost_usd"):
         actual = max(0.0, _as_cost(actual) - execution["previously_settled_cost_usd"])
     try:
@@ -9832,7 +9837,8 @@ def _probe_usage_entry(label, vendor, probed_run):
                  "tokens_in": int(tokens_in or 0),
                  "tokens_out": int(tokens_out or 0),
                  "estimated_cost_usd": (None if cost is None
-                                        else _as_cost(cost))}
+                                        else _as_cost(cost)),
+                 "priced_cost_subtotal_usd": probed_run.get("priced_cost_subtotal_usd")}
     except (TypeError, ValueError):
         return None
     # Session logs the probe wrote: worker scans must exclude them so the
@@ -12364,30 +12370,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     except Exception as exc:
         run["cost_ledger_error"] = api.redact_secrets(str(exc))
     carried_cost = 0.0
+    carried_cost_known = True
     if cost_ledger is not None:
         try:
             # A resume/restart is a new attempt but the same job. Seed the
             # already-booked cost so admission for its remaining phases cannot
             # ignore what the earlier attempt spent.
-            prior_spent, prior_known = 0.0, True
-            seen_prior = False
             prior_items = list(args.get("_prior_rounds") or [])
             if args.get("_prior_builder") is not None:
-                prior_items.append(args.get("_prior_builder"))
-            for item in prior_items:
-                if not isinstance(item, dict):
-                    continue
-                seen_prior = True
-                cost = item.get("estimated_cost_usd")
-                if cost is None:
-                    cost = item.get("cost")
-                if cost is None:
-                    prior_known = False
-                else:
-                    try:
-                        prior_spent += _as_cost(cost)
-                    except (TypeError, ValueError):
-                        prior_known = False
+                prior_items.append(args["_prior_builder"])
+            prior_items = [item for item in prior_items if isinstance(item, dict)]
+            prior_spent, prior_known = _running_cost(prior_items)
+            seen_prior = bool(prior_items)
             represented_prior_cost = prior_spent
             source_run = args.get("_source_run_id")
             if source_run:
@@ -12396,11 +12390,12 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 prior_known = prior_known and bool(source_cost.get("cost_known", True))
                 seen_prior = seen_prior or prior_spent > 0 or not prior_known
             if seen_prior:
+                carried_cost = max(0.0, prior_spent - represented_prior_cost)
+                carried_cost_known = prior_known
                 if prior_known:
-                    carried_cost = max(0.0, prior_spent - represented_prior_cost)
                     run["reused_cost_usd"] = prior_spent
                 cost_ledger.record_committed(
-                    run["id"], prior_spent if prior_known else None,
+                    run["id"], prior_spent,
                     phase="prior", cost_known=prior_known)
             # Every run record carries the reservation view, even when the
             # builder is reused from a checkpoint and no new reservation is
@@ -12430,9 +12425,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
 
     overall_started = time.time()
     executions = []
-    if carried_cost:
-        executions.append({"estimated_cost_usd": carried_cost,
-                           "cost_known": True, "resumed": True})
+    if carried_cost or not carried_cost_known:
+        executions.append({
+            "estimated_cost_usd": carried_cost if carried_cost_known else None,
+            "priced_cost_subtotal_usd": carried_cost,
+            "cost_known": carried_cost_known,
+            "budget_only": True,
+        })
     used_logs = set()
     # R2: capture a bounded baseline before the builder writes, so the
     # reviewer can start from the connector diff instead of the whole repo.
@@ -12640,8 +12639,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 if run.get("muse_concurrency_probe"):
                     muse_probe = run["muse_concurrency_probe"]
                     setup_usage.append(muse_probe)
-                    if muse_probe.get("estimated_cost_usd") is None and muse_probe.get("priced_cost_subtotal_usd"):
-                        setup_usage.append({"estimated_cost_usd": muse_probe["priced_cost_subtotal_usd"]})
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -12665,8 +12662,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 if run.get("muse_concurrency_probe"):
                     muse_probe = run["muse_concurrency_probe"]
                     setup_usage.append(muse_probe)
-                    if muse_probe.get("estimated_cost_usd") is None and muse_probe.get("priced_cost_subtotal_usd"):
-                        setup_usage.append({"estimated_cost_usd": muse_probe["priced_cost_subtotal_usd"]})
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -12712,6 +12707,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     cancel_check=cancel_check,
                     usage_sink=_single_probe_usage,
                     contributor_ok=_exec_kwargs.get("contributor_ok"))
+                run.setdefault("mixed_setup_usage", []).extend(_single_probe_usage)
                 if _quota_error:
                     builder = {"status": "error", "answer": None,
                                "exit_code": None, "error": _quota_error,
@@ -12775,13 +12771,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             setup_rows.append(run["muse_concurrency_probe"])
         if setup_rows:
             setup_total = _sum_executions(setup_rows)
-            executions.append(setup_total)
-            subtotal = setup_total["priced_cost_subtotal_usd"]
-            if subtotal:
-                _cost_settle(run, cost_ledger, "builder-setup",
-                             dict(setup_total, estimated_cost_usd=subtotal,
-                                  known_cost_subtotal=not setup_total["cost_known"]),
-                             job_budget, operation_id="builder-setup")
+            executions.append(dict(setup_total, budget_only=True))
+            _cost_settle(run, cost_ledger, "builder-setup", setup_total,
+                         job_budget, operation_id="builder-setup")
         _cost_settle(run, cost_ledger, "builder", builder, job_budget,
                      operation_id=(admission or {}).get(
                          "reservation", {}).get("id"))
@@ -13268,6 +13260,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 transport=builder.get("transport") or "headless",
                 seconds=builder.get("seconds"),
                 estimated_cost_usd=builder.get("estimated_cost_usd"),
+                priced_cost_subtotal_usd=builder.get("priced_cost_subtotal_usd"),
                 error=(builder.get("error") or "")[:500] or None,
             )
         except Exception:
@@ -15110,7 +15103,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         for item in review_rounds:
             reviewer_executions.append({
                 "status": "ok", "answer": None, "seconds": item.get("seconds"),
-                "estimated_cost_usd": item.get("cost"), "session_logs": [],
+                "estimated_cost_usd": item.get("cost"),
+                "priced_cost_subtotal_usd": item.get("priced_cost_subtotal_usd"),
+                "session_logs": [],
                 "transport_session_id": item.get("session_id"),
                 "transport": item.get("transport") or "headless",
                 "resumed": True,
@@ -16780,6 +16775,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     "creative_cap": bool(parsed.get("creative_cap")),
                     "seconds": review.get("seconds"),
                     "cost": review.get("estimated_cost_usd"),
+                    "priced_cost_subtotal_usd": review.get("priced_cost_subtotal_usd"),
                     "tokens_in": review.get("tokens_in"),
                     "cache_read_tokens": review.get("cache_read_tokens"),
                     "tokens_out": review.get("tokens_out"),
@@ -16905,6 +16901,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             creative_cap=entry["creative_cap"],
                             seconds=review.get("seconds"),
                             cost=entry.get("cost"),
+                            priced_cost_subtotal_usd=entry.get("priced_cost_subtotal_usd"),
                             tokens_in=entry.get("tokens_in"),
                             cache_read_tokens=entry.get("cache_read_tokens"),
                             tokens_out=entry.get("tokens_out"),
@@ -17363,7 +17360,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         run["crosscheck"] = crosscheck_record
     execution_rows = [
         {"label": "builder", "seconds": builder.get("seconds"),
-         "cost": builder.get("estimated_cost_usd"), "status": builder.get("status")}
+         "cost": builder.get("estimated_cost_usd"),
+         "priced_cost_subtotal_usd": builder.get("priced_cost_subtotal_usd"),
+         "status": builder.get("status")}
     ]
     if run.get("finisher"):
         execution_rows.append({
@@ -17375,7 +17374,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     execution_rows += [
         {"label": ("review" if item.get("kind") == "review" else "revision")
          + " %s" % item.get("round"), "seconds": item.get("seconds"),
-         "cost": item.get("cost"), "status": item.get("status")}
+         "cost": item.get("cost"),
+         "priced_cost_subtotal_usd": item.get("priced_cost_subtotal_usd"),
+         "status": item.get("status")}
         for item in review_rounds
     ]
     run["executions"] = execution_rows
@@ -18295,14 +18296,16 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
                        if spec.get("job_max_seconds") is not None
                        else saved.get("job_max_seconds"))
         elapsed = _saved_elapsed_seconds(saved, manifest, max_seconds)
-        spent, cost_known = _resume_spend(saved, prior_rounds)
-        if max_cost is not None:
-            try:
-                booked = budget_mod.CostLedger(cfg.state_dir).snapshot(run_id, limit=max_cost)
-                spent = max(spent, float(booked.get("committed") or 0.0))
-                cost_known = cost_known and bool(booked.get("cost_known", True))
-            except Exception:
-                cost_known = False
+        builder_data = ((manifest.get("phases") or {}).get("builder") or {}).get("data")
+        work_spend, work_cost_known = _resume_spend(saved, prior_rounds, builder_data)
+        spent = max(work_spend, float(saved.get("job_cost_usd") or 0.0))
+        cost_known = work_cost_known and bool(saved.get("job_cost_known", True))
+        try:
+            booked = budget_mod.CostLedger(cfg.state_dir).snapshot(run_id, limit=max_cost)
+            spent = max(spent, float(booked.get("committed") or 0.0))
+            cost_known = cost_known and bool(booked.get("cost_known", True))
+        except Exception:
+            cost_known = False
         overrun = None
         if max_seconds is not None:
             try:
@@ -18369,8 +18372,9 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             # result and finish the work item instead of asking again.
             result.pop("convergence_attention", None)
         result["status_vocabulary"] = "3.6"
-        if cost_known or spent > 0:
-            result["estimated_cost_usd"] = spent
+        result["estimated_cost_usd"] = work_spend if work_cost_known else None
+        result["priced_cost_subtotal_usd"] = work_spend
+        result["cost_known"] = work_cost_known
         result["job_cost_usd"] = spent
         result["job_cost_known"] = cost_known
         try:
@@ -18560,6 +18564,7 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             or saved.get("output_files") or [],
             "session_logs": [],
             "estimated_cost_usd": prior_builder_cost,
+            "priced_cost_subtotal_usd": builder_data.get("priced_cost_subtotal_usd"),
             "tokens_in": saved.get("tokens_in"),
             "cache_read_tokens": saved.get("cache_read_tokens"),
             "tokens_out": saved.get("tokens_out"),
