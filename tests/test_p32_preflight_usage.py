@@ -224,6 +224,18 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertEqual(payload["review_rounds"][0]["tokens_in"], 1000)
         self.assertEqual(payload["review_rounds"][0]["cost"], 0.00125)
 
+    def test_overflowing_review_and_preflight_keep_known_subtotal(self):
+        cfg = SimpleNamespace(dsh_model=MODEL, reviewer_prices={})
+        review = {"kind": "review", "cost": 1e308, "cost_known": True,
+                  "tokens_out": 1}
+        merged = harness._merge_preflight_usage(review, review, cfg)
+        self.assertIsNone(merged["cost"])
+        self.assertFalse(merged["cost_known"])
+        self.assertEqual(merged["priced_cost_subtotal_usd"], 1e308)
+        totals = harness._reviewer_usage_aggregate([review, review])
+        self.assertFalse(totals["cost_known"])
+        self.assertEqual(totals["priced_cost_subtotal_usd"], 1e308)
+
     def test_preflight_usage_is_folded_into_round_usage(self):
         from deepseek_mcp.config import Config
         cfg = Config({"reviewer_prices": {

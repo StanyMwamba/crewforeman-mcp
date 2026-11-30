@@ -304,6 +304,18 @@ class PhaseContinuationTests(Base):
 
 
 class CostAdmissionRegressionTests(Base):
+    def test_daily_reconciliation_marks_overflow_unknown(self):
+        day = "2099-04-01"
+        rows = [
+            {"run_id": run_id, "phase": "builder", "date": day,
+             "actual": 1e308, "cost_known": True}
+            for run_id in ("first", "second")
+        ]
+        residual, spent, unknown = budget.daily_reconciled_cost(rows, {}, day)
+        self.assertEqual(residual, 0.0)
+        self.assertEqual(spent, 1e308)
+        self.assertTrue(unknown)
+
     def _run(self):
         return {"id": "run-x", "cost_ledger_events": []}
 

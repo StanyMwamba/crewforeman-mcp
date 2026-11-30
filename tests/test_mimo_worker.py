@@ -802,10 +802,10 @@ class MimoWorkerCase(unittest.TestCase):
         result = mimo_worker.execute(
             self.cfg(mimo_prices={"other:vendor-9000": {
                 "input": 1.0, "cache_hit": 0.5, "output": 2.0,
-                "reasoning": 0.5}}),
+                "reasoning": 0.6}}),
             self.workspace, "priced", model="other/vendor-9000", timeout=15)
         self.assertTrue(result["cost_known"])
-        expected = round((60 * 1.0 + 30 * 0.5 + 45 * 2.0 + 15 * 0.5) / 1e6, 6)
+        expected = round((60 * 1.0 + 30 * 0.5 + 45 * 2.0 + 15 * 0.6) / 1e6, 6)
         self.assertEqual(result["estimated_cost_usd"], expected)
         self.assertEqual(result["cost_source"], "price_table")
         self.assert_cost_invariant(result)

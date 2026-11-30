@@ -102,7 +102,7 @@ class TestRecordLabels(unittest.TestCase):
             stderr_tail="",
             tokens={"input": 0, "cache_read": 0, "cache_write": 0,
                     "output": 0, "reasoning": 0},
-            saw_usage=False, vendor_cost=0.0, vendor_cost_steps=0,
+            saw_usage=False, priced_cost=0.0, vendor_cost_steps=0,
             subagent_spawns=0, model="mimo-pro", cfg=None,
             preset="workspace-write", stalled=False, timed_out=False,
             stop_reason="ok", transport_session_id="")

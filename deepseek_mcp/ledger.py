@@ -140,9 +140,7 @@ def spend_today(cfg, now=None):
                 run = {"id": entry["run_id"], "created": day + "T00:00:00",
                        "estimated_cost_usd": entry.get("cost")}
                 append_run(cfg, run)
-    total = 0.0
-    for entry in entries or []:
-        cost = entry.get("cost")
-        if isinstance(cost, (int, float)):
-            total += float(cost)
+    from . import budget
+    total, _ = budget._sum_amounts(
+        entry.get("cost") for entry in (entries or []))
     return round(total, 6)

@@ -59,6 +59,9 @@ class ModelUsageTests(unittest.TestCase):
         result = build_model_usage([execution, execution], cfg=_cfg())
         self.assertFalse(result["totals"]["cost_known"])
         self.assertIsNone(result["totals"]["estimated_cost_usd"])
+        self.assertEqual(result["totals"]["priced_cost_subtotal_usd"], 1e308)
+        self.assertEqual(next(iter(result["by_vendor"].values()))[
+            "priced_cost_subtotal_usd"], 1e308)
         totals = harness._sum_executions([execution, execution])
         self.assertFalse(totals["cost_known"])
         self.assertIsNone(totals["estimated_cost_usd"])
@@ -69,10 +72,11 @@ class ModelUsageTests(unittest.TestCase):
             "role": "builder", "models": {"deepseek-flash": {"input": 100}},
             "tokens_in": 100, "total_tokens": 100,
             "cost_source": "session_logs", "cost_known": False,
-            "usage": {"incomplete": True},
+            "usage": {"incomplete": True}, "priced_cost_subtotal_usd": 0.87,
         }], cfg=_cfg())
         label = "deepseek-official/deepseek-flash"
         self.assertFalse(result["models"][label]["cost_known"])
+        self.assertEqual(result["models"][label]["priced_cost_subtotal_usd"], 0.87)
         self.assertIsNone(result["models"][label]["estimated_cost_usd"])
         self.assertFalse(next(iter(result["by_vendor"].values()))["cost_known"])
         self.assertFalse(result["totals"]["cost_known"])
