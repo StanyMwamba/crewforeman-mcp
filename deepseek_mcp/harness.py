@@ -6424,7 +6424,7 @@ def _worker_phase_estimate(cfg, workers, agents, seconds, phase):
 
 
 def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
-                model=None, prices=None, estimate=None):
+                model=None, prices=None, estimate=None, builder_cost_floor=None):
     """Reserve a conservative phase estimate; return an error dict on refusal.
 
     A ledger that cannot be opened or read is fail-closed whenever *either* a
@@ -6466,6 +6466,7 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
         except Exception:
             first_phase = False
             prior_known = False
+        scope = {"builder_cost_floor": builder_cost_floor} if builder_cost_floor else {}
         reservation = ledger.reserve(
             run["id"], phase, estimate.get("cost_usd"),
             cost_known=bool(estimate.get("cost_known")),
@@ -6473,7 +6474,7 @@ def _cost_admit(run, cfg, ledger, phase, agents, seconds, job_budget,
             daily_limit=daily_limit,
             spent_today=spent_today,
             allow_overrun=(first_phase and bool(getattr(
-                cfg, "allow_first_phase_overrun", False))))
+                cfg, "allow_first_phase_overrun", False))), **scope)
     except (budget_mod.BudgetExceeded, budget_mod.CostUnknown) as exc:
         run.setdefault("cost_ledger_events", []).append({
             "phase": phase, "event": "refused", "reason": str(exc),
@@ -6567,9 +6568,12 @@ def _cost_settle(run, ledger, phase, execution, job_budget,
     except Exception as exc:
         run["cost_ledger_error"] = api.redact_secrets(str(exc))
         return None
-    run["cost_ledger"] = ledger.snapshot(
-        run["id"], limit=job_budget.max_cost_usd, estimated=0.0,
-        cost_known=known)
+    try:
+        run["cost_ledger"] = ledger.snapshot(
+            run["id"], limit=job_budget.max_cost_usd, estimated=0.0,
+            cost_known=known)
+    except Exception as exc:
+        run["cost_ledger_error"] = api.redact_secrets(str(exc))
     run.setdefault("cost_ledger_events", []).append({
         "phase": phase, "event": "settled",
         "actual": result.get("actual"), "cost_known": known,
@@ -10803,22 +10807,18 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         _ledger = exec_kwargs.get("cost_ledger")
         _budget = exec_kwargs.get("job_budget")
         _radm = None
+        # Every launched result is added once to attempts.
+        spent, known = _running_cost([entry for tried in attempts for entry in tried])
         if _ceiling is not None:
             try:
-                # Every launched result is added once to attempts.
-                _spent_rows = [entry for tried in attempts for entry in tried]
-                _spent, _known = _running_cost(_spent_rows)
-            except Exception:
-                _spent, _known = 0.0, False
-            try:
-                _over = (not _known) or (
-                    float(_spent) >= float(_ceiling))
+                _over = (not known) or (
+                    float(spent) >= float(_ceiling))
             except Exception:
                 _over = True
             if _over:
                 _why = ("retry refused: whole-job cost ceiling reached "
                         "before the retry (spent %s, ceiling %s)"
-                        % (_spent, _ceiling))
+                        % (spent, _ceiling))
                 failures[idx] = RuntimeError(_why)
                 reg.record_failure("w%d" % idx, _why)
                 _publish_live()
@@ -10841,7 +10841,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                     cfg, [w], _wagents, _rsec, "builder-retry")
                 _radm = _cost_admit(
                     run, cfg, _ledger, "builder-retry", _wagents,
-                    _rsec, _budget, estimate=_rest)
+                    _rsec, _budget, estimate=_rest,
+                    builder_cost_floor=max(0.0, spent - sum(settled_retry_costs.values())))
             except Exception as exc:
                 _radm = {"error": str(exc)}
             if isinstance(_radm, dict) and _radm.get("error"):
