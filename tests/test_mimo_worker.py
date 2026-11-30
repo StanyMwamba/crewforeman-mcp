@@ -1215,6 +1215,22 @@ class MimoWorkerCase(unittest.TestCase):
             self.assertEqual(event["session_id"],
                              "ses_ffe5e2a611a85ffeatM04xDPrk")
 
+    def test_malformed_step_keeps_earlier_priced_charge(self):
+        events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
+        steps = [event for event in events if event["type"] == "step_finish"]
+        first = round(steps[0]["part"]["cost"], 6)
+        steps[1]["part"]["cost"] = 10 ** 310
+        steps[1]["part"]["tokens"] = {"total": 100}
+        fixture = self.root / "unknown-step-cost.jsonl"
+        fixture.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+        self.setenv(FAKE_MIMO_FIXTURE=str(fixture))
+        result = mimo_worker.execute(
+            self.cfg(), self.workspace, "run the worker build", timeout=15)
+        self.assertEqual(result["status"], "ok")
+        self.assertFalse(result["cost_known"])
+        self.assertIsNone(result["estimated_cost_usd"])
+        self.assertEqual(result["priced_cost_subtotal_usd"], first)
+
     def test_mixed_vendor_and_token_priced_steps(self):
         events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
         steps = [event for event in events if event["type"] == "step_finish"]
