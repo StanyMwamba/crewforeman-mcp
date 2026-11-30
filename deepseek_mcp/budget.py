@@ -468,6 +468,12 @@ class CostLedger:
             builder_reservations = [
                 item for item in reservations.values()
                 if str(item.get("run_id")) == run_id and item.get("phase") == "builder"]
+            if builder_cost_floor and (job_limit is not None or daily_limit is not None):
+                active_builders = [item for item in builder_reservations
+                                   if daily_limit is None or item.get("date") == day]
+                if not active_builders:
+                    raise CostUnknown("retry requires an active builder reservation for the current budget period")
+                builder_reservations = active_builders
             builder_reserved = sum(float(item.get("estimate") or 0.0)
                                    for item in builder_reservations)
             builder_adjustment = max(0.0, (builder_cost_floor or 0.0) - builder_reserved)
