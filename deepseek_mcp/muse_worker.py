@@ -374,12 +374,8 @@ def build_argv(task, workspace, model, role="builder", session_id=None,
     """
     argv = [str(muse_bin or DEFAULT_MUSE_BIN), "exec", "--json",
             "--workspace", str(workspace), "--model", str(model)]
+    prompt_index = len(argv)
     prompt = str(task)
-    if len(prompt) > _PROMPT_FILE_CHARS:
-        argv.extend(["--prompt-file",
-                     _write_prompt_file(prompt, workspace)])
-    else:
-        argv.append(prompt)
     defaults = _role_flags(role)
     if trust_workspace is None:
         trust_workspace = defaults["trust_workspace"]
@@ -414,10 +410,15 @@ def build_argv(task, workspace, model, role="builder", session_id=None,
         argv.append("--disable-shell")
     if trust_workspace:
         argv.append("--trust-workspace")
-    for flag in argv:
+    for flag in argv + [prompt]:
         if flag in FORBIDDEN_FLAGS:
             raise AssertionError(
                 "forbidden muse flag constructed: %s" % flag)
+    if len(prompt) > _PROMPT_FILE_CHARS:
+        argv[prompt_index:prompt_index] = [
+            "--prompt-file", _write_prompt_file(prompt, workspace)]
+    else:
+        argv.insert(prompt_index, prompt)
     return argv
 
 
@@ -1691,7 +1692,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
             if line is not None and str(line).strip():
                 _handle_line(line)
             if live_stop:
-                stop_reason = "cancelled"
+                stop_reason = "budget" if live_stop == "budget" else "cancelled"
                 cancelled = True
                 _kill_process(proc)
                 break
@@ -1770,6 +1771,9 @@ def execute(cfg, workspace, task, model=None, role="builder",
             if stop_reason not in ("auth", "quota", "usage", "transient",
                                    "permission"):
                 stop_reason = "error"
+    elif stop_reason == "budget":
+        error_text = "stopped at the whole-job cost ceiling"
+        status = "stopped"
     elif exit_code == 0 and final_text is not None:
         error_text = None
         status = "ok"

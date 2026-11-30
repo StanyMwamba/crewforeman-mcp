@@ -1834,9 +1834,34 @@ def _deliverable_files(workspace, output_files):
 def _read_review(workspace):
     path = Path(workspace) / "REVIEW.md"
     try:
+        if _is_reparse(path) or not path.is_file():
+            return "", None
         return path.read_text(encoding="utf-8", errors="replace"), str(path)
     except Exception:
         return "", None
+
+
+def _write_review_report(path, text):
+    """Replace the report entry atomically without following its old target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".review-", suffix=".md",
+                               dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            platforms.private_permissions(tmp, is_dir=False)
+        except OSError:
+            pass
+        os.replace(tmp, str(path))
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _materialize_review(workspace, review):
@@ -1856,10 +1881,7 @@ def _materialize_review(workspace, review):
     # key material or an operator home path that the reviewer echoed back.
     answer = api.redact_secrets(answer)
     path = Path(workspace) / "REVIEW.md"
-    try:
-        existing = path.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        existing = ""
+    existing, _ = _read_review(workspace)
     lowered = answer.lower()
     full_report = "## score" in lowered or "# independent review" in lowered
     existing_is_report = ("## score" in existing.lower()
@@ -1867,21 +1889,7 @@ def _materialize_review(workspace, review):
     if not full_report and existing_is_report:
         return str(path)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".review-", suffix=".md",
-                                   dir=str(path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(answer.rstrip() + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, str(path))
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+        _write_review_report(path, answer.rstrip() + "\n")
         review["report_written_by"] = "connector"
         return str(path)
     except Exception as exc:
@@ -1913,19 +1921,10 @@ def _restore_review_report(workspace, data):
     # directory relative to the process CWD instead of the real workspace.
     workspace = os.path.expanduser(str(workspace))
     target = Path(workspace) / "REVIEW.md"
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
     text = data.get("report_text")
     if isinstance(text, str) and text.strip():
         try:
-            target.write_text(api.redact_secrets(text).rstrip() + "\n",
-                              encoding="utf-8")
-            try:
-                platforms.private_permissions(str(target), is_dir=False)
-            except OSError:
-                pass
+            _write_review_report(target, api.redact_secrets(text).rstrip() + "\n")
             return str(target)
         except Exception:
             pass
@@ -1936,8 +1935,8 @@ def _restore_review_report(workspace, data):
         if (source.is_file()
                 and (source_real == workspace_real
                      or source_real.startswith(workspace_real + os.sep))):
-            target.write_text(source.read_text(encoding="utf-8", errors="replace"),
-                              encoding="utf-8")
+            _write_review_report(target, api.redact_secrets(
+                Path(source_real).read_text(encoding="utf-8", errors="replace")))
             return str(target)
     except Exception:
         pass
@@ -1950,7 +1949,7 @@ def _restore_review_report(workspace, data):
             "## Non-blocking defects\nNone\n\n"
             "## Fix list\nNone\n" % score)
     try:
-        target.write_text(text, encoding="utf-8")
+        _write_review_report(target, text)
         return str(target)
     except Exception:
         return None
@@ -2239,11 +2238,9 @@ def _append_score_to_review(workspace, score, blocking, report_text):
     suffix = ("\n\nFinal quality score: %s/10\nBlocking defects: %d\n"
               % (round(float(score), 2), int(blocking or 0)))
     try:
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(suffix)
-            handle.flush()
-            os.fsync(handle.fileno())
-        return str(report_text or "").rstrip() + suffix
+        updated = str(report_text or "").rstrip() + suffix
+        _write_review_report(path, updated)
+        return updated
     except Exception:
         return report_text
 
@@ -6011,7 +6008,7 @@ def _resume_spend(saved, prior_rounds, builder_data=None):
     spent, known = _running_cost(rows)
     whole = saved.get("estimated_cost_usd")
     if whole is not None:
-        return max(spent, _as_cost(whole)), bool(saved.get("cost_known", True))
+        return max(spent, _as_cost(whole)), known and bool(saved.get("cost_known", True))
     spent = max(spent, float(saved.get("priced_cost_subtotal_usd") or 0.0))
     return spent, known and bool(rows) and bool(saved.get("cost_known", True))
 
@@ -6907,12 +6904,20 @@ def _builder_component(cfg, builder_target):
     return "builder"
 
 
+def _optional_paid_setup_allowed(run, cfg):
+    envelope = (run or {}).get("authority") or {}
+    return (envelope.get("job_max_cost_usd") is None
+            and getattr(cfg, "daily_limit_usd", None) is None)
+
+
 def _ensure_muse_probe(run, cfg, cancel_check=None):
     """Run the Muse real sub-agent concurrency probe once per job and record it on *run*."""
     from . import muse_worker as _mw
     if isinstance(run, dict) and isinstance(
             run.get("muse_concurrency_probe"), dict):
         return run["muse_concurrency_probe"]
+    if not _optional_paid_setup_allowed(run, cfg):
+        return dict(_mw.read_muse_limit(cfg), probe_ok=False)
     try:
         probed = _mw.probe_muse_limit(
             cfg, cancel_check=cancel_check)
@@ -6936,6 +6941,14 @@ def _ensure_muse_probe(run, cfg, cancel_check=None):
         if probed.get("probe_failed"):
             run["muse_concurrency_probe_failed"] = True
             run["muse_concurrency_probe_error"] = probed.get("probe_error")
+        if run.get("id"):
+            try:
+                ledger = budget_mod.CostLedger(cfg.state_dir)
+                _cost_settle(run, ledger, "muse-concurrency", probed,
+                             budget_mod.JobBudget(None, None),
+                             operation_id="muse-concurrency")
+            except Exception as exc:
+                run["cost_ledger_error"] = api.redact_secrets(str(exc))
     return probed
 
 
@@ -8658,6 +8671,10 @@ def _resolve_partition(cfg, workspace, task, workers, run, slices, exec_kwargs):
         return slices
     planner = (exec_kwargs or {}).pop("slice_planner", None)
     if planner is None:
+        if not _optional_paid_setup_allowed(run, cfg):
+            raise MixedJobUnsplittable(
+                "a mixed job with a cost ceiling requires a plan with "
+                "disjoint write sets before dispatch")
         planner = (lambda: _default_slice_planner(
             cfg, workspace, task, workers, exec_kwargs or {},
             usage_sink=run.setdefault("mixed_setup_usage", [])))
@@ -10319,17 +10336,19 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     except (TypeError, ValueError):
         probe_timeout = 60.0
     probe_usage = []
-    quota_error = _quota_probe_targets(
-        cfg, workspace,
-        [("builder-%s" % (w.get("provider") or w.get("vendor") or idx),
-          target)
-         for idx, (w, (target, _t, _b, _p)) in enumerate(
-             zip(workers, worker_targets))],
-        timeout=min(120.0, probe_timeout), role="builder",
-        cancel_check=exec_kwargs.get("cancel_check"),
-        usage_sink=probe_usage,
-        contributor_ok=exec_kwargs.get("contributor_ok"))
-    run.setdefault("mixed_setup_usage", []).extend(probe_usage)
+    quota_error = None
+    if _optional_paid_setup_allowed(run, cfg):
+        quota_error = _quota_probe_targets(
+            cfg, workspace,
+            [("builder-%s" % (w.get("provider") or w.get("vendor") or idx),
+              target)
+             for idx, (w, (target, _t, _b, _p)) in enumerate(
+                 zip(workers, worker_targets))],
+            timeout=min(120.0, probe_timeout), role="builder",
+            cancel_check=exec_kwargs.get("cancel_check"),
+            usage_sink=probe_usage,
+            contributor_ok=exec_kwargs.get("contributor_ok"))
+        run.setdefault("mixed_setup_usage", []).extend(probe_usage)
     if quota_error:
         reg = VendorProcessRegistry()
         for idx, w in enumerate(workers):
@@ -12008,8 +12027,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         detected = _detect_worker_concurrency(
             cfg, builder_target, run=run, workspace=workspace,
             cancel_check=cancel_check,
-            allow_probe=(task_vendor == "muse"
-                         or int(preliminary.get("subagents") or 0) > 0))
+            allow_probe=(not _reuse_prior_builder(args)
+                         and (task_vendor == "muse"
+                              or int(preliminary.get("subagents") or 0) > 0)))
         child_concurrency = int(detected.get("limit") or concurrency.FALLBACK_CONCURRENCY)
         choice = choose_agents(prompt, args.get("files"), explicit,
                                soft_cap=cfg.subagent_soft_cap,
@@ -12193,7 +12213,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         # its fix rounds below run on the selected target.
         crosscheck_crew_target = _select_crosscheck_crew(
             run, cfg, args, builder_target)
-        if (crosscheck_crew_target is not None
+        if (crosscheck_crew_target is not None and not _reuse_prior_builder(args)
                 and _prompt_vendor_for_target(
                     cfg, crosscheck_crew_target) == "muse"):
             _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
@@ -12568,6 +12588,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         live_guard = None
         live_cb = None
         if job_budget.max_cost_usd is not None:
+            guard_model, guard_prices = _worker_price_table(
+                cfg, task_vendor, _spec_field(builder_target, "model"))
             live_guard = budget_mod.LiveCostGuard(
                 limit=job_budget.max_cost_usd,
                 reserved=(admission or {}).get("estimate", {}).get(
@@ -12575,13 +12597,16 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 prior_committed=(admission or {}).get(
                     "prior_committed") or 0.0,
                 prior_known=(admission or {}).get("prior_known", True),
-                model=getattr(cfg, "dsh_model", None))
+                model=guard_model, prices=guard_prices)
 
             def live_cb(event, parsed, _guard=live_guard):
                 usage = _usage_from_pair(event, parsed if "parsed" in dir() else None)
                 if not usage:
                     return None
-                if _guard.observe(usage, _model_from_pair(event, parsed if "parsed" in dir() else None)):
+                usage_model = _model_from_pair(event, parsed)
+                if task_vendor == "codex":
+                    usage_model = guard_model
+                if _guard.observe(usage, usage_model):
                     return "budget"
                 return None
         _exec_kwargs = dict(
@@ -12636,9 +12661,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 run.update(status="error", seconds=0, error=message)
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
-                if run.get("muse_concurrency_probe"):
-                    muse_probe = run["muse_concurrency_probe"]
-                    setup_usage.append(muse_probe)
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -12659,9 +12681,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                            stop_reason="quota")
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
-                if run.get("muse_concurrency_probe"):
-                    muse_probe = run["muse_concurrency_probe"]
-                    setup_usage.append(muse_probe)
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -12693,8 +12712,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     or _is_codex_execution(cfg, target=_probe_single_target))
             except Exception:
                 _probe_worker_target = False
-            if bool(args.get("builder_probe", getattr(
-                    cfg, "builder_probe", True))) and _probe_worker_target:
+            if (_probe_worker_target and _optional_paid_setup_allowed(run, cfg)
+                    and bool(args.get("builder_probe", getattr(
+                        cfg, "builder_probe", True)))):
                 try:
                     _probe_timeout = float(limit or 60.0)
                 except (TypeError, ValueError):
@@ -12768,7 +12788,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         used_logs.update(builder.get("session_logs") or [])
         setup_rows = run.pop("mixed_setup_usage", [])
         if run.get("muse_concurrency_probe"):
-            setup_rows.append(run["muse_concurrency_probe"])
+            executions.append(dict(run["muse_concurrency_probe"], budget_only=True))
         if setup_rows:
             setup_total = _sum_executions(setup_rows)
             executions.append(dict(setup_total, budget_only=True))
@@ -15455,7 +15475,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 }
                 if (reviewer_vendor.canonical_vendor(
                         selected_reviewer.get("vendor")) == "muse"):
-                    _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
+                    had_probe = "muse_concurrency_probe" in run
+                    if not _reuse_prior_builder(args):
+                        _ensure_muse_probe(run, cfg, cancel_check=cancel_check)
+                    if not had_probe and run.get("muse_concurrency_probe"):
+                        executions.append(dict(run["muse_concurrency_probe"], budget_only=True))
                 if not legacy_reviewer_mode:
                     run["review_header"] = reviewer_vendor.review_header(
                         selected_reviewer,
@@ -17654,7 +17678,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                              if isinstance(cfg.get("reviewer_prices"),
                                            dict) else {}))
         for execution in usage_executions:
-            usage_aggregate.add_execution(execution)
+            if not execution.get("budget_only"):
+                usage_aggregate.add_execution(execution)
         for item in run.get("model_competition_scores") or []:
             try:
                 usage_aggregate.add_score(item.get("label"),
@@ -18317,7 +18342,7 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
             if budget_mod.JobBudget(None, max_cost).cost_exceeded(
                     spent, cost_known):
                 overrun = "budget"
-        if overrun and result.get("status") in (None, "", "running"):
+        if overrun and result.get("status") in (None, "", "running", "ok"):
             result["status"] = ("deadline_exceeded" if overrun == "deadline"
                                 else "budget_exceeded")
             result["stop_reason"] = ("deadline" if overrun == "deadline"
