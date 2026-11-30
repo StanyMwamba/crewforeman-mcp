@@ -1214,6 +1214,23 @@ class MimoWorkerCase(unittest.TestCase):
             self.assertEqual(event["session_id"],
                              "ses_ffe5e2a611a85ffeatM04xDPrk")
 
+    def test_mixed_vendor_and_token_priced_steps(self):
+        events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
+        steps = [event for event in events if event["type"] == "step_finish"]
+        first = steps[0]["part"]["cost"]
+        steps[1]["part"].pop("cost")
+        parsed = mimo_worker.parse_event(steps[1])["tokens"]
+        expected = first + (parsed["input"] * 0.435
+                            + parsed["cache_read"] * 0.0036
+                            + parsed["output"] * 0.87) / 1_000_000
+        fixture = self.root / "mixed-cost.jsonl"
+        fixture.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+        self.setenv(FAKE_MIMO_FIXTURE=str(fixture))
+        result = mimo_worker.execute(
+            self.cfg(), self.workspace, "run the worker build", timeout=15)
+        self.assertTrue(result["cost_known"])
+        self.assertAlmostEqual(result["estimated_cost_usd"], expected, places=6)
+
     def test_real_run_fixture_execute(self):
         self.setenv(FAKE_MIMO_FIXTURE=str(RUN_FIXTURE))
         result = mimo_worker.execute(

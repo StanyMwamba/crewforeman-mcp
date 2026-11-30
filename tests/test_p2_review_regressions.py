@@ -500,6 +500,9 @@ class WholeJobLiveGuardTests(Base):
         estimate = harness._worker_phase_estimate(cfg, [worker], 1, 60, "builder")
         self.assertTrue(estimate["cost_known"])
         self.assertEqual(estimate["basis"]["mixed_workers"][0]["vendor"], "mimo")
+        worker = harness._single_worker_for_target(
+            {"model": "deepseek-metadata", "provider": "deepseek-official"}, 1)
+        self.assertEqual(harness._mixed_worker_vendor(worker), "dsh")
 
     def test_provider_qualified_mimo_override_wins_over_builtin(self):
         config_path = self.root / "config.json"
