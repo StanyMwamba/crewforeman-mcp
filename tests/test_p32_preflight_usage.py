@@ -244,6 +244,7 @@ class UsageVisibilityTests(unittest.TestCase):
             "round": 1, "kind": "review",
             "tokens_in": 1000, "cache_read_tokens": 200, "tokens_out": 50,
             "total_tokens": 1250, "cost": 0.00125, "cost_known": True,
+            "estimated_cost_usd": 0.00125,
             "models": [MODEL],
             "usage": {"input_tokens": 1000, "cache_read_tokens": 200,
                       "output_tokens": 50, "total_tokens": 1250},

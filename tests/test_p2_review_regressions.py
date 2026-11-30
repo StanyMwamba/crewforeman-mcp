@@ -304,6 +304,14 @@ class PhaseContinuationTests(Base):
 
 
 class CostAdmissionRegressionTests(Base):
+    def test_partial_saved_consult_consumes_daily_allowance(self):
+        day = "2099-04-01"
+        residual, committed, unknown = budget.daily_reconciled_cost([], {
+            "consult": {"cost": 0.42, "cost_known": False},
+        }, day)
+        self.assertAlmostEqual(residual + committed, 0.42)
+        self.assertTrue(unknown)
+
     def test_daily_reconciliation_marks_overflow_unknown(self):
         day = "2099-04-01"
         rows = [

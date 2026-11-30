@@ -520,6 +520,7 @@ class ModelUsage:
             self._add_other(tokens, execution.get("estimated_cost_usd"),
                             bool(execution.get("cost_known")) and
                             execution.get("estimated_cost_usd") is not None)
+        attributed = []
         for label in labels:
             entry = (_entry_for(execution, names_by_label.get(label, label))
                      if models_dict else {})
@@ -558,8 +559,10 @@ class ModelUsage:
                 supplied_known = False
             if incomplete:
                 row["cost_known"] = False
-                if len(labels) == 1:
-                    _add_cost(row, execution.get("priced_cost_subtotal_usd", 0.0))
+                amount = (execution.get("priced_cost_subtotal_usd", 0.0)
+                          if len(labels) == 1 else entry.get("priced_cost_subtotal_usd", 0.0))
+                _add_cost(row, amount)
+                attributed.append(amount)
                 self._unpriced.add(label)
             elif (source in ("vendor", "price_table", "sdk_usage")
                     and supplied_known and supplied is not None):
@@ -592,6 +595,11 @@ class ModelUsage:
                 self._wins[label] = self._wins.get(label, 0) + 1
             if execution.get("loser") or execution.get("loss"):
                 self._losses[label] = self._losses.get(label, 0) + 1
+        if incomplete and len(labels) > 1:
+            attributed_total, _ = budget._sum_amounts(attributed)
+            subtotal = execution.get("priced_cost_subtotal_usd")
+            if budget._valid_rate(subtotal) and subtotal > attributed_total:
+                self._add_other((0, 0, 0, 0, 0, 0), subtotal - attributed_total, False)
         return self
 
     add = add_execution
@@ -648,8 +656,8 @@ class ModelUsage:
         other = self._other
         if (other["tokens_in"] or other["cache_read_tokens"]
                 or other["cache_write_tokens"] or other["tokens_out"]
-                or other["reasoning_tokens"]
-                or other["total_tokens"]):
+                or other["reasoning_tokens"] or other["cost"]
+                or other["total_tokens"] or not other["cost_known"]):
             entry = bucket("unknown")
             entry["input_tokens"] += other["tokens_in"]
             entry["cache_read_tokens"] += other["cache_read_tokens"]

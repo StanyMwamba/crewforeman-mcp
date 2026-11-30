@@ -28,16 +28,20 @@ def ledger_path(cfg):
 
 def _entry(run):
     created = str(run.get("created") or "")[:10]
+    from . import budget
     cost = run.get("estimated_cost_usd")
-    if isinstance(cost, (int, float)):
-        cost = max(0.0, cost - (run.get("reused_cost_usd") or 0.0))
+    partial = run.get("cost_known") is False and budget._valid_rate(
+        run.get("priced_cost_subtotal_usd"))
+    if partial:
+        cost = run["priced_cost_subtotal_usd"]
+    if budget._valid_rate(cost):
+        cost = round(max(0.0, cost - (run.get("reused_cost_usd") or 0.0)), 6)
     else:
         cost = None
-    return {
-        "date": created or today_key(),
-        "run_id": run.get("id"),
-        "cost": None if cost is None else round((0.0 if str(cost).strip().lower() == "subscription" else float(cost)), 6),
-    }
+    entry = {"date": created or today_key(), "run_id": run.get("id"), "cost": cost}
+    if partial:
+        entry["cost_known"] = False
+    return entry
 
 
 def append_run(cfg, run):
@@ -115,16 +119,17 @@ def rebuild_entries(cfg, day):
 def daily_cost_entries(cfg, now=None):
     """Read daily costs by run, recovering completed saves missing an append."""
     day = today_key(now)
-    entries = {entry["run_id"]: entry.get("cost")
-               for entry in read_entries(cfg, day) or []}
-    for entry in rebuild_entries(cfg, day):
-        run_id = entry["run_id"]
+    entries = {entry["run_id"]: entry for entry in read_entries(cfg, day) or []}
+    for recovered in rebuild_entries(cfg, day):
+        run_id = recovered["run_id"]
         recorded = entries.get(run_id)
-        recovered = entry.get("cost")
-        if run_id not in entries or (isinstance(recovered, (int, float))
-                                    and (recorded is None or recovered > recorded)):
+        if (recorded is None or (recovered.get("cost") is not None
+                and recovered["cost"] >= (recorded.get("cost") or 0.0))):
             entries[run_id] = recovered
-    return entries
+    return {
+        run_id: (entry if entry.get("cost_known") is False else entry.get("cost"))
+        for run_id, entry in entries.items()
+    }
 
 
 def spend_today(cfg, now=None):
@@ -139,6 +144,9 @@ def spend_today(cfg, now=None):
             for entry in entries:
                 run = {"id": entry["run_id"], "created": day + "T00:00:00",
                        "estimated_cost_usd": entry.get("cost")}
+                if entry.get("cost_known") is False:
+                    run.update(estimated_cost_usd=None, cost_known=False,
+                               priced_cost_subtotal_usd=entry.get("cost"))
                 append_run(cfg, run)
     from . import budget
     total, _ = budget._sum_amounts(

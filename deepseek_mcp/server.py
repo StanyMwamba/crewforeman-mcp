@@ -868,8 +868,7 @@ def tool_consult(args, cfg=None):
         path = save_run(run, cfg)
         raise RuntimeError("%s\n(Run saved: %s)" % (safe, path))
     answers = []
-    total_cost = 0.0
-    cost_known = True
+    total_cost, cost_known = harness._running_cost(results)
     tin = tout = 0
     for item in results:
         row = {
@@ -883,10 +882,6 @@ def tool_consult(args, cfg=None):
             "seconds": item.get("seconds"),
         }
         answers.append(row)
-        if item.get("cost") is None:
-            cost_known = False
-        else:
-            total_cost += (0.0 if str(item["cost"]).strip().lower() == "subscription" else float(item["cost"]))
         usage = item.get("usage") or {}
         tin += int(usage.get("input_tokens") or 0)
         tout += int(usage.get("output_tokens") or 0)
@@ -894,7 +889,8 @@ def tool_consult(args, cfg=None):
         status="ok", answers=answers, models=models,
         model="consult: " + ", ".join(models),
         tokens_in=tin, tokens_out=tout,
-        estimated_cost_usd=round(total_cost, 6) if cost_known else None,
+        estimated_cost_usd=total_cost if cost_known else None,
+        priced_cost_subtotal_usd=total_cost,
         cost_known=cost_known,
         seconds=round(time.time() - started, 1))
     path = save_run(run, cfg)
