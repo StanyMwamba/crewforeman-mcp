@@ -203,6 +203,16 @@ class SdkUsagePriceTests(unittest.TestCase):
             cfg, self.raw, label="reviewer round 1")
         self.assertIsNone(cost)
 
+    def test_custom_reviewer_price_is_used_for_admission(self):
+        cfg = _SdkCfg(dsh_model="deepseek-flash", reviewer_prices={
+            "example-review-model": {"input": 10.0, "cache_read": 0.0,
+                                     "output": 2.0}})
+        estimate = harness._worker_phase_estimate(
+            cfg, [{"vendor": "dsh", "model": "example-review-model"}],
+            1, 30, "reviewer")
+        self.assertTrue(estimate["cost_known"])
+        self.assertGreater(estimate["cost_usd"], 0.0)
+
     def test_selected_sdk_reviewer_model_controls_settlement_cost(self):
         cfg = _SdkCfg(
             dsh_model="deepseek-flash",
@@ -215,6 +225,7 @@ class SdkUsagePriceTests(unittest.TestCase):
         self.assertEqual(execution["tokens_in"], 800_000)
         self.assertEqual(execution["total_tokens"], 1_100_000)
         self.assertAlmostEqual(execution["estimated_cost_usd"], 8.0, places=9)
+        self.assertTrue(harness._worker_started(execution))
 
     def test_budget_execution_threads_reviewer_label(self):
         execution = harness._sdk_budget_execution(

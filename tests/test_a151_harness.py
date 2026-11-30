@@ -244,6 +244,12 @@ class TestVendorLifecycle(unittest.TestCase):
         self.assertEqual(totals["w0"]["concurrency_limit"], 4)
         self.assertEqual(totals["w1"]["concurrency_limit"], 8)
 
+        reg.record_usage("w1", tokens_in=10, cost_known=False, subtotal=0.004)
+        partial = reg.usage_totals()["w1"]["usage"]
+        self.assertIsNone(partial["estimated_cost_usd"])
+        self.assertFalse(partial["cost_known"])
+        self.assertEqual(partial["priced_cost_subtotal_usd"], 0.006)
+
 
 # ---- W2-S1: live mixed-team dispatch loop wiring ----
 
