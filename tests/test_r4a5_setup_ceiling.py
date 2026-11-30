@@ -241,7 +241,7 @@ class SetupCeilingTest(unittest.TestCase):
         ok_exec = {"status": "done", "estimated_cost_usd": 0.01,
                    "cost_known": True}
         H._settle_or_release_retry(run, object(), "builder-retry",
-                                   {"error": None}, ok_exec, object())
+                                   {"error": None}, ok_exec, object(), operation_id="fixture-reservation")
         self.assertTrue(calls and calls[-1][0] == "settle")
         self.assertEqual(calls[-1][1], "builder-retry")
         calls.clear()
