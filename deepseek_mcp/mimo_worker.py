@@ -1313,7 +1313,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
               "output": 0, "reasoning": 0}
     vendor_cost = 0.0
     vendor_cost_steps = 0
-    unreported_usage = {"input": 0, "cache_read": 0, "output": 0}
+    unreported_usage = {"input": 0, "cache_read": 0, "output": 0, "reasoning": 0}
     subagent_spawns = 0
     saw_usage = False
     timed_out = False
@@ -1479,7 +1479,8 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                                 "input_tokens": _as_int(step_tokens.get("input")),
                                 "cache_read_tokens": _as_int(step_tokens.get("cache_read")),
                                 "cache_write_input_tokens": _as_int(step_tokens.get("cache_write")),
-                                "output_tokens": _as_int(step_tokens.get("output"))})
+                                "output_tokens": (_as_int(step_tokens.get("output"))
+                                                  + _as_int(step_tokens.get("reasoning")))})
                         live_stop = live_usage_cb(
                             raw if isinstance(raw, dict) else line,
                             live_parsed)
@@ -1669,11 +1670,12 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         remaining = (unreported_usage or {}) if vendor_cost_steps else tokens
         subtotal = float(vendor_cost)
         cost_known = True
-        if any(remaining.get(key) for key in ("input", "cache_read", "output")):
+        output = remaining.get("output", 0) + remaining.get("reasoning", 0)
+        if remaining.get("input") or remaining.get("cache_read") or output:
             estimated, cost_known = _estimate_cost(
                 _model_prices(_price_table(cfg), model),
                 remaining.get("input", 0), remaining.get("cache_read", 0),
-                remaining.get("output", 0))
+                output)
             if cost_known:
                 subtotal += estimated
         subtotal = round(subtotal, 6)

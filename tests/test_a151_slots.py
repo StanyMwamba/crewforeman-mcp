@@ -64,6 +64,8 @@ class VendorSlotTests(unittest.TestCase):
     def test_vendor_alias_normalisation(self):
         slots = concurrency.VendorSlots({"mimo": 1, "dsh": 1})
         self.assertEqual(concurrency.normalise_vendor("MiMo Code"), "mimo")
+        self.assertEqual(concurrency.normalise_vendor("xiaomi"), "mimo")
+        self.assertEqual(concurrency.normalise_vendor("muse-code"), "muse")
         self.assertEqual(concurrency.normalise_vendor("harness"), "dsh")
         self.assertTrue(slots.admit("mimocode")["admit"])
         self.assertFalse(slots.can_admit("mimo"))
