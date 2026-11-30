@@ -6222,59 +6222,22 @@ def _worker_price_table(cfg, vendor, model):
         if short and short not in candidates:
             candidates.append(short)
     if vendor == "mimo":
-        table = {}
-        try:
-            table.update({str(k): dict(v) for k, v in api.MIMO_PRICES.items()
-                          if isinstance(v, dict)})
-        except Exception:
-            pass
-        try:
-            override = None
-            try:
-                override = cfg.get("mimo_prices")
-            except Exception:
-                override = getattr(cfg, "mimo_prices", None)
-            if isinstance(override, str):
-                try:
-                    override = json.loads(override)
-                except Exception:
-                    override = None
-            if isinstance(override, dict):
-                for key, value in override.items():
-                    if isinstance(value, dict):
-                        table[str(key)] = dict(value)
-        except Exception:
-            pass
-        for cand in candidates:
-            resolved, known = _prices_for(cand, table)
-            if resolved is not None:
-                break
-        else:
-            resolved, known = None, None
-        if resolved is None:
-            return str(model or "unknown"), {}
-        return str(known or model), {str(known or model): resolved}
+        from . import mimo_worker
+        selected = str(model or "unknown")
+        prices = _normalise_prices(mimo_worker._model_prices(
+            mimo_worker._price_table(cfg), selected))
+        return selected, {selected: prices}
     if vendor == "muse":
-        table = {}
-        try:
-            from . import muse_worker as _muse_mod
-            table.update(_muse_mod._price_table(cfg))
-        except Exception:
-            pass
-        for cand in candidates:
-            resolved, known = _prices_for(cand, table)
-            if resolved is not None:
-                break
-        else:
-            resolved, known = None, None
-        if resolved is None:
-            return str(model or "unknown"), {}
-        return str(known or model), {str(known or model): resolved}
+        from . import muse_worker
+        selected = str(model or "unknown")
+        prices = _normalise_prices(muse_worker._model_prices(
+            muse_worker._price_table(cfg), selected))
+        return selected, {selected: prices}
     if vendor == "codex":
         return "codex-subscription", {"codex-subscription": {
             "miss": 0.0, "hit": 0.0, "out": 0.0}}
     for cand in candidates:
-        resolved, known = _prices_for(cand, None)
+        resolved, known = _prices_for(cand, _config_prices(cfg, "model_prices"))
         if resolved is not None:
             break
     else:
@@ -6292,15 +6255,20 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
     target_model = _spec_field(target, "model") or getattr(cfg, "dsh_model", None)
 
     def observe(event, parsed):
-        usage = _usage_from_pair(event, parsed)
-        if usage:
-            model = _model_from_pair(event, parsed) or target_model
-            priced_model, prices = _worker_price_table(cfg, vendor, model)
-            if guard.observe(usage, priced_model, prices=prices):
-                return "budget"
-        if guard.exceeded:
-            return "budget"
-        return None
+        models = parsed.get("models") if vendor == "muse" and isinstance(parsed, dict) else None
+        if isinstance(models, list) and models:
+            rows = [(row.get("model"), {
+                "input_tokens": row.get("input"),
+                "cache_read_tokens": row.get("cached"),
+                "output_tokens": row.get("output"),
+            }) for row in models if isinstance(row, dict)]
+        else:
+            rows = [(_model_from_pair(event, parsed), _usage_from_pair(event, parsed))]
+        for model, usage in rows:
+            if usage:
+                priced_model, prices = _worker_price_table(cfg, vendor, model or target_model)
+                guard.observe(usage, priced_model, prices=prices)
+        return "budget" if guard.exceeded else None
 
     return observe
 
@@ -12544,13 +12512,14 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         # actually run.  A mixed builder admits (and reserves) the SUM
         # of the per-worker vendor-priced estimates -- never the
         # dsh-only figure, which under-reserved a MiMo builder by ~450x.
+        execution_target = crosscheck_crew_target or builder_target
         _mixed_admit_workers = (
             run.get("workers") or parse_workers(args, cfg))
         if not _mixed_admit_workers:
             # Standalone job (no workers list): admit with the resolved
             # builder target's own pricing, never the dsh fallback.
             _single = _single_worker_for_target(
-                builder_target, run.get("subagents") or 1)
+                execution_target, run.get("subagents") or 1)
             if _single is not None:
                 _mixed_admit_workers = [_single]
         _mixed_estimate = None
@@ -12575,18 +12544,15 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         live_guard = None
         live_cb = None
         if job_budget.max_cost_usd is not None:
-            guard_model, guard_prices = _worker_price_table(
-                cfg, task_vendor, _spec_field(builder_target, "model"))
             live_guard = budget_mod.LiveCostGuard(
                 limit=job_budget.max_cost_usd,
                 reserved=(admission or {}).get("estimate", {}).get(
                     "cost_usd") or 0.0,
                 prior_committed=(admission or {}).get(
                     "prior_committed") or 0.0,
-                prior_known=(admission or {}).get("prior_known", True),
-                model=guard_model, prices=guard_prices)
+                prior_known=(admission or {}).get("prior_known", True))
 
-            live_cb = _worker_usage_observer(cfg, live_guard, builder_target)
+            live_cb = _worker_usage_observer(cfg, live_guard, execution_target)
         _exec_kwargs = dict(
             limit=job_budget.phase_limit(limit),
             progress_cb=progress_cb, label="builder",
@@ -12597,7 +12563,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             cancel_check=cancel_check,
             live_usage_cb=live_cb,
             mimo_variant=args.get("mimo_variant"),
-            model_spec=(crosscheck_crew_target or builder_target),
+            model_spec=execution_target,
             role="builder",
             contributor_ok=job_contributor_ok,
             whole_job_limit=job_budget.max_seconds)
@@ -16267,6 +16233,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             return "budget"
                         return None
 
+                    if review_vendor != "dsh":
+                        review_live_cb = _worker_usage_observer(cfg, live_guard, review_target)
                     review = _execute_once(
                         cfg, workspace, review_task,
                         limit=job_budget.phase_limit(limit),
