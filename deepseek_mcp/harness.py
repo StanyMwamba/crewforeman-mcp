@@ -6277,7 +6277,8 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
             if usage or actual_cost is not None:
                 model = model or target_model
                 if vendor == "mimo":
-                    if model == str(target_model or "").rsplit("/", 1)[-1]:
+                    if (str(model or "").rsplit("/", 1)[-1]
+                            == str(target_model or "").rsplit("/", 1)[-1]):
                         model = target_model
                     model = _qualified_mimo_model(model, provider)
                     if usage:
@@ -8909,14 +8910,15 @@ class VendorProcessRegistry:
 
 def _mixed_worker_vendor(worker):
     """Canonical vendor key (``mimo``/``muse``/``codex``/``dsh``) for a worker."""
+    from . import codex_worker, mimo_worker, muse_worker
+
     worker = worker or {}
-    text = " ".join(str(worker.get(key) or "")
-                    for key in ("vendor", "provider", "model")).lower()
-    if "mimo" in text or "xiaomi" in text:
+    identity = {key: worker.get(key) for key in ("provider", "model", "vendor")}
+    if mimo_worker.is_mimo_target(**identity):
         return "mimo"
-    if "muse" in text or "meta" in text:
+    if muse_worker.is_muse_target(**identity):
         return "muse"
-    if "codex" in text:
+    if codex_worker.is_codex_target(**identity):
         return "codex"
     return "dsh"
 
@@ -14187,11 +14189,14 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     if _attempt:
                         if job_budget.time_exceeded():
                             break
+                        retry_seconds = job_budget.phase_limit(limit)
+                        retry_agents = max(1, int(run.get("subagents") or 1))
+                        retry_estimate = (_worker_phase_estimate(
+                            cfg, _rev_workers, retry_agents, retry_seconds, "gate-revision")
+                            if _rev_workers else None)
                         rev_admission = _cost_admit(
-                            run, cfg, cost_ledger, "gate-revision",
-                            max(1, int(run.get("subagents") or 1)),
-                            job_budget.phase_limit(limit), job_budget,
-                            estimate=_rev_estimate)
+                            run, cfg, cost_ledger, "gate-revision", retry_agents,
+                            retry_seconds, job_budget, estimate=retry_estimate)
                         if rev_admission and rev_admission.get("error"):
                             revision = dict(
                                 revision, stop_reason="budget",

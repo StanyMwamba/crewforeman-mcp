@@ -1313,6 +1313,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
               "output": 0, "reasoning": 0}
     vendor_cost = 0.0
     vendor_cost_steps = 0
+    unreported_usage = {"input": 0, "cache_read": 0, "output": 0}
     subagent_spawns = 0
     saw_usage = False
     timed_out = False
@@ -1466,6 +1467,9 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                     if step_cost is not None:
                         vendor_cost += step_cost
                         vendor_cost_steps += 1
+                    else:
+                        for key in unreported_usage:
+                            unreported_usage[key] += _as_int(step_tokens.get(key))
                     saw_usage = True
                 if live_usage_cb is not None:
                     try:
@@ -1625,7 +1629,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                               or (session_id
                                   if session_resume == "resumed" else None)),
         os_sandbox=record_sandbox_meta, session_resume=session_resume,
-        owned_files=owned_files)
+        owned_files=owned_files, unreported_usage=unreported_usage)
 
 
 def _is_subagent_spawn(name, tool_input):
@@ -1643,19 +1647,18 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
             vendor_cost_steps, subagent_spawns, model, cfg, preset,
             stalled, timed_out, stop_reason, transport_session_id,
             os_sandbox=None, session_resume="none", quota=None,
-            owned_files=None):
+            owned_files=None, unreported_usage=None):
     """Assemble the harness-compatible execution dict.
 
-    Cost resolution order: the CLI-reported ``part.cost`` sum
-    (``cost_source: "vendor"``), then price-table pricing
-    (``cost_source: "price_table"``), else unknown -- ``cost_known``
-    False and ``estimated_cost_usd`` None, never 0.0 with known True.
+    Use CLI charges where available and price unreported steps from tokens.
+    A missing rate leaves the full cost unknown while retaining known charges.
 
     ``session_resume`` records how a requested resume was handled:
     ``"resumed"`` (verified lead session, ``-s`` passed), ``"fallback"``
     (unknown/unverifiable session: fresh session plus the continuation
     prompt) or ``"none"`` (no session requested).
     """
+    subtotal = None
     if not saw_usage:
         cost, cost_known = None, False
         cost_source = "unknown"
@@ -1663,15 +1666,20 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
                       "output": None, "reasoning": None, "total": None}
         usage = None
     else:
-        if vendor_cost_steps > 0:
-            cost = round(float(vendor_cost), 6)
-            cost_known = True
-            cost_source = "vendor"
-        else:
-            cost, cost_known = _estimate_cost(
+        remaining = (unreported_usage or {}) if vendor_cost_steps else tokens
+        subtotal = float(vendor_cost)
+        cost_known = True
+        if any(remaining.get(key) for key in ("input", "cache_read", "output")):
+            estimated, cost_known = _estimate_cost(
                 _model_prices(_price_table(cfg), model),
-                tokens["input"], tokens["cache_read"], tokens["output"])
-            cost_source = "price_table" if cost_known else "unknown"
+                remaining.get("input", 0), remaining.get("cache_read", 0),
+                remaining.get("output", 0))
+            if cost_known:
+                subtotal += estimated
+        subtotal = round(subtotal, 6)
+        cost = subtotal if cost_known else None
+        cost_source = (("vendor" if vendor_cost_steps else "price_table")
+                       if cost_known else "unknown")
         tokens_out = dict(tokens)
         tokens_out["total"] = (tokens["input"] + tokens["cache_read"]
                                + tokens["cache_write"] + tokens["output"]
@@ -1707,6 +1715,7 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         "reasoning_tokens": tokens_out["reasoning"],
         "total_tokens": tokens_out["total"],
         "estimated_cost_usd": cost,
+        "priced_cost_subtotal_usd": subtotal,
         "cost_source": cost_source,
         "cost_known": bool(cost_known),
         "models": [str(model)],
