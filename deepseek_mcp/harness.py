@@ -5984,22 +5984,21 @@ def _synthetic_saved_run(manifest):
 
 def _running_cost(executions):
     """Return ``(known_cost, cost_known)`` across executions so far."""
-    total = 0.0
+    amounts = []
     known = True
     for execution in executions or []:
         execution = execution or {}
         cost = execution.get("estimated_cost_usd", execution.get("cost"))
-        if execution.get("cost_known") is False:
+        if cost is None or execution.get("cost_known") is False:
             known = False
         if cost is None:
+            cost = execution.get("priced_cost_subtotal_usd") or 0.0
+        try:
+            amounts.append(_as_cost(cost))
+        except (TypeError, ValueError, OverflowError):
             known = False
-            total += float(execution.get("priced_cost_subtotal_usd") or 0.0)
-        else:
-            try:
-                total += _as_cost(cost)
-            except (TypeError, ValueError):
-                known = False
-    return round(total, 6), known
+    subtotal, finite = budget_mod._sum_amounts(amounts)
+    return round(subtotal, 6), known and finite
 
 
 def _saved_elapsed_seconds(saved, manifest, limit=None):
@@ -8889,7 +8888,8 @@ class VendorProcessRegistry:
         amount = cost if cost is not None else subtotal
         priced = usage.get("priced_cost_subtotal_usd", 0.0)
         if amount is not None:
-            priced += _as_cost(amount)
+            priced, finite = budget_mod._sum_amounts((priced, _as_cost(amount)))
+            usage["cost_known"] &= finite
         usage["priced_cost_subtotal_usd"] = round(priced, 6)
         if not usage["cost_known"]:
             usage["estimated_cost_usd"] = None
@@ -11556,8 +11556,10 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         u["tokens_in"] += usage["tokens_in"]
         u["tokens_out"] += usage["tokens_out"]
         u["cost_known"] &= usage["cost_known"]
-        u["priced_cost_subtotal_usd"] = round(
-            u["priced_cost_subtotal_usd"] + usage.get("priced_cost_subtotal_usd", 0), 6)
+        subtotal, finite = budget_mod._sum_amounts(
+            (u["priced_cost_subtotal_usd"], usage.get("priced_cost_subtotal_usd", 0)))
+        u["cost_known"] &= finite
+        u["priced_cost_subtotal_usd"] = round(subtotal, 6)
         u["cost_usd"] = u["priced_cost_subtotal_usd"] if u["cost_known"] else None
         cost_by_vendor[v] = u["cost_usd"]
     run["usage_by_vendor"] = usage_by_vendor

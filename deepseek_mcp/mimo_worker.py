@@ -1343,10 +1343,10 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
     session_from_events = None
     tokens = {"input": 0, "cache_read": 0, "cache_write": 0,
               "output": 0, "reasoning": 0}
-    vendor_cost = 0.0
+    priced_cost = 0.0
     vendor_cost_steps = 0
     incomplete_usage = False
-    unreported_usage = {"input": 0, "cache_read": 0, "output": 0, "reasoning": 0}
+    price_row = _model_prices(_price_table(cfg), model)
     subagent_spawns = 0
     saw_usage = False
     timed_out = False
@@ -1403,7 +1403,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
             error="sandbox_unavailable: OS sandbox required but not enforced",
             tools=tools, events_count=events_count, outputs=[], started=started,
             stderr_tail="", tokens=tokens, saw_usage=False,
-            vendor_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
+            priced_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
             model=model, cfg=cfg, preset=preset, stalled=False,
             timed_out=False, stop_reason="sandbox_unavailable",
             transport_session_id=(session_id
@@ -1433,7 +1433,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                 tools=tools,
                 events_count=events_count, outputs=[], started=started,
                 stderr_tail="", tokens=tokens, saw_usage=False,
-                vendor_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
+                priced_cost=0.0, vendor_cost_steps=0, subagent_spawns=0,
                 model=model, cfg=cfg, preset=preset, stalled=False,
                 timed_out=False, stop_reason="launch_error",
                 transport_session_id=session_id,
@@ -1499,14 +1499,14 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                     step_cost = parsed.get("cost")
                     incomplete_usage |= bool(parsed.get("usage_incomplete"))
                     if step_cost is not None:
-                        if math.isfinite(vendor_cost + step_cost):
-                            vendor_cost += step_cost
-                        else:
-                            incomplete_usage = True
                         vendor_cost_steps += 1
                     else:
-                        for key in unreported_usage:
-                            unreported_usage[key] += _as_int(step_tokens.get(key))
+                        step_cost, step_known = _estimate_cost(
+                            price_row, step_tokens["input"], step_tokens["cache_read"],
+                            step_tokens["output"], step_tokens["reasoning"])
+                        incomplete_usage |= not step_known
+                    priced_cost, finite = budget._sum_amounts((priced_cost, step_cost))
+                    incomplete_usage |= not finite
                     saw_usage = True
                 if live_usage_cb is not None:
                     try:
@@ -1653,7 +1653,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
         error=error_text, tools=tools, events_count=events_count,
         outputs=outputs, started=started, stderr_tail=stderr_tail,
         tokens=tokens, saw_usage=saw_usage,
-        vendor_cost=vendor_cost, vendor_cost_steps=vendor_cost_steps,
+        priced_cost=priced_cost, vendor_cost_steps=vendor_cost_steps,
         subagent_spawns=subagent_spawns, model=model, cfg=cfg,
         preset=preset, stalled=stalled, timed_out=timed_out,
         stop_reason=stop_reason,
@@ -1668,8 +1668,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                               or (session_id
                                   if session_resume == "resumed" else None)),
         os_sandbox=record_sandbox_meta, session_resume=session_resume,
-        owned_files=owned_files, unreported_usage=unreported_usage,
-        incomplete_usage=incomplete_usage)
+        owned_files=owned_files, incomplete_usage=incomplete_usage)
 
 
 def _is_subagent_spawn(name, tool_input):
@@ -1683,11 +1682,11 @@ def _is_subagent_spawn(name, tool_input):
 
 
 def _result(status, answer, exit_code, error, tools, events_count, outputs,
-            started, stderr_tail, tokens, saw_usage, vendor_cost,
+            started, stderr_tail, tokens, saw_usage, priced_cost,
             vendor_cost_steps, subagent_spawns, model, cfg, preset,
             stalled, timed_out, stop_reason, transport_session_id,
             os_sandbox=None, session_resume="none", quota=None,
-            owned_files=None, unreported_usage=None, incomplete_usage=False):
+            owned_files=None, incomplete_usage=False):
     """Assemble the harness-compatible execution dict.
 
     Use CLI charges where available and price unreported steps from tokens.
@@ -1706,20 +1705,8 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
                       "output": None, "reasoning": None, "total": None}
         usage = None
     else:
-        remaining = (unreported_usage or {}) if vendor_cost_steps else tokens
-        subtotal = float(vendor_cost)
-        cost_known = True
-        if any(remaining.get(key) for key in ("input", "cache_read", "output", "reasoning")):
-            estimated, cost_known = _estimate_cost(
-                _model_prices(_price_table(cfg), model),
-                remaining.get("input", 0), remaining.get("cache_read", 0),
-                remaining.get("output", 0), remaining.get("reasoning", 0))
-            if math.isfinite(subtotal + estimated):
-                subtotal += estimated
-            else:
-                cost_known = False
-        cost_known = cost_known and not incomplete_usage
-        subtotal = round(subtotal, 6)
+        cost_known = not incomplete_usage
+        subtotal = round(priced_cost, 6)
         cost = subtotal if cost_known else None
         cost_source = (("vendor" if vendor_cost_steps else "price_table")
                        if cost_known else "unknown")

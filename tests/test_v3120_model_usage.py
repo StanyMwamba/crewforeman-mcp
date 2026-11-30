@@ -50,6 +50,20 @@ class ModelUsageTests(unittest.TestCase):
         self.assertFalse(result["totals"]["cost_known"])
         self.assertIn("ac" "me/widget", result["unpriced_models"])
 
+    def test_overflowing_combined_spend_is_unknown(self):
+        from deepseek_mcp import harness
+
+        execution = {"role": "builder", "models": ["deepseek-flash"],
+                     "cost_source": "vendor", "cost_known": True,
+                     "estimated_cost_usd": 1e308, "tokens_in": 1}
+        result = build_model_usage([execution, execution], cfg=_cfg())
+        self.assertFalse(result["totals"]["cost_known"])
+        self.assertIsNone(result["totals"]["estimated_cost_usd"])
+        totals = harness._sum_executions([execution, execution])
+        self.assertFalse(totals["cost_known"])
+        self.assertIsNone(totals["estimated_cost_usd"])
+        self.assertEqual(totals["priced_cost_subtotal_usd"], 1e308)
+
     def test_partial_session_logs_keep_vendor_cost_unknown(self):
         result = build_model_usage([{
             "role": "builder", "models": {"deepseek-flash": {"input": 100}},
