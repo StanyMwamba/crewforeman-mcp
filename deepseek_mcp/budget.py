@@ -420,7 +420,7 @@ class CostLedger:
     # -- admission -------------------------------------------------------
     def reserve(self, run_id, phase, estimate, ttl=None, cost_known=True,
                 job_limit=None, daily_limit=None, spent_today=0.0, now=None,
-                allow_overrun=False, settled_run_ids=None):
+                allow_overrun=False, settled_run_ids=None, builder_cost_floor=None):
         """Reserve an estimate; raise when a ceiling would be exceeded.
 
         ``spent_today`` is settled spend already recorded elsewhere today.
@@ -465,6 +465,13 @@ class CostLedger:
                 float(item.get("estimate") or 0.0)
                 for item in reservations.values()
                 if str(item.get("run_id")) == run_id)
+            builder_reservations = [
+                item for item in reservations.values()
+                if str(item.get("run_id")) == run_id and item.get("phase") == "builder"]
+            builder_reserved = sum(float(item.get("estimate") or 0.0)
+                                   for item in builder_reservations)
+            builder_adjustment = max(0.0, (builder_cost_floor or 0.0) - builder_reserved)
+            run_reserved += builder_adjustment
             run_committed = sum(
                 float(item.get("actual") or 0.0)
                 for item in (data.get("committed") or {}).values()
@@ -495,6 +502,10 @@ class CostLedger:
                     float(item.get("estimate") or 0.0)
                     for item in reservations.values()
                     if str(item.get("date")) == day)
+                builder_reserved_today = sum(
+                    float(item.get("estimate") or 0.0)
+                    for item in builder_reservations if str(item.get("date")) == day)
+                daily_reserved += max(0.0, (builder_cost_floor or 0.0) - builder_reserved_today)
                 # ``reflected`` is set by store.save_run only after the run's
                 # cost reached the spend ledger. Per-row (not per-run) so a
                 # later phase of the same run is still counted.

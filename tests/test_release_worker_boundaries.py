@@ -83,6 +83,35 @@ class WorkerBoundaries(unittest.TestCase):
                                  operation_id=initial["id"])
             self.assertEqual(ledger.snapshot("job")["committed"], 3)
 
+    def test_builder_actual_floor_limits_retry_admission(self):
+        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            ledger.reserve("job", "builder", 2, job_limit=10)
+            with self.assertRaises(BudgetExceeded):
+                ledger.reserve("job", "builder-retry", 1, job_limit=10,
+                               builder_cost_floor=9.5)
+            allowed = ledger.reserve("job", "builder-retry", 0.5, job_limit=10,
+                                     builder_cost_floor=9.5)
+            self.assertEqual(allowed["estimate"], 0.5)
+
+    def test_committed_settlement_survives_snapshot_error(self):
+        from deepseek_mcp.budget import CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            retry = ledger.reserve("job", "builder-retry", 1)
+            execution = {"status": "ok", "cost_known": True, "estimated_cost_usd": 1}
+            run = {"id": "job"}
+            with patch.object(ledger, "snapshot", side_effect=OSError("snapshot failed")):
+                settled = harness._cost_settle(
+                    run, ledger, "builder-retry", execution,
+                    SimpleNamespace(max_cost_usd=None), operation_id=retry["id"])
+            self.assertEqual(settled["actual"], 1)
+            self.assertEqual(ledger.snapshot("job")["committed"], 1)
+            self.assertIn("snapshot failed", run["cost_ledger_error"])
+
     def test_private_copy_of_linked_worktree_has_independent_git_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
