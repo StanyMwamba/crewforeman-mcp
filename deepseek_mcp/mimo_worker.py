@@ -430,21 +430,35 @@ def _coerce_cost(*values):
 
 
 def _coerce_tokens(raw):
-    """Normalise a step token dict (real cache dict or legacy int ``cache``)."""
-    raw = raw if isinstance(raw, dict) else {}
-    cache = raw.get("cache")
-    if isinstance(cache, dict):
-        cache_read = _as_int(cache.get("read"))
-        cache_write = _as_int(cache.get("write"))
-    else:
-        cache_read = _as_int(cache)
-        cache_write = 0
-    return {"total": _as_int(raw.get("total")),
-            "input": _as_int(raw.get("input")),
-            "output": _as_int(raw.get("output")),
-            "reasoning": _as_int(raw.get("reasoning")),
-            "cache_read": cache_read,
-            "cache_write": cache_write}
+    """Return normalized counts and whether all supplied counters are valid."""
+    fields = {name: raw[name] for name in ("total", "input", "output", "reasoning")
+              if name in raw}
+    if "cache" in raw:
+        cache = raw["cache"]
+        if isinstance(cache, dict):
+            for name in ("read", "write"):
+                if name in cache:
+                    fields["cache_" + name] = cache[name]
+        else:
+            fields["cache_read"] = cache
+    tokens = dict.fromkeys(("total", "input", "output", "reasoning",
+                            "cache_read", "cache_write"), 0)
+    valid = bool(fields)
+    for name, value in fields.items():
+        if isinstance(value, bool) or (
+                isinstance(value, float) and not value.is_integer()):
+            valid = False
+            continue
+        try:
+            count = int(value)
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+            continue
+        if count < 0:
+            valid = False
+        else:
+            tokens[name] = count
+    return tokens, valid
 
 
 def parse_event(line):
@@ -500,7 +514,7 @@ def parse_event(line):
             raw = data["tokens"]
         if not raw and isinstance(event.get("tokens"), dict):
             raw = event["tokens"]
-        tokens = _coerce_tokens(raw)
+        tokens, valid_tokens = _coerce_tokens(raw)
         accounted = sum(value for name, value in tokens.items() if name != "total")
         cost = _coerce_cost(part.get("cost"), data.get("cost"), event.get("cost"))
         parsed = {"kind": "step_finish",
@@ -509,7 +523,7 @@ def parse_event(line):
                                       event.get("reason")) or None,
                   "tokens": tokens, "cost": cost,
                   "usage_incomplete": cost is None and (
-                      tokens["total"] > accounted or not raw)}
+                      tokens["total"] > accounted or not valid_tokens)}
     elif typ == "tool_use":
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
         tool_input = None
@@ -1485,7 +1499,10 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                     step_cost = parsed.get("cost")
                     incomplete_usage |= bool(parsed.get("usage_incomplete"))
                     if step_cost is not None:
-                        vendor_cost += step_cost
+                        if math.isfinite(vendor_cost + step_cost):
+                            vendor_cost += step_cost
+                        else:
+                            incomplete_usage = True
                         vendor_cost_steps += 1
                     else:
                         for key in unreported_usage:
@@ -1697,7 +1714,10 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
                 _model_prices(_price_table(cfg), model),
                 remaining.get("input", 0), remaining.get("cache_read", 0),
                 remaining.get("output", 0), remaining.get("reasoning", 0))
-            subtotal += estimated
+            if math.isfinite(subtotal + estimated):
+                subtotal += estimated
+            else:
+                cost_known = False
         cost_known = cost_known and not incomplete_usage
         subtotal = round(subtotal, 6)
         cost = subtotal if cost_known else None

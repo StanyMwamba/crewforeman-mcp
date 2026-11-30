@@ -1215,6 +1215,18 @@ class MimoWorkerCase(unittest.TestCase):
             self.assertEqual(event["session_id"],
                              "ses_ffe5e2a611a85ffeatM04xDPrk")
 
+    def test_invalid_token_counter_is_distinct_from_zero(self):
+        for counters, incomplete in (
+            ({"output": "bad"}, True),
+            ({"reasoning": -5, "output": 10}, True),
+            ({"cache": {"read": False}}, True),
+            ({"output": 0}, False),
+        ):
+            with self.subTest(counters=counters):
+                parsed = mimo_worker.parse_event({
+                    "type": "step_finish", "part": {"tokens": counters}})
+                self.assertEqual(parsed["usage_incomplete"], incomplete)
+
     def test_malformed_step_keeps_earlier_priced_charge(self):
         events = [json.loads(line) for line in RUN_FIXTURE.read_text().splitlines()]
         steps = [event for event in events if event["type"] == "step_finish"]
