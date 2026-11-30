@@ -674,7 +674,7 @@ class MimoWorkerCase(unittest.TestCase):
             self.cfg(), self.workspace, "price me", timeout=15)
         self.assertEqual(result["status"], "ok")
         self.assertTrue(result["cost_known"])
-        expected = round((60 * 0.435 + 30 * 0.0036 + 45 * 0.87) / 1e6, 6)
+        expected = round((60 * 0.435 + 30 * 0.0036 + (45 + 15) * 0.87) / 1e6, 6)
         self.assertEqual(result["estimated_cost_usd"], expected)
         self.assertEqual(result["cost_source"], "price_table")
         self.assertEqual(result["usage"]["cost_known"], True)
@@ -1222,7 +1222,7 @@ class MimoWorkerCase(unittest.TestCase):
         parsed = mimo_worker.parse_event(steps[1])["tokens"]
         expected = first + (parsed["input"] * 0.435
                             + parsed["cache_read"] * 0.0036
-                            + parsed["output"] * 0.87) / 1_000_000
+                            + (parsed["output"] + parsed["reasoning"]) * 0.87) / 1_000_000
         fixture = self.root / "mixed-cost.jsonl"
         fixture.write_text("\n".join(json.dumps(event) for event in events) + "\n")
         self.setenv(FAKE_MIMO_FIXTURE=str(fixture))

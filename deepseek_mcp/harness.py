@@ -6277,8 +6277,8 @@ def _worker_usage_observer(cfg, guard, target, vendor=None):
             if usage or actual_cost is not None:
                 model = model or target_model
                 if vendor == "mimo":
-                    if (str(model or "").rsplit("/", 1)[-1]
-                            == str(target_model or "").rsplit("/", 1)[-1]):
+                    if (str(model or "").replace(":", "/").rsplit("/", 1)[-1]
+                            == str(target_model or "").replace(":", "/").rsplit("/", 1)[-1]):
                         model = target_model
                     model = _qualified_mimo_model(model, provider)
                     if usage:
@@ -14187,9 +14187,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 revision_attempts = 0
                 for _attempt in range(2):
                     if _attempt:
-                        if job_budget.time_exceeded():
-                            break
                         retry_seconds = job_budget.phase_limit(limit)
+                        if retry_seconds == 0.0:
+                            revision = {"status": "error", "stop_reason": "deadline",
+                                        "error": "whole-job deadline reached before gate revision retry"}
+                            break
                         retry_agents = max(1, int(run.get("subagents") or 1))
                         retry_estimate = (_worker_phase_estimate(
                             cfg, _rev_workers, retry_agents, retry_seconds, "gate-revision")
@@ -14203,6 +14205,15 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 error=("cost admission refused the gate revision retry: %s"
                                        % rev_admission["error"]))
                             break
+                    launch_limit = job_budget.phase_limit(limit)
+                    if launch_limit == 0.0:
+                        reservation_id = (rev_admission or {}).get("reservation", {}).get("id")
+                        if reservation_id:
+                            _cost_release(run, cost_ledger, "gate-revision",
+                                          job_budget, reservation_id=reservation_id)
+                        revision = {"status": "error", "stop_reason": "deadline",
+                                    "error": "whole-job deadline reached before gate revision"}
+                        break
                     rev_guard = None
                     rev_live_cb = None
                     if job_budget.max_cost_usd is not None:
@@ -14221,7 +14232,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     revision_attempts += 1
                     revision = _execute_once(
                         cfg, workspace, revision_task,
-                        limit=job_budget.phase_limit(limit),
+                        limit=launch_limit,
                         progress_cb=progress_cb,
                         label=(rev_label if revision_attempts == 1
                                else rev_label + " (retry)"),
@@ -14280,6 +14291,13 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 gate_revisions.append(revision_entry)
                 gate_record["revisions"] = list(gate_revisions)
                 run["deterministic_gate"] = gate_record
+                if revision.get("stop_reason") == "deadline":
+                    run.update(status="deadline_exceeded", stop_reason="deadline",
+                               status_detail=status_mod.STATUS_MEANING["deadline_exceeded"],
+                               error=revision["error"])
+                    gate_blocked = "error"
+                    gate_record["gate_error"] = revision["error"]
+                    break
                 if (str(revision.get("stop_reason")) == "budget"
                         or (rev_guard is not None and rev_guard.exceeded)):
                     message = (revision.get("error")
