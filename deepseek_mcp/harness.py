@@ -6531,8 +6531,8 @@ def _settle_or_release_retry(run, ledger, phase, admission, execution,
             return None
         if isinstance(admission, dict) and admission.get("error"):
             return _cost_release(run, ledger, phase, job_budget, reservation_id=operation_id) if operation_id else None
-        if operation_id and isinstance(execution, dict) and execution.get(
-                "status") != "error":
+        if operation_id and isinstance(execution, dict) and (
+                execution.get("status") != "error" or execution.get("exit_code") is not None):
             try:
                 return _cost_settle(run, ledger, phase, execution,
                                     job_budget,
@@ -10495,6 +10495,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
 
     retired_worker_roots = []
     settled_retry_costs = {}
+    initial_outcomes = {}
+    retry_cost_lock = _threading.Lock()
 
     def _finish_one(idx, w, res):
         """Record one worker result; returns True when it counts as done."""
@@ -10789,6 +10791,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
 
     def _run_with_retry(idx, w):
         _run_one(idx, w)
+        with retry_cost_lock:
+            initial_outcomes[idx] = tuple(attempts[idx])
         if failures[idx] is None and results[idx] is not None and (
                 results[idx].get("status") != "error"):
             return
@@ -10839,10 +10843,21 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                 # ignored it and under-reserved the retry).
                 _rest = _worker_phase_estimate(
                     cfg, [w], _wagents, _rsec, "builder-retry")
-                _radm = _cost_admit(
-                    run, cfg, _ledger, "builder-retry", _wagents,
-                    _rsec, _budget, estimate=_rest,
-                    builder_cost_floor=max(0.0, spent - sum(settled_retry_costs.values())))
+                with retry_cost_lock:
+                    initial_rows = [entry for rows in initial_outcomes.values() for entry in rows]
+                    initial_spend, initial_known = _running_cost(initial_rows)
+                    outstanding = [worker for i, worker in enumerate(workers)
+                                   if i not in initial_outcomes]
+                    pending = _worker_phase_estimate(
+                        cfg, outstanding, _wagents, _rsec, "builder")
+                    bounded = (_ceiling is not None or getattr(cfg, "daily_limit_usd", None) is not None)
+                    if bounded and (not initial_known or not pending.get("cost_known")):
+                        _radm = {"error": "unfinished builder cost cannot be estimated"}
+                    else:
+                        _radm = _cost_admit(
+                            run, cfg, _ledger, "builder-retry", _wagents,
+                            _rsec, _budget, estimate=_rest,
+                            builder_cost_floor=initial_spend + (pending.get("cost_usd") or 0.0))
             except Exception as exc:
                 _radm = {"error": str(exc)}
             if isinstance(_radm, dict) and _radm.get("error"):
@@ -10899,6 +10914,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         reg._workers["w%d" % idx]["status"] = "retrying"
         reg._workers["w%d" % idx]["failure"] = None
         _publish_live()
+        attempt_count = len(attempts[idx])
         _run_one(idx, w)
         # The retry held a ledger reservation: settle it against the
         # retry execution, or release it when the retry never
@@ -10907,11 +10923,13 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         try:
             _reservation = (_radm.get("reservation", {}).get("id")
                             if isinstance(_radm, dict) else None)
-            settlement = _settle_or_release_retry(
-                run, _ledger, "builder-retry", _radm,
-                results[idx], _budget, operation_id=_reservation)
-            if isinstance(settlement, dict) and settlement.get("cost_known"):
-                settled_retry_costs[idx] = _as_cost(settlement.get("actual") or 0)
+            retry_result = attempts[idx][-1] if len(attempts[idx]) > attempt_count else None
+            with retry_cost_lock:
+                settlement = _settle_or_release_retry(
+                    run, _ledger, "builder-retry", _radm,
+                    retry_result, _budget, operation_id=_reservation)
+                if isinstance(settlement, dict) and settlement.get("cost_known"):
+                    settled_retry_costs[idx] = _as_cost(settlement.get("actual") or 0)
         except Exception:
             pass
 
