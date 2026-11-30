@@ -1521,7 +1521,7 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                     session_from_events = parsed.get("session_id")
 
             if live_stop:
-                stop_reason = "cancelled"
+                stop_reason = "budget" if live_stop == "budget" else "cancelled"
                 cancelled = True
                 _kill_process(proc)
                 break
@@ -1573,7 +1573,8 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
                 stop_reason = "error"
         status = "stopped" if cancelled else "error"
     elif cancelled:
-        error_text = "cancelled by client"
+        error_text = ("stopped at the whole-job cost ceiling"
+                      if stop_reason == "budget" else "cancelled by client")
         status = "stopped"
     elif timed_out:
         error_text = "timed out after %s s" % timeout

@@ -731,15 +731,29 @@ class HarnessPhaseIntegrationTests(Base):
                 "independent_review": True, "live_scaling": False,
                 "job_max_cost_usd": 100.0,
                 "workspace": str(self.ws), "sandbox": "danger"}
+        config_path = self.root / "config.json"
+        config_path.write_text(json.dumps({
+            "reviewer_provider": "test-kimi",
+            "reviewer_model": "kimi-k3.1-pro",
+            "providers": [{"name": "test-kimi", "vendor": "Kimi (Moonshot)",
+                           "base_url": "https://example.com/v1",
+                           "api": "openai-chat", "models": ["kimi-k3.1-pro"]}],
+            "reviewer_prices": {"kimi-k3.1-pro": {
+                "input": 0.5, "cache_read": 0.005, "output": 1.5}},
+        }), encoding="utf-8")
         with mock.patch.dict(os.environ, env, clear=False):
-            cfg = load_config(config_path=self.root / "config.json", env=env)
+            cfg = load_config(config_path=config_path, env=env)
             with mock.patch.object(harness, "_execute_once", side_effect=spy):
                 with mock.patch.object(harness, "_health_record",
                                        side_effect=health_spy):
                     with mock.patch.object(harness, "_emit_run_event",
                                            side_effect=emit_spy):
                         _text, run, _path = harness.run_harness(args, cfg)
-        self.assertEqual(seen, ["workspace-write"])
+        self.assertEqual(seen, ["workspace-write"], {
+            key: run.get(key) for key in ("status", "review_status", "error",
+                                          "review_error", "reviewer_choice",
+                                          "reviewer_attention", "cost_ledger_events")
+        })
         self.assertEqual(callbacks, [True])
         self.assertEqual(run["phase_authority"]["revision"]["basis"],
                          "continuation")

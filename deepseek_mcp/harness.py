@@ -11481,7 +11481,7 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     # Earlier paid attempts still contribute usage after a successful retry.
     usage_rows = [result for group in attempts for result in group]
     for result in results:
-        if isinstance(result, dict) and not any(result is row for row in usage_rows):
+        if _worker_started(result) and not any(result is row for row in usage_rows):
             usage_rows.append(result)
     merged.update(_sum_executions(usage_rows))
     merged["usage_executions"] = usage_rows
@@ -15234,6 +15234,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     _preflight_cap = min(_preflight_cap,
                                          float(_preflight_remaining))
                 target_worker = _single_worker_for_target(spec, 1)
+                if not target_worker and not _optional_paid_setup_allowed(run, cfg):
+                    return {"status": "error", "stop_reason": "budget",
+                            "error": "a reviewer model is required under a cost ceiling",
+                            "answer": None}
                 estimate = (_worker_phase_estimate(
                     cfg, [target_worker], 1, _preflight_cap, "reviewer-preflight")
                             if target_worker else None)
@@ -16250,6 +16254,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         max(1, int(run.get("subagents") or 1)),
                         job_budget.phase_limit(limit), "reviewer")
                         if _revw_workers else None)
+                    if not _revw_workers and not _optional_paid_setup_allowed(run, cfg):
+                        _revw_estimate = {"cost_usd": None, "cost_known": False,
+                                          "model": "unresolved-reviewer"}
                     admission = _cost_admit(
                         run, cfg, cost_ledger, "reviewer",
                         max(1, int(run.get("subagents") or 1)),

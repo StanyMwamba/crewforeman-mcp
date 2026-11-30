@@ -491,10 +491,16 @@ class SdkClient:
                 self._session_id = str(session_id)
             self.prompt(task, timeout=remaining())
             result = self.wait(timeout=remaining())
+        except TransportError as exc:
+            if self._budget_stop_reason is not None and not isinstance(exc, BudgetStopped):
+                raise BudgetStopped("live usage crossed the SDK budget ceiling") from exc
+            raise
         finally:
             self._cancel_check = previous_check
             self._usage_observer = previous_observer
             self.close()
+        if self._budget_stop_reason is not None:
+            raise BudgetStopped("live usage crossed the SDK budget ceiling")
         result["seconds"] = round(time.monotonic() - started, 3)
         result["transport"] = "sdk"
         return result
@@ -513,6 +519,8 @@ class SdkClient:
         if rc is not None:
             raise self._exit_error(rc)
         with self._lock:
+            if self._budget_stop_reason is not None:
+                raise BudgetStopped("live usage crossed the SDK budget ceiling")
             self._next_id += 1
             request_id = self._next_id
             slot = {"event": threading.Event(), "result": None,
@@ -526,6 +534,8 @@ class SdkClient:
         except (OSError, ValueError) as exc:
             with self._lock:
                 self._pending.pop(str(request_id), None)
+            if self._budget_stop_reason is not None:
+                raise BudgetStopped("live usage crossed the SDK budget ceiling") from exc
             raise SdkUnavailable(redact("cannot write to dsh stdin: %s" % (exc,)))
         while True:
             if slot["event"].is_set():
@@ -733,6 +743,8 @@ class SdkClient:
             slot["event"].set()
 
     def _exit_error(self, rc):
+        if self._budget_stop_reason is not None:
+            return BudgetStopped("live usage crossed the SDK budget ceiling")
         if self._initialized:
             message = "dsh exited unexpectedly"
         else:

@@ -601,6 +601,13 @@ class MimoWorkerCase(unittest.TestCase):
 
     # -- execute() -------------------------------------------------------
 
+    def test_execute_preserves_budget_stop_reason(self):
+        result = mimo_worker.execute(
+            self.cfg(), self.workspace, "build something", timeout=15,
+            live_usage_cb=lambda _event, _parsed: "budget")
+        self.assertEqual(result["stop_reason"], "budget")
+        self.assertEqual(result["status"], "stopped")
+
     def test_execute_happy_path(self):
         result = mimo_worker.execute(
             self.cfg(), self.workspace, "build something", timeout=15)
