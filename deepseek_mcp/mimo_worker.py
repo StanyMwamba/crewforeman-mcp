@@ -61,6 +61,7 @@ preset and :func:`execute` refuses a missing or mismatched ``attach_server``.
 
 import base64
 import json
+import math
 import os
 import queue
 import re
@@ -81,7 +82,7 @@ try:
 except ImportError:  # standalone use / W2 not packaged yet
     mimo_permissions = None
 
-from . import worker_env
+from . import budget, worker_env
 
 try:
     from . import platforms as _platforms
@@ -419,13 +420,12 @@ def _coerce_cost(*values):
     for value in values:
         if isinstance(value, bool):
             continue
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            try:
-                return float(value)
-            except ValueError:
-                continue
+        try:
+            amount = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(amount) and amount >= 0:
+            return amount
     return None
 
 
@@ -1139,6 +1139,9 @@ def _model_prices(prices, model):
 def _cost_rates(entry):
     if not isinstance(entry, dict):
         return None
+    if any(isinstance(entry.get(key), bool) for key in (
+            "input", "output", "cache_hit", "reasoning", "reasoning_out")):
+        return None
     try:
         input_rate = float(entry.get("input"))
         output_rate = float(entry.get("output"))
@@ -1152,7 +1155,7 @@ def _cost_rates(entry):
         }
     except (TypeError, ValueError):
         return None
-    return rates
+    return rates if budget._complete_price(rates) else None
 
 
 def _estimate_cost(entry, tokens_in, cache_read, tokens_out, reasoning=0):

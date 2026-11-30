@@ -164,10 +164,13 @@ def _iso(now=None):
 
 
 def _complete_price(value):
-    """A price row is usable only when all three rates are finite numbers."""
+    """Required rates and any reasoning rate must be finite and nonnegative."""
     if not isinstance(value, dict):
         return False
-    for key in ("hit", "miss", "out"):
+    keys = ("hit", "miss", "out")
+    if "reasoning" in value:
+        keys += ("reasoning",)
+    for key in keys:
         number = value.get(key)
         if isinstance(number, bool) or not isinstance(number, (int, float)):
             return False
