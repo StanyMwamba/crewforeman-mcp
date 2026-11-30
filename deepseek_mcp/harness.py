@@ -10318,8 +10318,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         cancel_check=exec_kwargs.get("cancel_check"),
         usage_sink=probe_usage,
         contributor_ok=exec_kwargs.get("contributor_ok"))
+    run.setdefault("mixed_setup_usage", []).extend(probe_usage)
     if quota_error:
-        run.setdefault("mixed_setup_usage", []).extend(probe_usage)
         reg = VendorProcessRegistry()
         for idx, w in enumerate(workers):
             key = "w%d" % idx
@@ -12358,6 +12358,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             cfg.state_dir, ttl=getattr(cfg, "cost_reservation_ttl_seconds", 900))
     except Exception as exc:
         run["cost_ledger_error"] = api.redact_secrets(str(exc))
+    carried_cost = 0.0
     if cost_ledger is not None:
         try:
             # A resume/restart is a new attempt but the same job. Seed the
@@ -12382,6 +12383,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         prior_spent += _as_cost(cost)
                     except (TypeError, ValueError):
                         prior_known = False
+            represented_prior_cost = prior_spent
             source_run = args.get("_source_run_id")
             if source_run:
                 source_cost = cost_ledger.snapshot(source_run, limit=job_budget.max_cost_usd)
@@ -12390,6 +12392,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 seen_prior = seen_prior or prior_spent > 0 or not prior_known
             if seen_prior:
                 if prior_known:
+                    carried_cost = max(0.0, prior_spent - represented_prior_cost)
                     run["reused_cost_usd"] = prior_spent
                 cost_ledger.record_committed(
                     run["id"], prior_spent if prior_known else None,
@@ -12422,6 +12425,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
 
     overall_started = time.time()
     executions = []
+    if carried_cost:
+        executions.append({"estimated_cost_usd": carried_cost,
+                           "cost_known": True, "resumed": True})
     used_logs = set()
     # R2: capture a bounded baseline before the builder writes, so the
     # reviewer can start from the connector diff instead of the whole repo.
@@ -15101,7 +15107,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         # (and any live-scaling waves) may already have crossed the ceiling;
         # in that case no further paid phase is started.
         if accepted_review is None:
-            spent, cost_known = _running_cost(executions)
+            spent, cost_known = _running_cost(executions + reviewer_executions)
             if (job_budget.max_cost_usd is not None
                     and job_budget.cost_exceeded(spent, cost_known)):
                 review_status = "stopped"
@@ -15221,14 +15227,15 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
                                       reservation_id=ready_id)
                     raise
-                reviewer_executions.append(result)
-                if ready_id:
-                    if result.get("stop_reason") == "launch_error":
+                if result.get("stop_reason") == "launch_error":
+                    if ready_id:
                         _cost_release(run, cost_ledger, "reviewer-preflight", job_budget,
                                       reservation_id=ready_id)
-                    else:
-                        _cost_settle(run, cost_ledger, "reviewer-preflight", result, job_budget,
-                                     operation_id=ready_id)
+                    return result
+                reviewer_executions.append(result)
+                if ready_id:
+                    _cost_settle(run, cost_ledger, "reviewer-preflight", result, job_budget,
+                                 operation_id=ready_id)
                 used_logs.update(result.get("session_logs") or [])
                 return result
 

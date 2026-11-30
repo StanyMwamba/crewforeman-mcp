@@ -770,14 +770,14 @@ def execute(cfg, workspace, task, model=None, role="builder",
             error="codex CLI not found on PATH", tools={},
             events_count=0, outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
-            session_resume=session_resume, thread_id=None, review={})
+            session_resume=session_resume, thread_id=None, review={}, stop_reason="launch_error")
     except OSError as exc:
         return _result(
             sandbox=sandbox, status="error", answer=None, exit_code=None,
             error="cannot start codex: %s" % exc, tools={},
             events_count=0, outputs=[], started=started, stderr_tail="",
             tokens=dict(_ZERO_TOKENS), model=model, role=role,
-            session_resume=session_resume, thread_id=None, review={})
+            session_resume=session_resume, thread_id=None, review={}, stop_reason="launch_error")
     if proc_cb is not None:
         try:
             proc_cb(proc)

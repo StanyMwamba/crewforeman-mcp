@@ -1568,7 +1568,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
                 provider_id="", contributor=is_contributor_model(model),
                 warnings=_contributor_warnings(model, cfg, contributor_ok),
                 usage_models={}, subagent_spawns=0,
-                sandbox=effective_sandbox)
+                sandbox=effective_sandbox, stop_reason="launch_error")
         try:
             stderr_handle.close()
         except Exception:
