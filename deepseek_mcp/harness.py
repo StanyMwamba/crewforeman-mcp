@@ -12634,7 +12634,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
                 if run.get("muse_concurrency_probe"):
-                    setup_usage.append(run["muse_concurrency_probe"])
+                    muse_probe = run["muse_concurrency_probe"]
+                    setup_usage.append(muse_probe)
+                    if muse_probe.get("estimated_cost_usd") is None and muse_probe.get("priced_cost_subtotal_usd"):
+                        setup_usage.append({"estimated_cost_usd": muse_probe["priced_cost_subtotal_usd"]})
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -12656,7 +12659,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 _builder_reservation = (admission or {}).get("reservation", {}).get("id")
                 setup_usage = run.pop("mixed_setup_usage", [])
                 if run.get("muse_concurrency_probe"):
-                    setup_usage.append(run["muse_concurrency_probe"])
+                    muse_probe = run["muse_concurrency_probe"]
+                    setup_usage.append(muse_probe)
+                    if muse_probe.get("estimated_cost_usd") is None and muse_probe.get("priced_cost_subtotal_usd"):
+                        setup_usage.append({"estimated_cost_usd": muse_probe["priced_cost_subtotal_usd"]})
                 if setup_usage:
                     setup_cost, setup_known = _running_cost(setup_usage)
                     accounting = {"estimated_cost_usd": setup_cost,
@@ -15865,9 +15871,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             whole_job_limit=job_budget.max_seconds)
                         if preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
                             reviewer_executions.append(preflight)
-                        if preflight.get("cost_known") and preflight.get("estimated_cost_usd"):
-                            _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
-                                         operation_id="reviewer-preflight-%d" % len(reviewer_executions))
+                            if preflight.get("cost_known") and preflight.get("estimated_cost_usd"):
+                                _cost_settle(run, cost_ledger, "reviewer-preflight", preflight, job_budget,
+                                             operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                         used_logs.update(preflight.get("session_logs") or [])
                         _answered = (
                             preflight.get("status") == "ok"
@@ -15961,9 +15967,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                 whole_job_limit=job_budget.max_seconds)
                             if _backup_preflight.get("stop_reason") not in ("launch_error", "sandbox_unavailable"):
                                 reviewer_executions.append(_backup_preflight)
-                            if _backup_preflight.get("cost_known") and _backup_preflight.get("estimated_cost_usd"):
-                                _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
-                                             operation_id="reviewer-preflight-%d" % len(reviewer_executions))
+                                if _backup_preflight.get("cost_known") and _backup_preflight.get("estimated_cost_usd"):
+                                    _cost_settle(run, cost_ledger, "reviewer-preflight", _backup_preflight, job_budget,
+                                                 operation_id="reviewer-preflight-%d" % len(reviewer_executions))
                             used_logs.update(
                                 _backup_preflight.get("session_logs") or [])
                             review_backup_identity = (
@@ -16639,6 +16645,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         contributor_ok=job_contributor_ok)
                     if reprompt_record.get("attempted"):
                         reviewer_executions.append(reprompt_record)
+                        if reprompt_record.get("cost_known") and reprompt_record.get("estimated_cost_usd"):
+                            _cost_settle(run, cost_ledger, "reviewer-score-followup",
+                                         reprompt_record, job_budget,
+                                         operation_id="reviewer-score-followup-%d" % len(reviewer_executions))
                         for _log in reprompt_record.get("session_logs") or []:
                             used_logs.add(_log)
                     if reprompt_record.get("score") is not None:
@@ -16875,7 +16885,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             visual_impact=entry["visual_impact"],
                             creative_cap=entry["creative_cap"],
                             seconds=review.get("seconds"),
-                            cost=review.get("estimated_cost_usd"),
+                            cost=entry.get("cost"),
                             tokens_in=entry.get("tokens_in"),
                             cache_read_tokens=entry.get("cache_read_tokens"),
                             tokens_out=entry.get("tokens_out"),

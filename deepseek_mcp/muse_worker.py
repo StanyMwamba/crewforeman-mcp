@@ -1135,6 +1135,7 @@ def probe_muse_limit(cfg=None, *, steps=MUSE_PROBE_STEPS, muse_bin=None,
         "cache_read_tokens": total_cache_read,
         "tokens_out": total_tokens_out,
         "estimated_cost_usd": cost_val,
+        "priced_cost_subtotal_usd": round(total_cost, 6),
         "cost_known": cost_known,
     }
 
