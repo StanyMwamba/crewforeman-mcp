@@ -21,7 +21,7 @@ def spend_today(cfg, now=None):
     return ledger.spend_today(cfg, now=now)
 
 
-def _reserved_today(cfg, now=None, reservation_ledger=None):
+def _reserved_today(cfg, now=None, reservation_ledger=None, saved_by_run=None):
     """Active cost reservations for today (P2-3), best effort.
 
     Reservations are money that a concurrent job has already committed to
@@ -39,17 +39,12 @@ def _reserved_today(cfg, now=None, reservation_ledger=None):
         reserved = sum(float(item.get("estimate") or 0.0)
                        for item in active.values()
                        if str(item.get("date")) == day)
-        committed_rows = [
-            item for item in (data.get("committed") or {}).values()
-            if str(item.get("date")) == day
-            and not bool(item.get("reflected"))]
-        committed = sum(float(item.get("actual") or 0.0)
-                        for item in committed_rows)
-        active_today = [
-            item for item in active.values()
-            if str(item.get("date")) == day]
-        unknown = any(not bool(item.get("cost_known"))
-                      for item in committed_rows + active_today)
+        committed_rows = [item for item in (data.get("committed") or {}).values()
+                          if str(item.get("date")) == day]
+        committed, unknown_commitment = budget.daily_unrecorded_cost(
+            committed_rows, saved_by_run)
+        unknown = unknown_commitment or any(
+            not item.get("cost_known") for item in active.values() if str(item.get("date")) == day)
         return round(reserved + committed, 6), unknown
     except Exception:
         # A corrupt/unreadable reservation ledger cannot prove headroom.
@@ -67,8 +62,11 @@ def budget_state(cfg, now=None, model_usage=None):
     reservation_ledger = budget.CostLedger(getattr(cfg, "state_dir", None))
     try:
         with reservation_ledger._locked():
-            spent = spend_today(cfg, now)
-            reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger)
+            now = now or dt.datetime.now().astimezone()
+            saved = ledger.daily_cost_entries(cfg, now) if cfg.daily_limit_usd is not None else None
+            spent = (sum(float(value or 0.0) for value in saved.values())
+                     if saved is not None else spend_today(cfg, now))
+            reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger, saved)
     except Exception:
         spent = spend_today(cfg, now)
         reserved, reserved_unknown = 0.0, True

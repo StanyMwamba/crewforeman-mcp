@@ -48,7 +48,10 @@ def append_run(cfg, run):
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
-            os.write(fd, line.encode("utf-8"))
+            payload = line.encode("utf-8")
+            if os.write(fd, payload) != len(payload):
+                return False
+            os.fsync(fd)
         finally:
             os.close(fd)
         return True
@@ -106,6 +109,21 @@ def rebuild_entries(cfg, day):
             "cost": round(float(cost), 6) if isinstance(cost, (int, float)) else None,
         }
     return list(entries.values())
+
+
+def daily_cost_entries(cfg, now=None):
+    """Read daily costs by run, recovering completed saves missing an append."""
+    day = today_key(now)
+    entries = {entry["run_id"]: entry.get("cost")
+               for entry in read_entries(cfg, day) or []}
+    for entry in rebuild_entries(cfg, day):
+        run_id = entry["run_id"]
+        recorded = entries.get(run_id)
+        recovered = entry.get("cost")
+        if run_id not in entries or (isinstance(recovered, (int, float))
+                                    and (recorded is None or recovered > recorded)):
+            entries[run_id] = recovered
+    return entries
 
 
 def spend_today(cfg, now=None):

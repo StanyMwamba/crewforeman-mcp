@@ -118,6 +118,20 @@ class WorkerBoundaries(unittest.TestCase):
                                builder_cost_floor=7)
             self.assertEqual(ledger.snapshot("job")["reserved"], 0)
 
+    def test_daily_admission_deduplicates_saved_and_committed_cost(self):
+        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = CostLedger(tmp)
+            ledger.record_committed("paid-run", 6)
+            saved_costs = lambda now: {"paid-run": 6}
+            allowed = ledger.reserve("new-run", "builder", 4, daily_limit=10,
+                                     saved_costs=saved_costs)
+            self.assertEqual(allowed["estimate"], 4)
+            with self.assertRaises(BudgetExceeded):
+                ledger.reserve("third-run", "builder", 0.1, daily_limit=10,
+                               saved_costs=saved_costs)
+
     def test_committed_settlement_survives_snapshot_error(self):
         from deepseek_mcp.budget import CostLedger
 
