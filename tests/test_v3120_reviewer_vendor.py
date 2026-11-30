@@ -298,6 +298,17 @@ class PreflightTests(unittest.TestCase):
                 "api_key_env": "", "enabled": True,
                 "legacy_wrapper": False, "error": None}
 
+    def test_all_admission_refusals_return_budget_status(self):
+        candidates = [
+            self._candidate("anth", "Anthropic", "claude-opus-4-1"),
+            self._candidate("openai", "OpenAI", "gpt-5"),
+        ]
+        result = select_candidate(
+            candidates, ["DeepSeek"],
+            lambda candidate: {"status": "error", "stop_reason": "budget"})
+        self.assertEqual(result["status"], "budget_exceeded")
+        self.assertIsNone(result["attention"])
+
     def test_order_and_bounded_retry(self):
         calls = []
         candidates = [

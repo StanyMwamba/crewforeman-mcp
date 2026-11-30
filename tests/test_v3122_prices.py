@@ -75,6 +75,18 @@ class ReviewerPriceTests(unittest.TestCase):
             "prompt_cache_miss_tokens": 1000000})
         self.assertAlmostEqual(cost, expected, places=9)
 
+    def test_incomplete_usage_with_sdk_model_list_stays_partial(self):
+        cfg = SimpleNamespace(dsh_model=MODEL, reviewer_prices={MODEL: REVIEW})
+        result = harness._review_round_usage({
+            "models": [MODEL], "tokens_in": 100,
+            "cost_known": False,
+            "usage": {"incomplete": True, "priced_cost_subtotal_usd": 0.00005},
+        }, cfg)
+        self.assertEqual(result["models"][MODEL]["input"], 100)
+        self.assertIsNone(result["cost"])
+        self.assertFalse(result["cost_known"])
+        self.assertEqual(result["priced_cost_subtotal_usd"], 0.00005)
+
     def test_missing_usage_does_not_become_known_zero(self):
         cfg = SimpleNamespace(dsh_model=MODEL, reviewer_prices={MODEL: REVIEW})
         priced = harness._review_round_usage({

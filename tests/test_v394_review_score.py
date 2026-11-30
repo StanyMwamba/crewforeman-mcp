@@ -446,6 +446,15 @@ class RepromptOrchestrationTests(unittest.TestCase):
                 budget=None, used_logs=set())
         return record, execute
 
+    def test_cost_ceiling_skips_unreserved_score_followup(self):
+        with mock.patch.object(harness, "_execute_once") as execute:
+            record = harness._reprompt_review_score(
+                {}, "/tmp/unused-workspace", {"transport_session_id": "known"},
+                "report", allow_paid=False)
+        self.assertFalse(record["attempted"])
+        self.assertEqual(record["skipped_reason"], "cost ceiling is configured")
+        execute.assert_not_called()
+
     def test_no_session_makes_exactly_one_fresh_call(self):
         record, execute = self._call(
             {"status": "ok"},
