@@ -12,7 +12,7 @@ cases:
 3. a ``final`` event flushed 0.45 s *after* the direct child exits;
 4. a grandchild flooding JSONL for 5 s (bounded by the drain deadline).
 
-Each fake records its grandchild pid through ``PIPE_TEST_PIDFILE`` and every
+Each fake records its grandchild pid through ``FAKE_DSH_PIPE_TEST_PIDFILE`` and every
 test cleans the pidfile process up in ``addCleanup``, so a failing run never
 leaves a 30 s/forever/flooding process behind.  No real Harness, API, or
 network.
@@ -123,7 +123,7 @@ class NormalExitPipeTests(unittest.TestCase):
     def _cfg(self, script):
         env = base_env(self.root, fake_dsh=script, sessions=self.sessions)
         env["DSH_MAX_CONCURRENT_CHILDREN"] = "8"
-        env["PIPE_TEST_PIDFILE"] = str(self.pidfile)
+        env["FAKE_DSH_PIPE_TEST_PIDFILE"] = str(self.pidfile)
         return load_config(config_path=self.root / "config.json", env=env)
 
     def _run_harness(self, script, max_seconds=20):
@@ -137,7 +137,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # present in the config env used by load_config.
             with mock.patch.dict(
                     os.environ,
-                    {"PIPE_TEST_PIDFILE": str(self.pidfile), "FAKE_DSH_WORKSPACE": str(self.workspace)},
+                    {"FAKE_DSH_PIPE_TEST_PIDFILE": str(self.pidfile), "FAKE_DSH_WORKSPACE": str(self.workspace)},
                     clear=False), mock.patch.object(
                         harness, "EXIT_GROUP_DRAIN_SECONDS",
                         self.TEST_GROUP_DRAIN_SECONDS):
@@ -222,7 +222,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # reaped so this fake-dsh process does not emit a ResourceWarning
             # at exit (NB6).
             grandchild.returncode = 0
-            Path(os.environ["PIPE_TEST_PIDFILE"]).write_text(
+            Path(os.environ["FAKE_DSH_PIPE_TEST_PIDFILE"]).write_text(
                 str(grandchild.pid), encoding="utf-8")
 
             print(json.dumps({"type": "final", "text": "done-sleep30"}),
@@ -268,7 +268,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # reaped so this fake-dsh process does not emit a ResourceWarning
             # at exit (NB6).
             grandchild.returncode = 0
-            Path(os.environ["PIPE_TEST_PIDFILE"]).write_text(
+            Path(os.environ["FAKE_DSH_PIPE_TEST_PIDFILE"]).write_text(
                 str(grandchild.pid), encoding="utf-8")
             print(json.dumps({"type": "final", "text": "done-never"}),
                   flush=True)
@@ -318,7 +318,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # reaped so this fake-dsh process does not emit a ResourceWarning
             # at exit (NB6).
             grandchild.returncode = 0
-            Path(os.environ["PIPE_TEST_PIDFILE"]).write_text(
+            Path(os.environ["FAKE_DSH_PIPE_TEST_PIDFILE"]).write_text(
                 str(grandchild.pid), encoding="utf-8")
             sys.exit(0)
         """.replace("__GRANDCHILD__", repr(GRANDCHILD_LATE_FINAL)),
@@ -360,7 +360,7 @@ class NormalExitPipeTests(unittest.TestCase):
             # reaped so this fake-dsh process does not emit a ResourceWarning
             # at exit (NB6).
             grandchild.returncode = 0
-            Path(os.environ["PIPE_TEST_PIDFILE"]).write_text(
+            Path(os.environ["FAKE_DSH_PIPE_TEST_PIDFILE"]).write_text(
                 str(grandchild.pid), encoding="utf-8")
             print(json.dumps({"type": "final", "text": "done-flood"}),
                   flush=True)

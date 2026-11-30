@@ -362,15 +362,15 @@ class HarnessReviewerRetryIntegrationTests(unittest.TestCase):
             "import os, sys\n"
             "task = sys.argv[-1] if len(sys.argv) > 1 else ''\n"
             "kind = 'review' if 'INDEPENDENT REVIEWER' in task else 'builder'\n"
-            "with open(os.environ['P2_COUNT_OUT'], 'a') as handle:\n"
+            "with open(os.environ['FAKE_DSH_P2_COUNT_OUT'], 'a') as handle:\n"
             "    handle.write(kind + '\\n')\n"
-            "fake = os.environ['P2_FAKE_DSH']\n"
+            "fake = os.environ['FAKE_DSH_P2_FAKE_DSH']\n"
             "os.execv(fake, [fake] + sys.argv[1:])\n")
         self.env = base_env(self.root, fake_dsh=self.wrapper,
                             sessions=self.root / "sessions")
         self.env.update({
-            "P2_COUNT_OUT": str(self.counter),
-            "P2_FAKE_DSH": str(self.fake),
+            "FAKE_DSH_P2_COUNT_OUT": str(self.counter),
+            "FAKE_DSH_P2_FAKE_DSH": str(self.fake),
             "FAKE_DSH_FAIL_REVIEW": "1",
             "DSH_RETRY_BACKOFF_BASE_SECONDS": "0",
             "DSH_RETRY_BACKOFF_CAP_SECONDS": "0",
@@ -484,13 +484,13 @@ class BuilderSideEffectGuardIntegrationTests(unittest.TestCase):
         dsh = write_fake_script(dsh, (
             "#!/usr/bin/env python3\n"
             "import json, os, pathlib, sys\n"
-            "open(os.environ['P2_COUNT_OUT'], 'a').write('call\\n')\n"
+            "open(os.environ['FAKE_DSH_P2_COUNT_OUT'], 'a').write('call\\n')\n"
             "pathlib.Path('.fake-partial.json').write_text('partial')\n"
             "print(json.dumps({'type': 'error', 'message': "
             "'fetch failed: ECONNRESET'}), flush=True)\n"
             "sys.exit(1)\n"))
         env = base_env(root, fake_dsh=dsh, sessions=root / "sessions")
-        env.update({"P2_COUNT_OUT": str(counter), "DSH_TRANSIENT_RETRY": "1",
+        env.update({"FAKE_DSH_P2_COUNT_OUT": str(counter), "DSH_TRANSIENT_RETRY": "1",
                     "DSH_AUTO_SKILLS": "off", "DSH_LIVE_SCALING": "0",
                     "DSH_MAX_CONCURRENT_CHILDREN": "4",
                     "DSH_RETRY_BACKOFF_BASE_SECONDS": "0"})

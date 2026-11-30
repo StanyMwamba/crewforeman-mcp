@@ -47,7 +47,7 @@ def _reserved_today(cfg, now=None, reservation_ledger=None, saved_by_run=None):
         return round(residual + committed, 6), round(reserved, 6), unknown
     except Exception:
         # A corrupt/unreadable reservation ledger cannot prove headroom.
-        return 0.0, 0.0, True
+        return sum(float(value or 0.0) for value in (saved_by_run or {}).values()), 0.0, True
 
 
 def budget_state(cfg, now=None, model_usage=None):
@@ -65,7 +65,8 @@ def budget_state(cfg, now=None, model_usage=None):
             saved = ledger.daily_cost_entries(cfg, now)
             spent, reserved, reserved_unknown = _reserved_today(cfg, now, reservation_ledger, saved)
     except Exception:
-        spent = spend_today(cfg, now)
+        saved = ledger.daily_cost_entries(cfg, now)
+        spent = sum(float(value or 0.0) for value in saved.values())
         reserved, reserved_unknown = 0.0, True
     effective = round(spent + reserved, 6)
     alert = cfg.daily_alert_usd

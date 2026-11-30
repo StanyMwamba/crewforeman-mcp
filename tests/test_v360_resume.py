@@ -29,7 +29,7 @@ import os
 import sys
 from pathlib import Path
 
-log_dir = Path(os.environ["DEEPSEEK_MCP_LOG_DIR"])
+log_dir = Path(os.environ["FAKE_DSH_PROBE_LOG_DIR"])
 records = []
 for path in sorted(log_dir.glob("*.json")):
     try:
@@ -37,8 +37,8 @@ for path in sorted(log_dir.glob("*.json")):
     except Exception:
         continue
     records.append({"file": path.name, "status": data.get("status")})
-Path(os.environ["PROBE_OUT"]).write_text(json.dumps(records), encoding="utf-8")
-fake = os.environ["PROBE_FAKE_DSH"]
+Path(os.environ["FAKE_DSH_PROBE_OUT"]).write_text(json.dumps(records), encoding="utf-8")
+fake = os.environ["FAKE_DSH_PROBE_FAKE_DSH"]
 os.execv(fake, [fake] + sys.argv[1:])
 '''
 
@@ -50,9 +50,9 @@ from pathlib import Path
 
 task = sys.argv[-1] if len(sys.argv) > 1 else ""
 first = task.splitlines()[0] if task else ""
-with open(os.environ["COUNT_OUT"], "a", encoding="utf-8") as handle:
+with open(os.environ["FAKE_DSH_COUNT_OUT"], "a", encoding="utf-8") as handle:
     handle.write(json.dumps({"first": first, "chars": len(task)}) + "\n")
-fake = os.environ["COUNT_FAKE_DSH"]
+fake = os.environ["FAKE_DSH_COUNT_FAKE_DSH"]
 os.execv(fake, [fake] + sys.argv[1:])
 '''
 
@@ -66,17 +66,17 @@ task = sys.argv[-1] if len(sys.argv) > 1 else ""
 first = task.splitlines()[0] if task else ""
 kind = ("review" if "INDEPENDENT REVIEWER" in task
         else "revision" if "REVISION agent" in task else "builder")
-with open(os.environ["COUNT_OUT"], "a", encoding="utf-8") as handle:
+with open(os.environ["FAKE_DSH_COUNT_OUT"], "a", encoding="utf-8") as handle:
     handle.write(kind + "\n")
 if kind == "review":
-    marker = Path(os.environ["KILL_MARKER"])
+    marker = Path(os.environ["FAKE_DSH_KILL_MARKER"])
     if not marker.exists():
         # SIGKILL the fake reviewer mid-phase, exactly what a hard kill of a
         # real DSH process leaves behind: a saved run plus a durable checkpoint
         # whose review phase never reached "done".
         marker.write_text("killed once", encoding="utf-8")
         os.kill(os.getpid(), signal.SIGKILL)
-fake = os.environ["COUNT_FAKE_DSH"]
+fake = os.environ["FAKE_DSH_COUNT_FAKE_DSH"]
 os.execv(fake, [fake] + sys.argv[1:])
 '''
 
@@ -112,7 +112,8 @@ class ResumeIntegrationTests(unittest.TestCase):
         wrapper = _write_script(self.root / "probe-wrapper", PROBE_WRAPPER)
         probe = self.root / "probe.json"
         env = dict(self.env)
-        env.update({"PROBE_FAKE_DSH": str(self.fake), "PROBE_OUT": str(probe),
+        env["FAKE_DSH_PROBE_LOG_DIR"] = self.env["DEEPSEEK_MCP_LOG_DIR"]
+        env.update({"FAKE_DSH_PROBE_FAKE_DSH": str(self.fake), "FAKE_DSH_PROBE_OUT": str(probe),
                     "DSH_BIN": str(wrapper), "FAKE_DSH_MODE": "ok"})
         cfg = self._cfg(wrapper)
         args = {"prompt": "skeleton probe task", "workspace": str(self.workspace),
@@ -149,7 +150,7 @@ class ResumeIntegrationTests(unittest.TestCase):
         counter = self.root / "calls.jsonl"
         wrapper = _write_script(self.root / "count-wrapper", COUNT_WRAPPER)
         env = dict(self.env)
-        env.update({"COUNT_FAKE_DSH": str(self.fake), "COUNT_OUT": str(counter),
+        env.update({"FAKE_DSH_COUNT_FAKE_DSH": str(self.fake), "FAKE_DSH_COUNT_OUT": str(counter),
                     "DSH_BIN": str(wrapper), "FAKE_DSH_MODE": "ok"})
         cfg = self._cfg(wrapper)
         with mock.patch.dict(os.environ, env, clear=False):
@@ -349,9 +350,9 @@ class ResumeIntegrationTests(unittest.TestCase):
         wrapper = _write_script(self.root / "kill-wrapper", KILL_WRAPPER)
         env = dict(self.env)
         env.update({
-            "COUNT_FAKE_DSH": str(self.fake),
-            "COUNT_OUT": str(counter),
-            "KILL_MARKER": str(marker),
+            "FAKE_DSH_COUNT_FAKE_DSH": str(self.fake),
+            "FAKE_DSH_COUNT_OUT": str(counter),
+            "FAKE_DSH_KILL_MARKER": str(marker),
             "DSH_BIN": str(wrapper),
             "FAKE_DSH_MODE": "ok",
             "FAKE_DSH_REVIEW_SCORE": "8.7",
@@ -467,7 +468,7 @@ class ResumeIntegrationTests(unittest.TestCase):
             "output_files": ["deliverable.md"],
         }), encoding="utf-8")
         env = dict(self.env)
-        env.update({"COUNT_FAKE_DSH": str(self.fake), "COUNT_OUT": str(counter),
+        env.update({"FAKE_DSH_COUNT_FAKE_DSH": str(self.fake), "FAKE_DSH_COUNT_OUT": str(counter),
                     "DSH_BIN": str(wrapper), "FAKE_DSH_MODE": "ok"})
         cfg = self._cfg(wrapper)
         with mock.patch.dict(os.environ, env, clear=False):
@@ -512,7 +513,7 @@ class ResumeIntegrationTests(unittest.TestCase):
         counter = self.root / "calls.jsonl"
         wrapper = _write_script(self.root / "count-wrapper", COUNT_WRAPPER)
         env = dict(self.env)
-        env.update({"COUNT_FAKE_DSH": str(self.fake), "COUNT_OUT": str(counter),
+        env.update({"FAKE_DSH_COUNT_FAKE_DSH": str(self.fake), "FAKE_DSH_COUNT_OUT": str(counter),
                     "DSH_BIN": str(wrapper), "FAKE_DSH_MODE": "ok",
                     "FAKE_DSH_REVIEW_SCORE": "8.7"})
         cfg = self._cfg(wrapper)
