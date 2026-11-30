@@ -211,7 +211,9 @@ class SdkUsagePriceTests(unittest.TestCase):
         execution = harness._sdk_budget_execution(
             cfg, {}, {}, time.time(), self.raw, 3, "sess-1",
             label="reviewer round 1", model=MODEL)
-        self.assertEqual(execution["models"], [MODEL])
+        self.assertEqual(execution["models"][MODEL]["input"], 800_000)
+        self.assertEqual(execution["tokens_in"], 800_000)
+        self.assertEqual(execution["total_tokens"], 1_100_000)
         self.assertAlmostEqual(execution["estimated_cost_usd"], 8.0, places=9)
 
     def test_budget_execution_threads_reviewer_label(self):
