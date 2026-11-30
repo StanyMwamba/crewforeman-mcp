@@ -1020,6 +1020,7 @@ def _merge_preflight_usage(record, preflight, cfg):
     therefore in ``reviewer_usage`` too.
     """
     merged = dict(record or {})
+    merged.update(_review_round_usage(merged, cfg))
     preflight_record = dict(preflight or {})
     if ("cost" not in preflight_record
             and "estimated_cost_usd" in preflight_record):
@@ -2882,10 +2883,10 @@ def _reviewer_home(cfg, workspace, policy, label):
         return None
 
 
-def _sdk_usage_cost(cfg, raw_usage, label=None):
+def _sdk_usage_cost(cfg, raw_usage, label=None, model=None):
     """Normalise SDK usage and price it; ``(usage, cost_or_None)``.
 
-    Reviewer phases price ``cfg.dsh_model`` from ``reviewer_prices`` first,
+    Reviewer phases price the selected model from ``reviewer_prices`` first,
     then ``model_prices``, then DeepSeek's built-in table.  Builder phases use
     ``model_prices`` when it resolves the model and otherwise keep the
     historical built-in pricing.
@@ -2899,8 +2900,9 @@ def _sdk_usage_cost(cfg, raw_usage, label=None):
     if usage.get("input_tokens") is None:
         return usage, None
     getter = getattr(cfg, "get", None)
-    model = str((getter("dsh_model", None) if callable(getter)
-                 else getattr(cfg, "dsh_model", None)) or "deepseek-flash")
+    configured_model = (getter("dsh_model", None) if callable(getter)
+                        else getattr(cfg, "dsh_model", None))
+    model = str(model or configured_model or "deepseek-flash")
     if _phase_kind(label) == "reviewer":
         rates, _name = _prices_for(model, _reviewer_price_table(cfg))
         if rates is None:
@@ -2935,9 +2937,10 @@ def _sdk_usage_cost(cfg, raw_usage, label=None):
 
 
 def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
-                          event_count, session_id, label=None):
+                          event_count, session_id, label=None, model=None):
     """Execution record for an SDK run stopped by the live cost ceiling."""
-    usage, cost = _sdk_usage_cost(cfg, raw_usage, label=label)
+    model = model or cfg.get("dsh_model") or "deepseek-flash"
+    usage, cost = _sdk_usage_cost(cfg, raw_usage, label=label, model=model)
     return {
         "status": "error", "answer": None, "exit_code": None,
         "error": ("live cost usage crossed the whole-job ceiling; the "
@@ -2956,8 +2959,7 @@ def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
         "cost_known": cost is not None,
         "usage_unknown_reason": (
             None if cost is not None else "SDK live usage unavailable"),
-        "models": ([cfg.get("dsh_model")]
-                   if cfg.get("dsh_model") else None),
+        "models": [model],
         "usage": usage if usage.get("input_tokens") is not None else None,
         "stalled": False, "stalled_step": None, "stall_elapsed": None,
         "stall_seconds": _stall_seconds(cfg),
@@ -3028,6 +3030,8 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
     signals the process group through :class:`transport.Cancelled`.
     """
     dsh = Path(os.path.expanduser(dsh_bin or cfg.dsh_bin))
+    model = str(_spec_field(model_spec, "model") or cfg.get("dsh_model")
+                or "deepseek-flash")
     env = _child_env(cfg, policy, model_spec)
     reviewer_home = _reviewer_home(cfg, workspace, policy, label)
     if reviewer_home is not None:
@@ -3087,8 +3091,7 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
             session_id=session_id, resume=bool(session_id),
             provider=str(getattr(model_spec, "provider", "")
                          or cfg.get("dsh_provider") or "deepseek-official"),
-            model=str(getattr(model_spec, "model", "")
-                      or cfg.get("dsh_model") or "deepseek-flash"),
+            model=model,
             reasoning_effort=str(cfg.get("reasoning") or "max"),
             cancel_check=cancel_check,
             usage_observer=(_observe_sdk_usage
@@ -3102,7 +3105,7 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
             cfg, policy, sandbox_meta, started,
             dict(getattr(client, "_usage", {}) or {}),
             len(getattr(client, "_events", []) or []),
-            client._session_id if client else None, label=label)
+            client._session_id if client else None, label=label, model=model)
     except transport_mod.Cancelled:
         return {
             "status": "cancelled", "answer": None, "exit_code": None,
@@ -3174,10 +3177,11 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
                     cfg, policy, sandbox_meta, started, raw_usage,
                     len(result.get("events") or []),
                     result.get("session_id") or (
-                        client._session_id if client else None), label=label)
+                        client._session_id if client else None),
+                    label=label, model=model)
     answer = (result.get("answer") or "").strip()
     usage, cost = _sdk_usage_cost(cfg, result.get("usage") or {},
-                                  label=label)
+                                  label=label, model=model)
     try:
         # as_posix(): records and PLAN matching use POSIX relative paths on
         # every host; str(Path) would leak backslashes on Windows.
@@ -3208,9 +3212,7 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
         "cost_source": "sdk_usage" if cost is not None else "unknown",
         "cost_known": cost is not None,
         "usage_unknown_reason": None if cost is not None else "SDK usage unavailable",
-        "models": ([str(getattr(model_spec, "model", "")
-                          or cfg.get("dsh_model"))]
-                   if (model_spec is not None or cfg.get("dsh_model")) else None),
+        "models": [model],
         "usage": usage if usage.get("input_tokens") is not None else None,
         "stalled": False, "stalled_step": None, "stall_elapsed": None,
         "stall_seconds": _stall_seconds(cfg),
