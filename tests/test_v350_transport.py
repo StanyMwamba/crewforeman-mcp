@@ -261,6 +261,20 @@ class TransportTests(unittest.TestCase):
         self.assertNotIn("verysecretvalue", text)
         self.assertNotIn("sk-" "verysecret", text)
 
+    def test_budget_stop_during_rpc_write_does_not_request_fallback(self):
+        client = transport.SdkClient("unused", ".", env={})
+
+        def stop_and_close(_frame):
+            client._budget_stop_reason = "budget"
+            raise BrokenPipeError("worker stopped")
+
+        with mock.patch.object(client, "start"), \
+                mock.patch.object(client, "_write", side_effect=stop_and_close):
+            with self.assertRaises(transport.BudgetStopped) as caught:
+                client._request("session/wait")
+        self.assertIsNone(transport.fallback_reason(caught.exception))
+        self.assertEqual(client._pending, {})
+
     def test_fallback_reason(self):
         self.assertIsNotNone(transport.fallback_reason(
             transport.SdkUnavailable("dsh exited")))

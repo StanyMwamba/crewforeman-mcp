@@ -844,7 +844,8 @@ left by a dead worker are reclaimed after `cost_reservation_ttl_seconds`
 With a job or daily cost ceiling, workers use cached or configured concurrency
 limits and skip optional paid builder probes, per-round readiness pings and
 score follow-ups. Mixed jobs under a ceiling use a prepared plan with disjoint
-write sets.
+write sets. A legacy reviewer wrapper needs a declared, priced model for
+admission under a ceiling.
 
 Estimates come from the local price table, not from billing. Admission is
 strict by default: `committed + reserved + estimate` must fit the job ceiling
