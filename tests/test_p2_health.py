@@ -410,6 +410,43 @@ class HarnessReviewerRetryIntegrationTests(unittest.TestCase):
         self.assertEqual(entry.get("consecutive_failures"), 2)
         self.assertFalse(entry.get("quarantined"))
 
+    def test_retry_spend_is_kept_when_final_reviewer_succeeds(self):
+        original = harness._execute_once
+        attempts = []
+
+        def execute(*args, **kwargs):
+            if not str(kwargs.get("label", "")).startswith("reviewer round"):
+                return original(*args, **kwargs)
+            if not attempts:
+                attempt = {
+                    "status": "error", "error": "connection reset",
+                    "tokens_in": 10, "total_tokens": 10, "seconds": 1,
+                    "cost_known": False, "priced_cost_subtotal_usd": 0.01,
+                    "models": {"deepseek-flash": {"input": 10}},
+                    "usage": {"incomplete": True},
+                }
+            else:
+                attempt = {
+                    "status": "ok", "answer": "# Review\nFinal quality score: 9/10\n"
+                                             "Blocking defects: 0",
+                    "tokens_in": 20, "total_tokens": 20, "seconds": 1,
+                    "estimated_cost_usd": 0.02, "cost_known": True,
+                    "models": {"deepseek-flash": {"input": 20}},
+                }
+            attempts.append(attempt)
+            return attempt
+
+        with mock.patch.object(harness, "_execute_once", side_effect=execute):
+            _, run = self._run()
+        self.assertEqual(len(attempts), 2)
+        usage = run["reviewer_usage"]
+        self.assertEqual(usage["input"], 30)
+        self.assertFalse(usage["cost_known"])
+        self.assertIsNone(usage["estimated_cost_usd"])
+        self.assertAlmostEqual(usage["priced_cost_subtotal_usd"], 0.03)
+        self.assertAlmostEqual(
+            usage["models"]["deepseek-flash"]["priced_cost_subtotal_usd"], 0.03)
+
 
 
 
