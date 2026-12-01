@@ -33,7 +33,8 @@ class MalformedSessionUsageTests(unittest.TestCase):
     def test_nonfinite_event_retains_previous_session_charge(self):
         sample = [
             {"id": "first", "model": "deepseek-flash", "usage": {"inputTokens": 1_000_000}},
-            {"id": "second", "model": "deepseek-flash", "usage": {"inputTokens": float("inf")}},
+            {"id": "second", "model": "deepseek-flash",
+             "usage": {"cached_input_tokens": float("inf")}},
         ]
         usage = harness.parse_session_usage("".join(_line(event) for event in sample))
         self.assertFalse(usage["cost_known"])
