@@ -152,7 +152,7 @@ def record_argv():
         return
     try:
         with open(target, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(sys.argv) + "\n")
+            handle.write(json.dumps([os.environ.get("CF_FAKE_CLI_ARGV0", sys.argv[0]), *sys.argv[1:]]) + "\n")
     except OSError:
         pass
 
@@ -319,13 +319,9 @@ def write_fake_codex(path, mode="success"):
         "from tests.codex_fakes import main\n"
         "raise SystemExit(main())\n"
     ) % (mode, str(Path(__file__).resolve().parent.parent))
-    target = Path(path)
-    target.write_text(shim, encoding="utf-8")
-    try:
-        os.chmod(target, 0o755)
-    except OSError:
-        pass
-    return str(target)
+    from tests.fakes import write_fake_script
+
+    return str(write_fake_script(path, shim))
 
 
 def base_env(root, fake_codex=None, **extra):

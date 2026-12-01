@@ -25,7 +25,6 @@ plumbing, discarded sandbox policy).
 
 import json
 import os
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -183,12 +182,7 @@ class TestMixedMuseGlobalLaunchesDsh(_PhaseRoot):
         # the adapter re-selected Muse through the config fallback, so
         # the dsh entry launched Muse.  The fixed code keeps the
         # executable wrapper and pins the entry to the dsh executor.
-        wrapper = self.root / "muse"
-        shutil.copy(str(self.fake_dsh), str(wrapper))
-        try:
-            wrapper.chmod(wrapper.stat().st_mode | 0o111)
-        except OSError:
-            pass
+        wrapper = write_fake_dsh(self.root / "muse")
         self.assertTrue(H._is_muse_bin(str(wrapper)))
         cfg = self._cfg(DSH_BUILDER_PROVIDER="muse",
                         DSH_BUILDER_MODEL="muse-ember-1.0",

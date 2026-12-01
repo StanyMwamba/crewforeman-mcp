@@ -35,7 +35,6 @@ mapping-miss fallback, loose validator) and passes once fixed.
 import inspect
 import json
 import os
-import stat
 import subprocess
 import sys
 import unittest
@@ -61,14 +60,17 @@ def _run_fix_block():
 
 def _make_fake_cli(path, log_path):
     """Write an executable fake vendor CLI logging its argv, return path."""
-    path.write_text(
-        "#!/bin/sh\n"
-        'echo "$0 $@" >> "%s"\n' % log_path
-        + 'echo "fake-ok $0"\n'
-    )
-    mode = path.stat().st_mode
-    path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return str(path)
+    from tests.fakes import write_fake_script
+
+    body = (
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "binary = os.environ.get('CF_FAKE_CLI_ARGV0', sys.argv[0])\n"
+        "with open(%r, 'a', encoding='utf-8') as log:\n"
+        "    print(binary, *sys.argv[1:], file=log)\n"
+        "print('fake-ok', binary)\n"
+    ) % str(log_path)
+    return str(write_fake_script(path, body))
 
 
 class OwnershipRequiredTests(unittest.TestCase):
@@ -773,7 +775,7 @@ class R3FixPhaseRealFakes(unittest.TestCase):
         self.workspace.mkdir()
         self.fake_dsh = write_fake_dsh(self.root / "fake-dsh")
         self.fake_mimo = self.root / "fake-mimo"
-        write_fake_mimo(self.fake_mimo, mode="ok")
+        self.fake_mimo = write_fake_mimo(self.fake_mimo, mode="ok")
         self.env = dsh_base_env(self.root, fake_dsh=self.fake_dsh,
                                 sessions=self.root / "sessions")
         self.env.update(mimo_base_env(self.root,

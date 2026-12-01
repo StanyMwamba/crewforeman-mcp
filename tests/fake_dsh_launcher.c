@@ -120,6 +120,13 @@ int main(int argc, char **argv) {
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    /* Restricted Windows tokens may not get system entropy. A fixed hash
+     * seed is sufficient for these synthetic Python command-line fixtures. */
+    if (!SetEnvironmentVariableA("PYTHONHASHSEED", "0")
+        || !SetEnvironmentVariableA("CF_FAKE_CLI_ARGV0", argv[0])) {
+        free(cmd.data);
+        return 127;
+    }
     memset(&info, 0, sizeof(info));
     if (!CreateProcessA(FAKE_DSH_PYTHON, cmd.data, NULL, NULL, TRUE, 0,
                         NULL, NULL, &startup, &info)) {

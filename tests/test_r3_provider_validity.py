@@ -85,9 +85,9 @@ def _write_logging_fake_codex(path):
     repo_root = str(Path(__file__).resolve().parent.parent)
     shim = (
         "#!%s\n"
-        "import json, re, sys\n"
+        "import json, os, re, sys\n"
         "from pathlib import Path\n"
-        "here = Path(__file__).resolve()\n"
+        "here = Path(os.environ.get('CF_FAKE_CLI_ARGV0', __file__)).resolve()\n"
         "with open(str(here) + '.argv.jsonl', 'a', encoding='utf-8') as h:\n"
         "    h.write(json.dumps(sys.argv) + '\\n')\n"
         "try:\n"
@@ -116,10 +116,9 @@ def _write_logging_fake_codex(path):
         "from tests.codex_fakes import main\n"
         "raise SystemExit(main())\n"
     ) % (sys.executable, repo_root)
-    target = Path(path)
-    target.write_text(shim, encoding="utf-8")
-    os.chmod(target, 0o755)
-    return str(target)
+    from tests.fakes import write_fake_script
+
+    return str(write_fake_script(path, shim))
 
 
 def _argv_log(shim_path):

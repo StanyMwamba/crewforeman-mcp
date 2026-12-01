@@ -203,7 +203,7 @@ class TestMuseFakeFidelity(unittest.TestCase):
         from tests import muse_fakes
         with tempfile.TemporaryDirectory() as tmp:
             fake = os.path.join(tmp, "muse")
-            muse_fakes.write_fake_muse(fake, mode="success")
+            fake = muse_fakes.write_fake_muse(fake, mode="success")
             workspace = os.path.join(tmp, "ws")
             os.mkdir(workspace)
             argv = [fake, "exec", "--json", "--workspace", workspace,

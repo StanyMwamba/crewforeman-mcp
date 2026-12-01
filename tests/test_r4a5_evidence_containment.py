@@ -33,7 +33,10 @@ def _run_case(label, vendor, rel, owned):
         parent = os.path.dirname(full)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(full, "w") as handle:
+        # Win32 otherwise normalizes away a trailing space before creating
+        # the fixture. Keep the literal filename for the containment check.
+        fixture_path = "\\\\?\\" + os.path.abspath(full) if os.name == "nt" else full
+        with open(fixture_path, "w") as handle:
             handle.write(_PAYLOAD)
         try:
             merged = _xcheck_validate_and_merge(

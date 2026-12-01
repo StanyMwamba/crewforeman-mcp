@@ -9,7 +9,6 @@ prompt/argv each fake binary actually received.
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -55,7 +54,7 @@ class _DispatchRoot(unittest.TestCase):
         self.workspace.mkdir()
         self.fake_dsh = write_fake_dsh(self.root / "fake-dsh")
         self.fake_mimo = self.root / "fake-mimo"
-        write_fake_mimo(self.fake_mimo, mode="ok")
+        self.fake_mimo = write_fake_mimo(self.fake_mimo, mode="ok")
         self.fake_muse = write_fake_muse(self.root / "fake-muse",
                                          mode="success")
         self.env = dsh_base_env(self.root, fake_dsh=self.fake_dsh,
@@ -249,12 +248,7 @@ class TestR4A4ForceDshSyntax(_DispatchRoot):
     """BLOCKING R3#3: force_dsh is authoritative; assert dsh CLI syntax."""
 
     def test_muse_named_wrapper_runs_dsh_syntax_successfully(self):
-        wrapper = self.root / "muse"
-        shutil.copy(str(self.fake_dsh), str(wrapper))
-        try:
-            wrapper.chmod(wrapper.stat().st_mode | 0o111)
-        except OSError:
-            pass
+        wrapper = write_fake_dsh(self.root / "muse")
         self.assertTrue(H._is_muse_bin(str(wrapper)))
         cfg = self._cfg(DSH_BUILDER_PROVIDER="muse",
                         DSH_BUILDER_MODEL="muse-ember-1.0",

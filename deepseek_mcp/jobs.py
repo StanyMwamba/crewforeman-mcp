@@ -613,7 +613,7 @@ def _verify_vendor_entry(entry, run_id=None):
             try:
                 if int(os.getpgid(pid)) != pgid:
                     return False, 0, None
-            except (OSError, ValueError, TypeError):
+            except (AttributeError, OSError, ValueError, TypeError):
                 return False, 0, None
             return True, pid, pgid
         if str(current) != str(recorded):
@@ -623,7 +623,7 @@ def _verify_vendor_entry(entry, run_id=None):
         try:
             if int(os.getpgid(pid)) != pgid:
                 return False, 0, None
-        except (OSError, ValueError, TypeError):
+        except (AttributeError, OSError, ValueError, TypeError):
             return False, 0, None
         return True, pid, pgid
     return True, pid, None

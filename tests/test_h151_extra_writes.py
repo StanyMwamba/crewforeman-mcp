@@ -26,17 +26,17 @@ STANDARD_STATE_DIRS = (
     "~/.config/mimocode",
 )
 
-_FAKE_HOME = "/" + "home" + "/" + "someone"
-
-DEBUG_PATHS_OUTPUT = (
-    "home       %s\n"
-    "data       %s/.local/share/mimocode\n"
-    "bin        %s/.cache/mimocode/bin\n"
-    "log        %s/.local/share/mimocode/log\n"
-    "cache      %s/.cache/mimocode\n"
-    "config     %s/.config/mimocode\n"
-    "state      %s/.local/state/mimocode\n"
-) % ((_FAKE_HOME,) * 7)
+_FAKE_HOME = Path(tempfile.gettempdir()).resolve() / "synthetic-profile"
+_DEBUG_PATHS = {
+    "home": _FAKE_HOME,
+    "data": _FAKE_HOME / ".local" / "share" / "mimocode",
+    "bin": _FAKE_HOME / ".cache" / "mimocode" / "bin",
+    "log": _FAKE_HOME / ".local" / "share" / "mimocode" / "log",
+    "cache": _FAKE_HOME / ".cache" / "mimocode",
+    "config": _FAKE_HOME / ".config" / "mimocode",
+    "state": _FAKE_HOME / ".local" / "state" / "mimocode",
+}
+DEBUG_PATHS_OUTPUT = "".join(f"{key} {path}\n" for key, path in _DEBUG_PATHS.items())
 
 
 def _standard():
@@ -57,9 +57,9 @@ class TestMimoStateDirs(unittest.TestCase):
         self.assertIn("/fake/mimo", run.call_args[0][0])
         for path in _standard():
             self.assertIn(path, dirs)
-        self.assertIn(_FAKE_HOME + "/.cache/mimocode/bin", dirs)
-        self.assertIn(_FAKE_HOME + "/.local/share/mimocode/log", dirs)
-        self.assertNotIn(_FAKE_HOME, dirs)
+        self.assertIn(str(_DEBUG_PATHS["bin"]), dirs)
+        self.assertIn(str(_DEBUG_PATHS["log"]), dirs)
+        self.assertNotIn(str(_FAKE_HOME), dirs)
 
 
 class TestWrapCommandExtraWrites(unittest.TestCase):

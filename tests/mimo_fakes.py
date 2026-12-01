@@ -510,7 +510,7 @@ def record_argv():
         return
     try:
         with open(target, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(sys.argv) + "\n")
+            handle.write(json.dumps([os.environ.get("CF_FAKE_CLI_ARGV0", sys.argv[0]), *sys.argv[1:]]) + "\n")
     except OSError:
         pass
 

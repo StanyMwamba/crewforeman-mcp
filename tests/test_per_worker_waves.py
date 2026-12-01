@@ -21,11 +21,11 @@ from deepseek_mcp import (
     quality,
 )
 try:
-    from tests.fakes import base_env as dsh_base_env, write_fake_dsh
+    from tests.fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
     from tests.mimo_fakes import base_env as mimo_base_env, write_fake_mimo
     from tests.muse_fakes import write_fake_muse
 except ImportError:
-    from fakes import base_env as dsh_base_env, write_fake_dsh
+    from fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
     from mimo_fakes import base_env as mimo_base_env, write_fake_mimo
     from muse_fakes import write_fake_muse
 
@@ -57,7 +57,7 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
         self.workspace.mkdir()
         self.fake_dsh = write_fake_dsh(self.root / "fake-dsh")
         self.fake_mimo = self.root / "fake-mimo"
-        write_fake_mimo(self.fake_mimo, mode="ok")
+        self.fake_mimo = write_fake_mimo(self.fake_mimo, mode="ok")
         self.fake_muse = write_fake_muse(self.root / "fake-muse",
                                          mode="success")
         self.env = dsh_base_env(self.root, fake_dsh=self.fake_dsh,
@@ -332,8 +332,7 @@ class LiveBugItems9To11Tests(unittest.TestCase):
         self.assertIn("2:37 PM", info["remedy"])
 
         # Fake codex binary emitting turn.failed on stdout and stdin notice on stderr.
-        fake_codex = self.root / "fake-codex"
-        fake_codex.write_text(
+        fake_codex = write_fake_script(self.root / "fake-codex",
             "#!/usr/bin/env python3\n"
             "import sys\n"
             "if '--version' in sys.argv:\n"
@@ -342,9 +341,7 @@ class LiveBugItems9To11Tests(unittest.TestCase):
             "sys.stderr.write('Reading additional input from stdin...\\n')\n"
             "sys.stdout.write(%r + '\\n')\n"
             "sys.exit(1)\n" % line,
-            encoding="utf-8",
         )
-        fake_codex.chmod(0o755)
         res = codex_worker.execute(
             {"state_dir": str(self.root)}, str(self.root),
             "Review it.", codex_bin=str(fake_codex))
