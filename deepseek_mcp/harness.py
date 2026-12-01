@@ -2223,18 +2223,15 @@ def _reprompt_review_score(cfg, workspace, review, report_text, round_no=1,
                             error=fresh.get("error"))
 
 
-def _merge_reprompt_usage(entry, record):
-    """Fold a re-prompt's usage into the review entry (additive)."""
-    if not isinstance(entry, dict) or not isinstance(record, dict):
-        return entry
-    # Review entries store the priced cost under ``cost``; normalise that view
-    # for ``_sum_executions`` so a known review cost is not lost when the
-    # re-prompt itself is unpriced, and vice versa.
+def _merge_review_execution_usage(entry, executions):
+    """Include additional paid attempts in the published review round."""
+    # Review entries use ``cost`` while execution records use
+    # ``estimated_cost_usd``. The aggregate preserves priced partial usage.
     entry_view = dict(entry)
     if (entry_view.get("estimated_cost_usd") is None
             and entry_view.get("cost") is not None):
         entry_view["estimated_cost_usd"] = entry_view.get("cost")
-    totals = _sum_executions([entry_view, record])
+    totals = _sum_executions([entry_view, *executions])
     for key in ("estimated_cost_usd", "priced_cost_subtotal_usd",
                 "cost_known", "tokens_in", "cache_read_tokens", "tokens_out", "total_tokens", "models"):
         if key in totals:
@@ -2253,9 +2250,17 @@ def _merge_reprompt_usage(entry, record):
     try:
         entry["seconds"] = round(
             float(entry.get("seconds") or 0)
-            + float(record.get("seconds") or 0), 3)
+            + sum(float(row.get("seconds") or 0) for row in executions), 3)
     except (TypeError, ValueError):
         pass
+    return entry
+
+
+def _merge_reprompt_usage(entry, record):
+    """Fold a re-prompt's usage into the published review round."""
+    if not isinstance(entry, dict) or not isinstance(record, dict):
+        return entry
+    _merge_review_execution_usage(entry, [record])
     entry["score_reprompt"] = record
     entry["score_reprompt_method"] = record.get("method")
     entry["score_reprompt_status"] = record.get("status")
@@ -15840,6 +15845,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 # A provider that cannot answer a one-word prompt must not be
                 # handed the paid review.
                 review_preflight_record = None
+                review_execution_start = len(reviewer_executions)
                 # 3.12.0: the new reviewers[] path owns all candidate
                 # routing. Legacy dsh_bin installs keep the 3.11 main-then-
                 # backup flow, but only after the vendor gate above allowed it.
@@ -16535,6 +16541,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     review = {"status": "error", "error": "reviewer not run",
                               "seconds": 0, "estimated_cost_usd": None,
                               "cost_known": False, "session_logs": []}
+                prior_review_attempts = [
+                    execution for execution in reviewer_executions[review_execution_start:]
+                    if execution is not review and execution is not review_preflight_record
+                ]
                 _materialize_review(workspace, review)
                 review["write_violations"] = violations
                 if review_backup_used:
@@ -16861,6 +16871,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                      and score >= DEFAULT_QUALITY_TARGET
                                      and blocking == 0),
                 }
+                if prior_review_attempts:
+                    _merge_review_execution_usage(entry, prior_review_attempts)
                 if reprompt_record is not None:
                     # Record skipped/budget-refused attempts too: the run and
                     # journal should say the connector tried, and why it did
@@ -16955,7 +16967,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             first_seen_round=entry.get("first_seen_round"),
                             visual_impact=entry["visual_impact"],
                             creative_cap=entry["creative_cap"],
-                            seconds=review.get("seconds"),
+                            seconds=entry.get("seconds"),
                             cost=entry.get("cost"),
                             priced_cost_subtotal_usd=entry.get("priced_cost_subtotal_usd"),
                             tokens_in=entry.get("tokens_in"),
