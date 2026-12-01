@@ -37,9 +37,12 @@ def _run_case(label, vendor, rel, owned, refusal_detail=None):
         # Win32 otherwise normalizes away a trailing space before creating
         # the fixture. Keep the literal filename for the containment check.
         if os.name == "nt" and rel.endswith(" "):
-            extended_fixture = "\\\\?\\" + os.path.abspath(full)
+            extended_parent = "\\\\?\\" + os.path.abspath(parent)
+            extended_fixture = os.path.join(extended_parent, os.path.basename(full))
         with open(extended_fixture or full, "w") as handle:
             handle.write(_PAYLOAD)
+        if extended_fixture and os.path.basename(full) not in os.listdir(parent):
+            raise AssertionError("Windows did not preserve the literal fixture name")
         try:
             merged = _xcheck_validate_and_merge(
                 scoped, ws, vendor, {"status": "ok"}, owned)
