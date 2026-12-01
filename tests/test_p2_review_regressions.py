@@ -311,6 +311,11 @@ class CostAdmissionRegressionTests(Base):
         }, day)
         self.assertAlmostEqual(residual + committed, 0.42)
         self.assertTrue(unknown)
+        ledger = budget.CostLedger(self.root / "state")
+        with self.assertRaises(budget.CostUnknown):
+            ledger.reserve("next", "builder", 0.01, daily_limit=1.0,
+                           saved_costs=lambda _day: {
+                               "consult": {"cost": 0.42, "cost_known": False}})
 
     def test_daily_reconciliation_marks_overflow_unknown(self):
         day = "2099-04-01"

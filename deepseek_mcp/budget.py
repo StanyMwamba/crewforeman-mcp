@@ -544,9 +544,8 @@ class CostLedger:
             day = _today(now if now is not None else now_ts)
             clock_date = now if isinstance(now, dt.datetime) else dt.datetime.fromtimestamp(now_ts).astimezone()
             saved_by_run = saved_costs(clock_date) if daily_limit is not None and saved_costs else None
-            base_spent = (sum(float(value or 0.0) for value in saved_by_run.values())
-                          if saved_by_run is not None else
-                          _call_spent(spent_today, now) if daily_limit is not None else 0.0)
+            base_spent = (_call_spent(spent_today, now)
+                          if saved_by_run is None and daily_limit is not None else 0.0)
             data = self.load()
             reservations = self._active(data.get("reservations") or {},
                                         now_ts)
@@ -1091,6 +1090,18 @@ class LiveCostGuard:
         return self.exceeded
 
 
+def _token_count(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    try:
+        value = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if value >= 0 else None
+
+
 def _num(container, names):
     # Sum every spelling present: one vendor event can split one quantity
     # across two keys (Codex reports cache reads as ``cached_input_tokens``
@@ -1099,18 +1110,7 @@ def _num(container, names):
     # vendor's tokens the way first-hit silently dropped the second half.
     if not isinstance(container, dict):
         return 0
-    total = 0
-    for name in names:
-        value = container.get(name)
-        if isinstance(value, bool):
-            continue
-        if isinstance(value, (int, float)) or (
-                isinstance(value, str) and value.strip().isdigit()):
-            try:
-                total += max(0, int(value))
-            except (ValueError, OverflowError):
-                continue
-    return total
+    return sum(_token_count(container.get(name)) or 0 for name in names)
 
 
 def _call_spent(spent_today, now):

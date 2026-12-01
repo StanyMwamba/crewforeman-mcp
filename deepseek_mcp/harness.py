@@ -346,21 +346,7 @@ def decompress_log(path, cfg):
 # ------------------------------------------------------------------- cost parse
 
 def _num(container, names):
-    # Sum every spelling present: one vendor event can split one quantity
-    # across two keys (Codex reports cache reads as ``cached_input_tokens``
-    # AND cache writes as ``cache_write_input_tokens``).  Adapters emit a
-    # single spelling per quantity, so summing never double-counts one
-    # vendor's tokens the way first-hit silently dropped the second half.
-    total = 0
-    for name in names:
-        value = (container or {}).get(name)
-        if isinstance(value, bool):
-            continue
-        if isinstance(value, (int, float)):
-            total += int(value)
-        elif isinstance(value, str) and value.strip().isdigit():
-            total += int(value.strip())
-    return total
+    return budget_mod._num(container, names)
 
 
 def _model_from_event(obj):
@@ -612,10 +598,13 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         if key in seen:
             continue
         seen.add(key)
-        inp = _num(usage, ("inputTokens", "input_tokens", "prompt_tokens", "uncachedInputTokens"))
-        cache = _num(usage, ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens",
-                             "cached_input_tokens", "cache_write_input_tokens"))
-        out = _num(usage, ("outputTokens", "output_tokens", "completion_tokens"))
+        input_keys = ("inputTokens", "input_tokens", "prompt_tokens", "uncachedInputTokens")
+        cache_keys = ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens",
+                      "cached_input_tokens", "cache_write_input_tokens")
+        output_keys = ("outputTokens", "output_tokens", "completion_tokens")
+        inp, cache, out = [_num(usage, keys) for keys in (input_keys, cache_keys, output_keys)]
+        invalid = any(budget_mod._token_count(usage[key]) is None
+                      for key in input_keys + cache_keys + output_keys if key in usage)
         input_tokens += inp
         cache_read += cache
         output_tokens += out
@@ -630,7 +619,7 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         subtotal, finite = budget_mod._sum_amounts(
             (bucket.get("priced_cost_subtotal_usd", 0.0), amount))
         bucket["priced_cost_subtotal_usd"] = subtotal
-        if (not known or not finite or rates is None) and model not in unknown_models:
+        if (invalid or not known or not finite or rates is None) and model not in unknown_models:
             unknown_models.append(model)
 
     total_cost, finite = budget_mod._sum_amounts(
@@ -963,7 +952,9 @@ def _review_round_usage(record, cfg):
     tokens_in, cache, out = int(tokens_in or 0), int(cache or 0), int(out or 0)
     total = int(total if total is not None else tokens_in + cache + out)
     raw_models = record.get("models")
-    models = dict(raw_models) if isinstance(raw_models, dict) else {}
+    models = ({name: dict(bucket) for name, bucket in raw_models.items()
+               if isinstance(bucket, dict)}
+              if isinstance(raw_models, dict) else {})
     sdk_model = (raw_models[0] if isinstance(raw_models, list)
                  and len(raw_models) == 1 else None)
     model = str(record.get("model") or sdk_model
@@ -1013,7 +1004,8 @@ def _review_round_usage(record, cfg):
         "total_tokens": total,
         "usage": dict(usage, input_tokens=tokens_in,
                       cache_read_tokens=cache, output_tokens=out,
-                      total_tokens=total),
+                      total_tokens=total, models=models, estimated_cost_usd=cost,
+                      cost_known=bool(known), priced_cost_subtotal_usd=subtotal),
         "models": models,
         "model": model,
         "cost": cost,
@@ -1066,6 +1058,8 @@ def _merge_preflight_usage(record, preflight, cfg):
     merged["estimated_cost_usd"] = merged["cost"]
     merged["cost_known"] = known
     merged["priced_cost_subtotal_usd"] = subtotal
+    base_usage.update(models=models, estimated_cost_usd=merged["cost"],
+                      cost_known=known, priced_cost_subtotal_usd=subtotal)
     if not known:
         base_usage["incomplete"] = True
     return merged
@@ -2232,6 +2226,13 @@ def _merge_reprompt_usage(entry, record):
     # ``estimated_cost_usd``); keep both views consistent.
     entry["cost"] = totals.get("estimated_cost_usd")
     entry["cost_known"] = totals.get("cost_known", False)
+    entry["usage"] = dict(
+        entry.get("usage") or {},
+        input_tokens=totals["tokens_in"], cache_read_tokens=totals["cache_read_tokens"],
+        output_tokens=totals["tokens_out"], total_tokens=totals["total_tokens"],
+        models=totals["models"], estimated_cost_usd=totals["estimated_cost_usd"],
+        priced_cost_subtotal_usd=totals["priced_cost_subtotal_usd"],
+        cost_known=totals["cost_known"], incomplete=not totals["cost_known"])
     try:
         entry["seconds"] = round(
             float(entry.get("seconds") or 0)

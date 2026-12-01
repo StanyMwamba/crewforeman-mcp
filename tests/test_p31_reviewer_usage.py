@@ -29,6 +29,18 @@ def _line(obj):
     return json.dumps(obj) + "\n"
 
 
+class MalformedSessionUsageTests(unittest.TestCase):
+    def test_nonfinite_event_retains_previous_session_charge(self):
+        sample = [
+            {"id": "first", "model": "deepseek-flash", "usage": {"inputTokens": 1_000_000}},
+            {"id": "second", "model": "deepseek-flash", "usage": {"inputTokens": float("inf")}},
+        ]
+        usage = harness.parse_session_usage("".join(_line(event) for event in sample))
+        self.assertFalse(usage["cost_known"])
+        self.assertIsNone(usage["estimated_cost_usd"])
+        self.assertEqual(usage["priced_cost_subtotal_usd"], 0.15)
+
+
 def _session_text(workspace, model=MODEL):
     lines = [
         _line({"type": "session", "cwd": str(workspace)}),
