@@ -36,10 +36,15 @@ class MalformedSessionUsageTests(unittest.TestCase):
             {"id": "second", "model": "deepseek-flash",
              "usage": {"cached_input_tokens": float("inf")}},
         ]
-        usage = harness.parse_session_usage("".join(_line(event) for event in sample))
-        self.assertFalse(usage["cost_known"])
-        self.assertIsNone(usage["estimated_cost_usd"])
-        self.assertEqual(usage["priced_cost_subtotal_usd"], 0.15)
+        for event_id in ("first", "second"):
+            with self.subTest(event_id=event_id):
+                sample[1]["id"] = event_id
+                usage = harness.parse_session_usage(
+                    "".join(_line(event) for event in sample))
+                self.assertFalse(usage["cost_known"])
+                self.assertIsNone(usage["estimated_cost_usd"])
+                self.assertEqual(usage["priced_cost_subtotal_usd"], 0.15)
+                self.assertEqual(usage["input_tokens"], 1_000_000)
 
 
 def _session_text(workspace, model=MODEL):

@@ -495,6 +495,29 @@ class RepromptOrchestrationTests(unittest.TestCase):
         self.assertEqual(record["usage"]["priced_cost_subtotal_usd"], 0.0002)
         self.assertIn("session not found", record["session_error"])
 
+    def test_sdk_attempts_keep_model_spend_in_published_reviewer_usage(self):
+        def execution(status, tokens, cost):
+            return {
+                "status": status,
+                **harness._sdk_usage_fields(
+                    {"input_tokens": tokens, "output_tokens": 0}, "sdk-reviewer"),
+                "estimated_cost_usd": cost, "cost_known": True,
+            }
+        expired = dict(execution("error", 3, 0.01), error="session not found")
+        fresh = dict(execution("ok", 7, 0.02),
+                     answer="Final quality score: 9/10\nBlocking defects: 0")
+        record, execute = self._call(
+            {"status": "ok", "transport_session_id": "expired"}, [expired, fresh])
+        self.assertEqual(execute.call_count, 2)
+        model = record["usage"]["models"]["sdk-reviewer"]
+        self.assertEqual(model["input"], 10)
+        self.assertAlmostEqual(model["priced_cost_subtotal_usd"], 0.03)
+        review = execution("ok", 1, 0.02)
+        merged = harness._merge_reprompt_usage(review, record)
+        published = harness._reviewer_usage_aggregate([merged])
+        self.assertAlmostEqual(
+            published["models"]["sdk-reviewer"]["priced_cost_subtotal_usd"], 0.05)
+
     def test_fresh_followup_prompt_asks_for_a_consistent_score(self):
         report = ("# Independent review\n\n## Score\nPending.\n\n"
                   "## Blocking defects\nNone\n")

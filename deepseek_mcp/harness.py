@@ -600,19 +600,21 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
             seq = obj.get("seq", data.get("seq"))
             key = ((obj.get("type"), seq, message.get("role"))
                    if seq is not None else ("no-stable-key", messages))
+        model = _model_from_event(obj) or default_model
+        invalid = any(budget_mod._token_count(usage[key]) is None
+                      for key in _SESSION_TOKEN_KEYS if key in usage)
+        if invalid and model not in unknown_models:
+            unknown_models.append(model)
         if key in seen:
             continue
         seen.add(key)
         inp = _num(usage, _INPUT_TOKEN_KEYS)
         cache = _num(usage, _CACHE_TOKEN_KEYS)
         out = _num(usage, _OUTPUT_TOKEN_KEYS)
-        invalid = any(budget_mod._token_count(usage[key]) is None
-                      for key in _SESSION_TOKEN_KEYS if key in usage)
         input_tokens += inp
         cache_read += cache
         output_tokens += out
         messages += 1
-        model = _model_from_event(obj) or default_model
         bucket = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
         bucket["input"] += inp
         bucket["cache_read"] += cache
@@ -622,7 +624,7 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         subtotal, finite = budget_mod._sum_amounts(
             (bucket.get("priced_cost_subtotal_usd", 0.0), amount))
         bucket["priced_cost_subtotal_usd"] = subtotal
-        if (invalid or not known or not finite or rates is None) and model not in unknown_models:
+        if (not known or not finite or rates is None) and model not in unknown_models:
             unknown_models.append(model)
 
     total_cost, finite = budget_mod._sum_amounts(
@@ -763,12 +765,7 @@ def _reviewer_usage_aggregate(entries):
         cached_tokens += cached
         output_tokens += out
         total_tokens += total
-        for model, bucket in (entry.get("models") or {}).items():
-            if not isinstance(bucket, dict):
-                continue
-            target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
-            for field in ("input", "cache_read", "output"):
-                target[field] += int(bucket.get(field) or 0)
+        _add_model_usage(models, entry)
     cost, known = _running_cost(cost_rows)
     known = bool(cost_rows) and known
     return {
@@ -1018,17 +1015,24 @@ def _review_round_usage(record, cfg):
     }
 
 
-def _add_model_usage(models, incoming):
-    for model, bucket in (incoming or {}).items():
+def _add_model_usage(models, record):
+    incoming = record.get("models")
+    if not isinstance(incoming, dict):
+        return
+    for model, bucket in incoming.items():
         if not isinstance(bucket, dict):
             continue
         target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
         for field in ("input", "cache_read", "output"):
-            target[field] += int(bucket.get(field) or 0)
-        if "priced_cost_subtotal_usd" in bucket:
+            target[field] = int(target.get(field) or 0) + int(bucket.get(field) or 0)
+        amount = bucket.get("priced_cost_subtotal_usd")
+        if amount is None and len(incoming) == 1 and any(
+                record.get(key) is not None for key in (
+                    "estimated_cost_usd", "cost", "priced_cost_subtotal_usd")):
+            amount, _ = _running_cost([record])
+        if amount is not None:
             subtotal, _ = budget_mod._sum_amounts((
-                target.get("priced_cost_subtotal_usd", 0.0),
-                bucket["priced_cost_subtotal_usd"]))
+                target.get("priced_cost_subtotal_usd", 0.0), amount))
             target["priced_cost_subtotal_usd"] = subtotal
 
 
@@ -1055,7 +1059,7 @@ def _merge_preflight_usage(record, preflight, cfg):
         merged[field] = (int(merged.get(field) or 0)
                          + int(usage.get(field) or 0))
     models = dict(merged.get("models") or {})
-    _add_model_usage(models, usage.get("models"))
+    _add_model_usage(models, usage)
     merged["models"] = models
     base_usage = dict(merged.get("usage") or {})
     base_usage.update({
@@ -1986,13 +1990,7 @@ def _sum_executions(executions):
         cache_read += execution.get("cache_read_tokens") or 0
         tokens_out += execution.get("tokens_out") or 0
         total_tokens += execution.get("total_tokens") or 0
-        # R4A5 B1: some adapters report models as a bare name list
-        # (muse error paths); only per-model token dicts can be summed,
-        # anything else is skipped rather than crashing the totals.
-        _models = execution.get("models") or {}
-        if not isinstance(_models, dict):
-            continue
-        _add_model_usage(models, _models)
+        _add_model_usage(models, execution)
     return {
         "estimated_cost_usd": round(total_cost, 6) if cost_known else None,
         "cost_known": cost_known,
