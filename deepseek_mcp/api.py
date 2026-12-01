@@ -5,6 +5,7 @@ is never logged, stored or returned.
 """
 
 import datetime as dt
+from functools import lru_cache
 import json
 import os
 import re
@@ -63,13 +64,25 @@ _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._-]+", re.IGNORECASE)
 _HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 
 
+@lru_cache(maxsize=16)
+def _home_path_pattern(home, canonical_home):
+    prefixes = sorted(
+        {path for path in (home, canonical_home) if os.path.dirname(path) != path},
+        key=len, reverse=True,
+    )
+    alternatives = "|".join(re.escape(path.rstrip("/\\")) for path in prefixes)
+    return re.compile(
+        r"(?<![\w./\\-])(?:" + alternatives + r")(?=$|[/\\\s\x22\x27])",
+        flags=re.IGNORECASE if os.name == "nt" else 0,
+    )
+
+
 def redact_current_home(text):
-    """Keep paths under the active home relative to that same home."""
-    home = os.path.expanduser("~")
+    """Keep both literal and canonical paths relative to the active home."""
+    home = os.path.normpath(os.path.expanduser("~"))
     if not os.path.isabs(home) or os.path.dirname(home) == home:
         return text
-    pattern = r"(?<![\w./\\-])" + re.escape(home.rstrip("/\\")) + r"(?=$|[/\\\s\x22\x27])"
-    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+    return _home_path_pattern(home, os.path.realpath(home)).sub("~", text)
 
 
 def redact_secrets(text):
