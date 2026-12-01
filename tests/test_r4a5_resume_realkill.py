@@ -120,7 +120,9 @@ with open(str(root / "rk-finals.jsonl"), "a", encoding="utf-8") as handle:
     handle.write(verdict + "\\n")
 # Pidfile LAST: its presence means the verdict above is logged, so the
 # test can kill immediately without losing the report.
-(root / "rk-pid").write_text(str(os.getpid()), encoding="utf-8")
+# The Windows fixture runs beneath a tracked native launcher.
+tracked_pid = os.getppid() if os.name == "nt" else os.getpid()
+(root / "rk-pid").write_text(str(tracked_pid), encoding="utf-8")
 gate = root / "rk-gate"
 if count < 2:
     # Interrupt phase (initial + the one bounded retry): block blind

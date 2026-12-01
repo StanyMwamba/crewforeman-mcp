@@ -25,13 +25,13 @@ fields, re-sniffed probe).
 import json
 import os
 import shutil
-import stat
 import tempfile
 import unittest
 from pathlib import Path
 
 from deepseek_mcp import harness as H
 from deepseek_mcp import mimo_worker
+from tests.fakes import write_fake_script
 
 
 _QUOTA_FAKE = r'''#!/usr/bin/env python3
@@ -91,20 +91,13 @@ class _QuotaRoot:
                     headers=None):
         path = self.root / ("quota-mimo-%d.py" % len(list(self.root.glob(
             "quota-mimo-*.py"))))
-        path.write_text(_QUOTA_FAKE % {
+        return write_fake_script(path, _QUOTA_FAKE % {
             "message": message, "code": code, "provider": provider,
-            "headers": dict(headers or {})}, encoding="utf-8")
-        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP
-                   | stat.S_IXOTH)
-        return path
+            "headers": dict(headers or {})})
 
     def _real_dsh(self):
-        path = self.root / "r4a-dsh-bin"
-        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        try:
-            path.chmod(path.stat().st_mode | 0o111)
-        except OSError:
-            pass
+        path = write_fake_script(
+            self.root / "r4a-dsh-bin", "#!/usr/bin/env python3\nraise SystemExit(0)\n")
         return str(path)
 
     def _cfg(self, mimo_bin, **extra):

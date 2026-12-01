@@ -34,6 +34,8 @@ class ReviewerPauseTests(unittest.TestCase):
             "MUSE_BIN": str(muse),
             "CODEX_BIN": str(codex),
             "MIMO_BIN": str(mimo),
+            # Native MiMo wrapping has its own integration suite.
+            "DSH_MIMO_OS_SANDBOX": "off",
             "DSH_CODEX_DEFAULT_MODEL": CODEX_MODEL,
             "FAKE_DSH_ARGV": str(self.root / "dsh-argv.jsonl"),
             "FAKE_CODEX_ARGV": str(self.codex_argv),

@@ -92,7 +92,7 @@ class GateBudgetWiringTests(unittest.TestCase):
     def test_explicit_gate_budget_is_not_enlarged(self):
         remaining = self._run_gate(gate_timeout_seconds=45.0)
         self.assertGreater(remaining, 30.0)
-        self.assertLessEqual(remaining, 45.0)
+        self.assertLessEqual(remaining, 45.0 + 1e-9)
 
 
 class CrosscheckGateTests(unittest.TestCase):

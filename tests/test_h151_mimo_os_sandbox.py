@@ -109,7 +109,8 @@ class TestMimoOsSandboxBehavior(unittest.TestCase):
         cfg = {"mimo_bin": str(launcher), "mimo_os_sandbox": "auto"}
         result = mimo_worker.execute(
             cfg, workspace, "do the thing", model="mimo-pro", timeout=20)
-        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["status"], "ok",
+                         result.get("stderr_tail") or result.get("error"))
         record = result["os_sandbox"]
         self.assertFalse(record.get("blocked"))
         if sys.platform == "darwin":
