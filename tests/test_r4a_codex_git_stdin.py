@@ -22,6 +22,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from deepseek_mcp import codex_worker
 from tests import codex_fakes
@@ -72,6 +73,19 @@ class CodexGitAndStdinTests(unittest.TestCase):
             if len(argv) > 1 and argv[1] == "exec":
                 return argv
         self.fail("no `exec` argv recorded")
+
+    def test_cancel_after_spawn_callback_reaps_worker_never_signals_pid(self):
+        def reap(proc):
+            proc.wait(timeout=10)
+
+        with mock.patch.object(codex_worker, "_platforms") as platforms:
+            result = codex_worker.execute(
+                {}, self.ws, "Review", codex_bin=self.fake, role="reviewer",
+                proc_cb=reap, cancel_check=lambda: True)
+        self.assertEqual(result["stop_reason"], "cancelled")
+        platforms.descendant_pids.assert_not_called()
+        platforms.kill_tree.assert_not_called()
+        platforms.terminate_tree.assert_not_called()
 
     def test_execute_flag_matches_workspace_git_state(self):
         # The worker must add --skip-git-repo-check exactly when the

@@ -606,7 +606,7 @@ def _read_output_file(path):
 
 def _kill_tree(proc):
     """Kill a codex process and its whole tree (never raises)."""
-    if proc is None:
+    if proc is None or proc.returncode is not None:
         return
     if os.name == "nt":
         if _platforms is not None:
