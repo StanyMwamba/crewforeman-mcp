@@ -22,6 +22,7 @@ sandbox wipes pytest's ``tmp_path``).
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import signal
@@ -196,21 +197,20 @@ class ParallelVendorsTest(unittest.TestCase):
         self.assertIsNone(pdsh.poll(), "fake dsh exited before overlap probe")
         self.assertIsNone(pmimo.poll(), "fake mimo exited before overlap probe")
 
-        # Collect end timestamps while both run.
-        pending = {"dsh": pdsh, "mimo": pmimo}
-        while pending:
-            for key in list(pending):
-                proc = pending[key]
-                if proc.poll() is not None:
-                    ends[key] = time.monotonic()
-                    self._reap(proc, timeout=30)
-                    del pending[key]
-            if pending:
-                time.sleep(0.02)
+        # Drain both pipes while the children are running. Waiting for
+        # exit first deadlocks when either child fills a Windows pipe.
+        def finish(proc):
+            stdout = self._reap(proc, timeout=30)
+            return time.monotonic(), stdout
 
-        # Both ran to completion with output (real processes, real exits).
-        self.assertEqual(pdsh.returncode, 0)
-        self.assertEqual(pmimo.returncode, 0)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            dsh = executor.submit(finish, pdsh)
+            mimo = executor.submit(finish, pmimo)
+            ends["dsh"], dsh_out = dsh.result()
+            ends["mimo"], mimo_out = mimo.result()
+
+        self.assertEqual(pdsh.returncode, 0, dsh_out)
+        self.assertEqual(pmimo.returncode, 0, mimo_out)
 
         # Recorded intervals overlap in time.
         overlap_start = max(starts["dsh"], starts["mimo"])
