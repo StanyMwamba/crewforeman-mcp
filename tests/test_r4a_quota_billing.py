@@ -236,17 +236,18 @@ class TestQuotaProbeBlocksLaunch(_ProbeRoot):
         # Minimal quota-emitting dsh: balance text on stderr, exit 1.  In
         # a mixed job the dsh worker's probe must attribute the failure
         # to the model ACTUALLY used and block the whole team launch.
-        quota_dsh = write_fake_script(self.root / "quota-dsh.py",
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "argv = sys.argv\n"
-            "capture = os.environ.get('FAKE_DSH_QUOTA_ARGV')\n"
-            "if capture:\n"
-            "    with open(capture, 'a', encoding='utf-8') as handle:\n"
-            "        handle.write(json.dumps(argv) + '\\n')\n"
-            "sys.stderr.write('Insufficient Balance: the account has no '\n"
-            "                 'credit left (HTTP 402).\\n')\n"
-            "sys.exit(1)\n")
+        with mock.patch.dict(os.environ, self._saved_env, clear=True):
+            quota_dsh = write_fake_script(self.root / "quota-dsh.py",
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "argv = sys.argv\n"
+                "capture = os.environ.get('FAKE_DSH_QUOTA_ARGV')\n"
+                "if capture:\n"
+                "    with open(capture, 'a', encoding='utf-8') as handle:\n"
+                "        handle.write(json.dumps(argv) + '\\n')\n"
+                "sys.stderr.write('Insufficient Balance: the account has no '\n"
+                "                 'credit left (HTTP 402).\\n')\n"
+                "sys.exit(1)\n")
         os.environ["FAKE_DSH_QUOTA_ARGV"] = str(self.root / "qd-argv.jsonl")
         self.addCleanup(os.environ.pop, "FAKE_DSH_QUOTA_ARGV", None)
         cfg = self.cfg(dsh_bin=str(quota_dsh))
