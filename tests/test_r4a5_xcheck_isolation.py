@@ -191,16 +191,20 @@ class ExecutorCarryTests(unittest.TestCase):
         )
 
     def test_mixed_worker_target_returns_full_executor(self):
-        cfg = Config({})
-        for vendor in ("mimo", "muse", "codex", "dsh"):
-            exec_v = harness._mixed_worker_target(
-                cfg, {"provider": vendor, "vendor": vendor, "agents": 1},
-                {})
-            self.assertIsInstance(exec_v, (tuple, list),
-                                  "executor must be a tuple for %s" % vendor)
-            self.assertEqual(len(exec_v), 4,
-                             "executor must be (target, transport, dsh_bin,"
-                             " force_dsh) for %s" % vendor)
+        import tempfile
+        from tests.fakes import write_fake_dsh
+
+        with tempfile.TemporaryDirectory() as root:
+            cfg = Config({"dsh_bin": str(write_fake_dsh(Path(root) / "fake-dsh"))})
+            for vendor in ("mimo", "muse", "codex", "dsh"):
+                exec_v = harness._mixed_worker_target(
+                    cfg, {"provider": vendor, "vendor": vendor, "agents": 1},
+                    {})
+                self.assertIsInstance(exec_v, (tuple, list),
+                                      "executor must be a tuple for %s" % vendor)
+                self.assertEqual(len(exec_v), 4,
+                                 "executor must be (target, transport, dsh_bin,"
+                                 " force_dsh) for %s" % vendor)
 
     def test_unpack_exec_handles_tuple_and_legacy(self):
         self.assertTrue(hasattr(harness, "_xcheck_unpack_exec"),

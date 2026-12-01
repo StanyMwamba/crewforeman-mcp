@@ -15,6 +15,8 @@ import re
 import tempfile
 from pathlib import Path
 
+from .api import redact_current_home
+
 VERSION = 1
 STATUSES = ("pending", "running", "done", "failed", "interrupted")
 _SAFE_RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -46,6 +48,7 @@ def _redact(value, limit=TEXT_LIMIT):
         text = "<unprintable>"
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub("[redacted]", text)
+    text = redact_current_home(text)
     for pattern in _HOME_PATTERNS:
         text = pattern.sub("~", text)
     if len(text) > limit:
