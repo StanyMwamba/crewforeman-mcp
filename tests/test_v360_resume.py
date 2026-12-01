@@ -295,7 +295,7 @@ class ResumeIntegrationTests(unittest.TestCase):
         redacted workspace before restoring REVIEW.md.
         """
         run_id = "accepted-checkpoint-only-1"
-        home = self.root / "synthetic-user-root"
+        home = self.root / "home" / "synthetic-user-root" / "nested-profile"
         workspace = home / "DeepSeek-MCP" / "harness-workspace"
         workspace.mkdir(parents=True)
         review_md = workspace / "REVIEW.md"

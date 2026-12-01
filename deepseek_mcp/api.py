@@ -63,6 +63,15 @@ _BEARER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._-]+", re.IGNORECASE)
 _HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+")
 
 
+def redact_current_home(text):
+    """Keep paths under the active home relative to that same home."""
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home) or os.path.dirname(home) == home:
+        return text
+    pattern = r"(?<![\w./\\-])" + re.escape(home.rstrip("/\\")) + r"(?=$|[/\\\s\x22\x27])"
+    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+
+
 def redact_secrets(text):
     """Remove the configured API key and obvious key material from text."""
     text = str(text or "")
@@ -73,7 +82,7 @@ def redact_secrets(text):
             text = text.replace(key, "[redacted-api-key]")
     text = _SECRET_RE.sub("[redacted-api-key]", text)
     text = _BEARER_RE.sub("Bearer [redacted]", text)
-    text = _HOME_PATH_RE.sub("~", text)
+    text = _HOME_PATH_RE.sub("~", redact_current_home(text))
     return text
 
 

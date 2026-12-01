@@ -32,6 +32,7 @@ from pathlib import Path
 
 from deepseek_mcp import harness as H
 from deepseek_mcp.config import load_config
+from tests.fakes import write_fake_dsh
 
 
 SESSION = "session-r4a5-live"
@@ -99,6 +100,7 @@ class ResumeCheckoutCase(unittest.TestCase):
             fh.write("seed\n")
         cfg = load_config(include_file=False)
         cfg._values.update({
+            "dsh_bin": str(write_fake_dsh(Path(self.root) / "fake-dsh")),
             "state_dir": os.path.join(self.root, "state"),
             "runs_dir": os.path.join(self.root, "runs"),
             "log_dir": os.path.join(self.root, "runs"),

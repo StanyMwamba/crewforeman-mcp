@@ -356,7 +356,8 @@ class TestR4A4DshSessionLive(_DispatchRoot):
         from deepseek_mcp.config import load_config
         (self.root / "runs").mkdir(parents=True, exist_ok=True)
         cfg = load_config(include_file=False)
-        cfg._values.update({"state_dir": str(self.root / "state"),
+        cfg._values.update({"dsh_bin": str(self.fake_dsh),
+                            "state_dir": str(self.root / "state"),
                             "runs_dir": str(self.root / "runs"),
                             "log_dir": str(self.root / "runs")})
         run = {"id": "r4a4-dsh-live", "kind": "harness",
