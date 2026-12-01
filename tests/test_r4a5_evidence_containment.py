@@ -21,9 +21,10 @@ from deepseek_mcp.harness import (
 _PAYLOAD = '{"findings":[{"id":"x"}]}'
 
 
-def _run_case(label, vendor, rel, owned):
+def _run_case(label, vendor, rel, owned, refusal_detail=None):
     ws = tempfile.mkdtemp(prefix="jf2ws-")
     scoped = None
+    extended_fixture = None
     try:
         os.makedirs(os.path.join(ws, "pkg"), exist_ok=True)
         with open(os.path.join(ws, "pkg", "a.py"), "w") as handle:
@@ -35,17 +36,25 @@ def _run_case(label, vendor, rel, owned):
             os.makedirs(parent, exist_ok=True)
         # Win32 otherwise normalizes away a trailing space before creating
         # the fixture. Keep the literal filename for the containment check.
-        fixture_path = "\\\\?\\" + os.path.abspath(full) if os.name == "nt" else full
-        with open(fixture_path, "w") as handle:
+        if os.name == "nt" and rel.endswith(" "):
+            extended_fixture = "\\\\?\\" + os.path.abspath(full)
+        with open(extended_fixture or full, "w") as handle:
             handle.write(_PAYLOAD)
         try:
             merged = _xcheck_validate_and_merge(
                 scoped, ws, vendor, {"status": "ok"}, owned)
-        except MixedJobUnsplittable:
+        except MixedJobUnsplittable as exc:
+            if refusal_detail is not None and refusal_detail not in str(exc):
+                raise
             return "REFUSED"
         return "MERGED:%d" % len(merged)
     finally:
         try:
+            if extended_fixture:
+                try:
+                    os.unlink(extended_fixture)
+                except FileNotFoundError:
+                    pass
             if scoped and os.path.isdir(scoped):
                 shutil.rmtree(scoped, ignore_errors=True)
         finally:
@@ -108,7 +117,9 @@ class EvidenceContainmentTests(unittest.TestCase):
             "REFUSED")
         self.assertEqual(
             _run_case("Q", "mimo", "CROSSCHECK.mimo.json ",
-                      ["pkg/a.py"]),
+                      ["pkg/a.py"], refusal_detail=(
+                          "ambiguous Windows filename" if os.name == "nt"
+                          else "wrote unowned file")),
             "REFUSED")
         self.assertEqual(
             _run_case("R", "mimo", "CROSSCHECK .mimo.json",

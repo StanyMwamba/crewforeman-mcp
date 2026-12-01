@@ -29,14 +29,14 @@ from deepseek_mcp import harness as H
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
-    from tests.fakes import write_fake_dsh
+    from tests.fakes import write_fake_dsh, write_fake_script
     from tests.mimo_fakes import base_env as mimo_base_env
     from tests.mimo_fakes import write_fake_mimo
     from tests.muse_fakes import base_env as muse_base_env
     from tests.muse_fakes import write_fake_muse
 except ImportError:  # top-level discovery
     from fakes import base_env as dsh_base_env
-    from fakes import write_fake_dsh
+    from fakes import write_fake_dsh, write_fake_script
     from mimo_fakes import base_env as mimo_base_env
     from mimo_fakes import write_fake_mimo
     from muse_fakes import base_env as muse_base_env
@@ -236,8 +236,7 @@ class TestQuotaProbeBlocksLaunch(_ProbeRoot):
         # Minimal quota-emitting dsh: balance text on stderr, exit 1.  In
         # a mixed job the dsh worker's probe must attribute the failure
         # to the model ACTUALLY used and block the whole team launch.
-        quota_dsh = self.root / "quota-dsh.py"
-        quota_dsh.write_text(
+        quota_dsh = write_fake_script(self.root / "quota-dsh.py",
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "argv = sys.argv\n"
@@ -247,8 +246,7 @@ class TestQuotaProbeBlocksLaunch(_ProbeRoot):
             "        handle.write(json.dumps(argv) + '\\n')\n"
             "sys.stderr.write('Insufficient Balance: the account has no '\n"
             "                 'credit left (HTTP 402).\\n')\n"
-            "sys.exit(1)\n", encoding="utf-8")
-        quota_dsh.chmod(0o755)
+            "sys.exit(1)\n")
         os.environ["FAKE_DSH_QUOTA_ARGV"] = str(self.root / "qd-argv.jsonl")
         self.addCleanup(os.environ.pop, "FAKE_DSH_QUOTA_ARGV", None)
         cfg = self.cfg(dsh_bin=str(quota_dsh))

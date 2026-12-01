@@ -168,7 +168,7 @@ class MuseWorkerTest(unittest.TestCase):
         for bad in ("0", "-1", "abc"):
             with self.subTest(value=bad):
                 proc = subprocess.run(
-                    [sys.executable, str(self.fake), "exec", "--json",
+                    [str(self.fake), "exec", "--json",
                      "--workspace", str(self.work), "--model",
                      "muse-spark-1.3", "--max-model-steps", bad, "hi"],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -178,7 +178,7 @@ class MuseWorkerTest(unittest.TestCase):
                               proc.stderr)
                 self.assertIn("usage: muse exec", proc.stderr)
         proc = subprocess.run(
-            [sys.executable, str(self.fake), "exec", "--json",
+            [str(self.fake), "exec", "--json",
              "--workspace", str(self.work), "--model", "muse-spark-1.3",
              "--max-model-steps", "5", "hi"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,

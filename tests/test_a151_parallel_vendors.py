@@ -49,9 +49,8 @@ DSH_ARGS = ["Write one note."]
 
 
 def _script_cmd(script, *args):
-    """Launch the Windows executable or run the POSIX script directly in Python."""
-    prefix = [str(script)] if os.name == "nt" else [sys.executable, str(script)]
-    return prefix + list(args)
+    """Launch the script directly in Python so the handle owns the worker."""
+    return [sys.executable, str(script), *args]
 
 
 def _kill_tree(proc):
@@ -134,8 +133,10 @@ class ParallelVendorsTest(unittest.TestCase):
         self.ws.mkdir()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        self.dsh_script = write_fake_dsh(bin_dir / "dsh", mode="ok")
-        self.mimo_script = write_fake_mimo(bin_dir / "mimo", mode="ok")
+        self.dsh_script = bin_dir / "dsh"
+        self.mimo_script = bin_dir / "mimo"
+        write_fake_dsh(self.dsh_script, mode="ok")
+        write_fake_mimo(self.mimo_script, mode="ok")
         self.procs = []
 
     def tearDown(self):
@@ -291,14 +292,11 @@ class ParallelVendorsTest(unittest.TestCase):
         cancelled = registry.cancel_all()
         self.assertEqual(sorted(cancelled), ["dsh-1", "mimo-1"])
 
-        # BOTH children exit — poll with a deadline, then force tree-kill.
+        # Check the registry terminated both workers before tearDown cleanup.
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and (
                 pdsh.poll() is None or pmimo.poll() is None):
             time.sleep(0.05)
-        for proc in (pdsh, pmimo):
-            if proc.poll() is None:
-                _kill_tree(proc)
         self.assertIsNotNone(pdsh.poll(), "fake dsh child survived cancel")
         self.assertIsNotNone(pmimo.poll(), "fake mimo child survived cancel")
         self.assertEqual(

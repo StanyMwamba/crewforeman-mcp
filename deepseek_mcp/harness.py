@@ -9359,6 +9359,12 @@ def _xcheck_validate_and_merge(scoped, workspace, vendor, execution,
         for name in files:
             if name.casefold() == ".git":
                 continue
+            # Win32 lookups can alias a trailing space or dot to a different
+            # entry. Reject the enumerated spelling before accessing its path.
+            if os.name == "nt" and name != name.rstrip(" ."):
+                raise MixedJobUnsplittable(
+                    "refused: crosscheck fix for %r wrote ambiguous Windows filename %r"
+                    % (vendor, name))
             full = os.path.join(root, name)
             try:
                 rel = os.path.relpath(full, scoped)
