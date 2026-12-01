@@ -63,7 +63,8 @@ jobs:
     # Pinned: never the floating Windows label. windows-2025 is Windows Server 2025
     # image and ships PowerShell 7, Git Bash, Git and the VS 2022 C++ tools.
     runs-on: windows-2025
-    timeout-minutes: 30
+    # The full Windows suite builds native fixtures and exceeded 30 minutes.
+    timeout-minutes: 60
     env:
       # Diagnostics only: the ACL read-back prints trustee names and flags
       # (never the path) when it rejects a file.
