@@ -231,6 +231,11 @@ def _canonical_path(value, system=None):
     return os.path.realpath(os.path.expanduser(str(value)))
 
 
+def _workspace_root_digest(canonical_root):
+    """Bind a serialized authority to the local path before home redaction."""
+    return hashlib.sha256(os.fsencode(os.path.normcase(canonical_root))).hexdigest()
+
+
 def split_command(text, system=None):
     """Split a shell-like command using the platform primitive.
 
@@ -447,6 +452,9 @@ class AuthorityEnvelope:
             "created": self.created,
             "expires": self.expires,
         }
+        if self.workspace_root:
+            data["workspace_root_digest"] = _workspace_root_digest(
+                _canonical_path(self.workspace_root))
         if self.legacy_default:
             data["legacy_default"] = True
         if self.downgraded_from:
@@ -495,6 +503,10 @@ class AuthorityEnvelope:
         if not os.path.isabs(workspace):
             raise InvalidAuthority("invalid authority workspace_root")
         workspace = _canonical_path(workspace)
+        if ("workspace_root_digest" in data
+                and data["workspace_root_digest"] != _workspace_root_digest(workspace)):
+            raise WorkspaceRootError(
+                "recorded authority root no longer resolves to the original workspace")
         origin = data.get("origin") or ""
         digest = data.get("policy_digest") or ""
         if not isinstance(origin, str) or not isinstance(digest, str):
@@ -536,6 +548,7 @@ class AuthorityEnvelope:
     def _copy(self, **changes):
         values = self.to_dict()
         values.pop("version", None)
+        values.pop("workspace_root_digest", None)
         values.update(changes)
         return AuthorityEnvelope(version=self.version, **values)
 

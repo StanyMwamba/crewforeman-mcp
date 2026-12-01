@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import authority, checkpoints, harness, safety
+from deepseek_mcp import api, authority, checkpoints, harness, safety
 from deepseek_mcp.config import Config, load_config
 from tests.fakes import base_env, write_fake_dsh, write_fake_script
 
@@ -113,6 +113,36 @@ class AuthorityTestCase(unittest.TestCase):
         self.assertEqual(float(narrowed.job_max_cost_usd), 1.0)
         self.assertEqual(narrowed.max_agents, 1)
         self.assertEqual(cont.sandbox, "workspace-write")  # immutable source
+
+    def test_redacted_authority_cannot_retarget_when_home_changes(self):
+        home = self.workspace.parent
+        with mock.patch.dict(os.environ, {"HOME": str(home),
+                                         "USERPROFILE": str(home)}):
+            saved = api.redact_data(self.direct().to_dict())
+        self.assertEqual(saved["workspace_root"], "~" + os.sep + self.workspace.name)
+        changed_home = {"HOME": str(self.outside), "USERPROFILE": str(self.outside)}
+        (self.outside / self.workspace.name).mkdir()
+        with mock.patch.dict(os.environ, changed_home):
+            with self.assertRaisesRegex(authority.WorkspaceRootError, "original workspace"):
+                authority.AuthorityEnvelope.from_dict(saved)
+
+    @unittest.skipIf(os.name == "nt", "symlink fixture needs POSIX permissions")
+    def test_canonical_home_alias_redacts_to_original_workspace(self):
+        alias = self.root / "profile-alias"
+        alias.symlink_to(self.workspace, target_is_directory=True)
+        child = self.workspace / "project"
+        child.mkdir()
+        home_env = {"HOME": str(alias), "USERPROFILE": str(alias)}
+        with mock.patch.dict(os.environ, home_env):
+            envelope = self.direct(
+                cfg=self.cfg(allowed_workspace_roots=[]), workspace=str(child))
+            saved = api.redact_data(envelope.to_dict())
+            self.assertEqual(saved["workspace_root"], "~/project")
+            self.assertEqual(
+                checkpoints._redact(str(child)), "~/project")
+            self.assertEqual(
+                authority.AuthorityEnvelope.from_dict(saved).workspace_root,
+                str(child))
 
     def test_continuation_downgrades_danger(self):
         env = self.direct(sandbox="danger")
