@@ -933,7 +933,8 @@ class MuseRunRecordUsageTests(_FakeRoot):
         self.assertTrue(run.get("cost_known"))
         self.assertEqual(run.get("usage_unknown_reason"), "worker cause")
         self.assertEqual((run.get("models") or {}).get("m"),
-                         {"input": 30, "cache_read": 1, "output": 12})
+                         {"input": 30, "cache_read": 1, "output": 12,
+                          "priced_cost_subtotal_usd": 0.003})
         bare = {}
         H._fold_early_execution_totals(
             bare, [{"tokens_in": None, "tokens_out": None,

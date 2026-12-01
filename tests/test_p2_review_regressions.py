@@ -1182,6 +1182,34 @@ class SdkLiveBudgetTests(Base):
         self.assertEqual(result.get("tokens_in"), 9000000)
         self.assertEqual(result.get("tokens_out"), 9000000)
 
+    def test_sdk_reviewer_wait_error_keeps_observed_partial_charge(self):
+        source = FAKE_SDK_DSH_SOURCE.replace(
+            "        time.sleep(30)",
+            '        emit({"jsonrpc": "2.0", "id": rid, "error": '
+            '{"code": -32000, "message": "session not found"}})')
+        fake = write_fake_script(
+            self.root / "fake-sdk-wait-error", "#!" + sys.executable + "\n" + source)
+        cfg = self._cfg(fake)
+        result = harness._sdk_execution(
+            cfg, self.ws, "review", 15.0, None, "reviewer",
+            self._policy(), None, time.time(), 1.0)
+
+        self.assertEqual(result["stop_reason"], "transport_error")
+        self.assertIn("session not found", result["error"])
+        self.assertEqual(result["tokens_in"], 9000000)
+        self.assertEqual(result["tokens_out"], 9000000)
+        self.assertFalse(result["cost_known"])
+        self.assertTrue(result["usage"]["incomplete"])
+        self.assertIsNone(result["estimated_cost_usd"])
+        subtotal = result["priced_cost_subtotal_usd"]
+        self.assertGreater(subtotal, 0.0)
+        self.assertEqual(
+            result["models"]["deepseek-flash"]["priced_cost_subtotal_usd"], subtotal)
+        reprompt = harness._reprompt_record([result], "same_session", None)
+        self.assertAlmostEqual(
+            reprompt["usage"]["models"]["deepseek-flash"]["priced_cost_subtotal_usd"],
+            subtotal)
+
     def test_auto_transport_enforces_the_same_live_budget_stop(self):
         fake = self._fake_sdk()
         cfg = self._cfg(fake)

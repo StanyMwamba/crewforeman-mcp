@@ -3141,49 +3141,43 @@ def _sdk_execution(cfg, workspace, task, limit, progress_cb, label, policy,
             dict(getattr(client, "_usage", {}) or {}),
             len(getattr(client, "_events", []) or []),
             client._session_id if client else None, label=label, model=model)
-    except transport_mod.Cancelled:
-        return {
-            "status": "cancelled", "answer": None, "exit_code": None,
-            "error": "cancelled by client", "tools_used": {}, "events": 0,
-            "output_files": [], "seconds": round(time.time() - started, 1),
-            "stderr_tail": "", "session_logs": [], "tokens_in": None,
-            "cache_read_tokens": None, "tokens_out": None,
-            "total_tokens": None, "estimated_cost_usd": None,
-            "cost_source": "unknown", "cost_known": False,
-            "usage_unknown_reason": "SDK run cancelled",
-            "models": None, "usage": None, "stalled": False,
-            "stalled_step": None, "stall_elapsed": None,
-            "stall_seconds": _stall_seconds(cfg),
-            "stall_max_seconds": _stall_max_seconds(cfg),
-            "stall_cap_hard_max_seconds": _stall_cap_hard_max(cfg),
-            "stall_cap_hit": False, "timed_out": False,
-            "stop_reason": "cancelled", "child_progress_events": 0,
-            "child_sessions_active": 0, "transport": "sdk",
-            "sandbox": policy, "os_sandbox": sandbox_meta,
-            "os_sandbox_wrapped": bool(sandbox_meta.get("wrapped")),
-            "transport_session_id": client._session_id if client else None,
-        }
-    except transport_mod.SdkUnavailable as exc:
-        return {"_sdk_unavailable": transport_mod.redact(str(exc)),
-                "seconds": round(time.time() - started, 1)}
     except Exception as exc:
+        observed = getattr(client, "usage", None) or {}
+        if isinstance(exc, transport_mod.SdkUnavailable) and not observed:
+            return {"_sdk_unavailable": transport_mod.redact(str(exc)),
+                    "seconds": round(time.time() - started, 1)}
+        cancelled = isinstance(exc, transport_mod.Cancelled)
+        reason = "SDK run cancelled" if cancelled else "SDK transport failed"
+        usage, amount = _sdk_usage_cost(cfg, observed, label=label, model=model)
+        subtotal = amount if budget_mod._valid_rate(amount) else None
+        fields = _sdk_usage_fields(usage, model)
+        if fields["usage"] is not None:
+            fields["usage"].update(
+                incomplete=True, cost_known=False, estimated_cost_usd=None,
+                priced_cost_subtotal_usd=subtotal)
+            if subtotal is not None:
+                fields["models"][model]["priced_cost_subtotal_usd"] = subtotal
+        else:
+            fields["models"] = None
         return {
-            "status": "error", "answer": None, "exit_code": None,
-            "error": transport_mod.redact("SDK transport failed: %s" % (exc,)),
-            "tools_used": {}, "events": 0, "output_files": [],
+            "status": "cancelled" if cancelled else "error",
+            "answer": None, "exit_code": None,
+            "error": ("cancelled by client" if cancelled else
+                      transport_mod.redact("%s: %s" % (reason, exc))),
+            "tools_used": {}, "events": len(getattr(client, "_events", []) or []),
+            "output_files": [],
             "seconds": round(time.time() - started, 1), "stderr_tail": "",
-            "session_logs": [], "tokens_in": None, "cache_read_tokens": None,
-            "tokens_out": None, "total_tokens": None,
-            "estimated_cost_usd": None, "cost_source": "unknown",
-            "cost_known": False, "usage_unknown_reason": "SDK transport failed",
-            "models": None, "usage": None, "stalled": False,
-            "stalled_step": None, "stall_elapsed": None,
+            "session_logs": [], **fields,
+            "estimated_cost_usd": None, "priced_cost_subtotal_usd": subtotal,
+            "cost_source": "sdk_usage" if subtotal is not None else "unknown",
+            "cost_known": False, "usage_unknown_reason": reason,
+            "stalled": False, "stalled_step": None, "stall_elapsed": None,
             "stall_seconds": _stall_seconds(cfg),
             "stall_max_seconds": _stall_max_seconds(cfg),
             "stall_cap_hard_max_seconds": _stall_cap_hard_max(cfg),
             "stall_cap_hit": False, "timed_out": False,
-            "stop_reason": "transport_error", "child_progress_events": 0,
-            "child_sessions_active": 0, "transport": "sdk",
+            "stop_reason": "cancelled" if cancelled else "transport_error",
+            "child_progress_events": 0, "child_sessions_active": 0, "transport": "sdk",
             "sandbox": policy, "os_sandbox": sandbox_meta,
             "os_sandbox_wrapped": bool(sandbox_meta.get("wrapped")),
             "transport_session_id": client._session_id if client else None,
