@@ -1420,7 +1420,8 @@ def execute(cfg, workspace, task, *, model=None, variant=None, session_id=None,
             stderr_handle = subprocess.DEVNULL
         try:
             proc = subprocess.Popen(
-                argv, stdout=subprocess.PIPE, stderr=stderr_handle,
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=stderr_handle,
                 env=child_env, text=True, bufsize=1, **_popen_kwargs())
         except OSError as exc:
             try:

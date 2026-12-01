@@ -39,6 +39,7 @@ from deepseek_mcp.harness import (
     parse_workers,
     split_slices_for_workers,
 )
+from deepseek_mcp.worker_env import child_env
 from tests.fakes import base_env as dsh_base_env
 from tests.fakes import write_fake_dsh
 from tests.mimo_fakes import base_env as mimo_base_env
@@ -145,7 +146,8 @@ class ParallelVendorsTest(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def _env(self, **extra):
-        env = dsh_base_env(self.root, fake_dsh=self.dsh_script)
+        env = child_env("git")
+        env.update(dsh_base_env(self.root, fake_dsh=self.dsh_script))
         env.update(mimo_base_env(self.root, fake_mimo=self.mimo_script))
         env.update(extra)
         return env
@@ -279,7 +281,9 @@ class ParallelVendorsTest(unittest.TestCase):
         pdsh = self._popen(self.dsh_script, DSH_ARGS, env)
         pmimo = self._popen(self.mimo_script, MIMO_ARGS, env)
         time.sleep(0.3)
-        self.assertIsNone(pdsh.poll(), "fake dsh should still be running")
+        if pdsh.poll() is not None:
+            _, stderr = pdsh.communicate()
+            self.fail("fake dsh should still be running: %s" % stderr)
         self.assertIsNone(pmimo.poll(), "fake mimo should still be running")
 
         registry = VendorProcessRegistry()

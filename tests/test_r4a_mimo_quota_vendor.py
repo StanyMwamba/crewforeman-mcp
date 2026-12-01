@@ -12,7 +12,6 @@ Fake ``mimo`` programs only for the end-to-end case; no test here depends on
 """
 import json
 import shutil
-import stat
 import sys
 import tempfile
 import unittest
@@ -23,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from deepseek_mcp import mimo_worker  # noqa: E402
+from tests.fakes import write_fake_script  # noqa: E402
 
 
 OR_RESET = "2026-11-15T01:40:00Z"
@@ -198,12 +198,9 @@ class ExecutePreservesStructuredQuotaTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.root), True)
         self.workspace = self.root / "ws"
         self.workspace.mkdir()
-        self.fake = self.root / "fake_mimo.py"
-        self.fake.write_text(
-            _STRUCTURED_ERROR_FAKE % (FREE_TIER_MESSAGE, OR_RESET),
-            encoding="utf-8")
-        self.fake.chmod(self.fake.stat().st_mode | stat.S_IXUSR
-                        | stat.S_IXGRP | stat.S_IXOTH)
+        self.fake = write_fake_script(
+            self.root / "fake_mimo.py",
+            _STRUCTURED_ERROR_FAKE % (FREE_TIER_MESSAGE, OR_RESET))
 
     def test_execute_quota_keeps_reset_and_stays_resumable(self):
         result = mimo_worker.execute(
