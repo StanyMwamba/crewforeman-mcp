@@ -236,6 +236,17 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertFalse(totals["cost_known"])
         self.assertEqual(totals["priced_cost_subtotal_usd"], 1e308)
 
+    def test_unmetered_reprompt_cannot_reprice_only_visible_usage(self):
+        cfg = SimpleNamespace(dsh_model="deepseek-flash", reviewer_prices={})
+        entry = {"cost": 0.2, "cost_known": True,
+                 "tokens_in": 100, "models": {"deepseek-flash": {"input": 100}}}
+        combined = harness._merge_reprompt_usage(entry, {
+            "estimated_cost_usd": None, "cost_known": False})
+        normalized = harness._review_round_usage(combined, cfg)
+        self.assertFalse(normalized["cost_known"])
+        self.assertIsNone(normalized["usage"]["estimated_cost_usd"])
+        self.assertEqual(normalized["priced_cost_subtotal_usd"], 0.2)
+
     def test_preflight_usage_is_folded_into_round_usage(self):
         from deepseek_mcp.config import Config
         cfg = Config({"reviewer_prices": {
@@ -263,6 +274,11 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertEqual(merged["tokens_out"], 55)
         self.assertEqual(merged["total_tokens"], 1365)
         self.assertAlmostEqual(merged["cost"], 0.00133, places=9)
+        self.assertEqual(merged["usage"]["estimated_cost_usd"], merged["cost"])
+        entry_with_bucket = dict(entry, models={
+            MODEL: {"input": 1000, "cache_read": 200, "output": 50}})
+        harness._merge_preflight_usage(entry_with_bucket, preflight, cfg)
+        self.assertEqual(entry_with_bucket["models"][MODEL]["input"], 1000)
         aggregate = harness._reviewer_usage_aggregate([merged])
         self.assertEqual(aggregate["input"], 1100)
         self.assertEqual(aggregate["cached"], 210)
