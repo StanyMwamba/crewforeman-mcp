@@ -901,7 +901,7 @@ class _OwnedRoot(unittest.TestCase):
     def _mimo_result(self, task):
         from deepseek_mcp import mimo_worker
         fake = self.root / "fake-mimo"
-        _mimo_fakes.write_fake_mimo(fake, mode="ok")
+        fake = _mimo_fakes.write_fake_mimo(fake, mode="ok")
         env = _mimo_fakes.base_env(self.root, fake_mimo=fake)
         os.environ.update(env)
         os.environ["FAKE_MIMO_MODE"] = ""
@@ -913,7 +913,7 @@ class _OwnedRoot(unittest.TestCase):
     def _muse_result(self, task):
         from deepseek_mcp import muse_worker
         fake = self.root / "fake-muse"
-        _muse_fakes.write_fake_muse(fake, mode="success")
+        fake = _muse_fakes.write_fake_muse(fake, mode="success")
         env = _muse_fakes.base_env(self.root, fake_muse=fake)
         os.environ.update(env)
         os.environ["FAKE_MUSE_MODE"] = ""

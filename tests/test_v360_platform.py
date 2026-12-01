@@ -130,6 +130,7 @@ class CandidateTests(unittest.TestCase):
 
 
 class ProcessControlTests(unittest.TestCase):
+    @mock.patch.object(platforms.signal, "SIGKILL", 9, create=True)
     def test_terminate_tree_posix_killpg(self):
         with mock.patch.object(platforms.os, "getpid", return_value=100), \
                 mock.patch.object(platforms.os, "getpgid",

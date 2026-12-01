@@ -15,7 +15,6 @@ No network, no paid calls, no real ``codex`` binary is ever launched.
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ from types import SimpleNamespace
 from deepseek_mcp import config as config_mod
 from deepseek_mcp import harness, model_policy
 from deepseek_mcp.model_policy import BuilderModelError, resolve_target
+from tests.fakes import write_fake_script
 
 CODEX_VENDOR = "OpenAI (Codex)"
 CODEX_MODEL = "gpt-5.1-codex"
@@ -37,7 +37,7 @@ import sys
 record = os.environ.get("W1D_FAKE_CODEX_ARGV")
 if record:
     with open(record, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(sys.argv) + "\\n")
+        handle.write(json.dumps([os.environ.get("CF_FAKE_CLI_ARGV0", sys.argv[0]), *sys.argv[1:]]) + "\\n")
 print(json.dumps({"type": "thread.started",
                   "thread_id": "00000000-fake-thread-w1d"}))
 print(json.dumps({"type": "turn.completed",
@@ -164,11 +164,8 @@ class CodexDispatchTests(unittest.TestCase):
         self.record = os.path.join(self.tmp.name, "argv.jsonl")
         os.environ["W1D_FAKE_CODEX_ARGV"] = self.record
         self.addCleanup(os.environ.pop, "W1D_FAKE_CODEX_ARGV", None)
-        self.fake_bin = os.path.join(self.tmp.name, "codex")
-        with open(self.fake_bin, "w", encoding="utf-8") as handle:
-            handle.write(FAKE_CLI % sys.executable)
-        mode = os.stat(self.fake_bin).st_mode
-        os.chmod(self.fake_bin, mode | stat.S_IXUSR | stat.S_IXGRP)
+        self.fake_bin = str(write_fake_script(
+            os.path.join(self.tmp.name, "codex"), FAKE_CLI % sys.executable))
 
     def _recorded_argv(self):
         with open(self.record, encoding="utf-8") as handle:
@@ -353,7 +350,7 @@ class CodexEnvMappingTests(unittest.TestCase):
     def test_bin_and_model_env(self):
         cfg = self._load({"CODEX_BIN": "/srv/bin/codex",
                           "CODEX_MODEL": CODEX_MODEL})
-        self.assertEqual(self._get(cfg, "codex_bin"), "/srv/bin/codex")
+        self.assertEqual(self._get(cfg, "codex_bin"), os.path.normpath("/srv/bin/codex"))
         self.assertEqual(self._get(cfg, "codex_default_model"),
                          CODEX_MODEL)
 
@@ -382,11 +379,8 @@ class ExecuteOnceCodexDispatchTests(unittest.TestCase):
         os.environ["W1D_FAKE_CODEX_ARGV"] = self.record
         self.addCleanup(os.environ.pop, "W2D_FAKE_CODEX_ARGV", None)
         self.addCleanup(os.environ.pop, "W1D_FAKE_CODEX_ARGV", None)
-        self.fake_bin = os.path.join(self.tmp.name, "codex")
-        with open(self.fake_bin, "w", encoding="utf-8") as handle:
-            handle.write(FAKE_CLI % sys.executable)
-        mode = os.stat(self.fake_bin).st_mode
-        os.chmod(self.fake_bin, mode | stat.S_IXUSR | stat.S_IXGRP)
+        self.fake_bin = str(write_fake_script(
+            os.path.join(self.tmp.name, "codex"), FAKE_CLI % sys.executable))
 
     def _recorded_argv(self):
         with open(self.record, encoding="utf-8") as handle:

@@ -108,18 +108,19 @@ class _Procs:
         self.procs.append(proc)
         return proc
 
-    def parent_with_child(self, seconds=60):
+    def parent_with_child(self, marker, seconds=60):
         code = (
-            "import subprocess, sys, time; "
-            "subprocess.Popen([sys.executable, '-c', "
+            "import os, pathlib, subprocess, sys, time; "
+            "child = subprocess.Popen([sys.executable, '-c', "
             "'import time; time.sleep(%d)'], "
             "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
-            "stderr=subprocess.DEVNULL, start_new_session=True); "
+            "stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt'); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid)); "
             "time.sleep(%d)" % (seconds, seconds))
         proc = subprocess.Popen(
-            [sys.executable, "-c", code],
+            [sys.executable, "-c", code, str(marker)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+            stderr=subprocess.DEVNULL, **platforms.popen_kwargs())
         self.procs.append(proc)
         return proc
 
@@ -303,34 +304,27 @@ class CancelPidTest(unittest.TestCase):
         """Descendants must never be derived from an unverified job pid."""
         cfg = _make_cfg(self.tmp_path)
         run_id = _run_id(3)
-        parent = self.procs.parent_with_child()
-        kids = []
+        marker = self.tmp_path / "stale-parent-descendant.pid"
+        parent = self.procs.parent_with_child(marker)
+        child = None
         end = time.time() + 10.0
-        while time.time() < end:
+        while time.time() < end and parent.poll() is None:
             try:
-                kids = [p for p in
-                        (platforms.descendant_pids(parent.pid) or [])
-                        if p and p != os.getpid()]
-            except Exception:
-                kids = []
-            if kids:
+                child = int(marker.read_text())
                 break
-            if parent.poll() is not None:
-                break
-            time.sleep(0.1)
-        self.assertTrue(
-            kids, "child process never appeared; cannot test descendants")
-        self.procs.stray_pids.extend(kids)
+            except (OSError, ValueError):
+                time.sleep(0.1)
+        self.assertTrue(child and platforms.pid_alive(child),
+                        "child process never appeared")
+        self.procs.stray_pids.append(child)
         _write_status(cfg, run_id, {
             "status": "running", "progress": "work", "pid": parent.pid,
             "child_pid": parent.pid, "child_start_time": "stale-marker-r4a5",
             "child_pgid": None})
         _, via = _public_cancel(run_id, cfg)
-        for kid in kids:
-            self.assertTrue(
-                platforms.pid_alive(kid),
-                "descendant %d of a stale job pid was signalled (%s)"
-                % (kid, via))
+        self.assertTrue(
+            platforms.pid_alive(child),
+            "descendant %d of a stale job pid was signalled (%s)" % (child, via))
 
     def test_verify_vendor_entry_fails_closed(self):
         """Identity matrix: valid verifies; mismatch/foreign/blank deny."""

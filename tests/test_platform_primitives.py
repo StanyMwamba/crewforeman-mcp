@@ -70,6 +70,7 @@ class TerminateTreeTests(unittest.TestCase):
         self.assertTrue(result["terminated"])
         self.assertEqual(calls[0], ["taskkill", "/PID", "99", "/T", "/F"])
 
+    @mock.patch.object(platforms.signal, "SIGKILL", 9, create=True)
     def test_posix_signals_own_group_only(self):
         with mock.patch.object(platforms.os, "getpgid",
                                side_effect=lambda pid: 55 if pid == 55 else 1,

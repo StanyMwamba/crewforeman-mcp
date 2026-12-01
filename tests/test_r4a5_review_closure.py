@@ -140,7 +140,7 @@ class MergeRestoreTests(unittest.TestCase):
         (worker / "a.md").write_text("new-a\n")
         (worker / "b.md").write_text("new-b\n")
         (ws / "a.md").write_text("orig-a\n")
-        (ws / "b.md").write_text("orig-b\n")
+        (ws / "b.md").write_bytes(b"orig-b\n")
         real_copy2 = harness._replace_file_copy
 
         def _faulting_copy2(src, dst, *args, **kwargs):

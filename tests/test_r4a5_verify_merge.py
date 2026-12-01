@@ -298,8 +298,7 @@ class TestVerifyMerge(unittest.TestCase):
         # (staging and restore copies are backup-side and stay healthy);
         # the fault persists across the worker retry, so the outcome is
         # deterministic.  Old code kept b'PART' and destroyed the original.
-        (self.workspace / "b.md").write_text(
-            "orig-b\n", encoding="utf-8")
+        (self.workspace / "b.md").write_bytes(b"orig-b\n")
 
         def handler(label, task, workspace):
             here = Path(workspace)
@@ -731,7 +730,7 @@ class TestVerifyMergePublicEntry(unittest.TestCase):
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.fake_dsh = write_fake_dsh(self.root / "fake-dsh")
         self.fake_mimo = self.root / "fake-mimo"
-        write_fake_mimo(self.fake_mimo, mode="ok")
+        self.fake_mimo = write_fake_mimo(self.fake_mimo, mode="ok")
         self.env = dsh_base_env(self.root, fake_dsh=self.fake_dsh,
                                 sessions=self.root / "sessions")
         self.env.update(mimo_base_env(self.root,

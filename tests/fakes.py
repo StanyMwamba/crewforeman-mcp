@@ -109,7 +109,7 @@ mode = os.environ.get("FAKE_DSH_MODE", "ok")
 if os.environ.get("FAKE_DSH_ARGV"):
     try:
         with open(os.environ["FAKE_DSH_ARGV"], "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(sys.argv) + "\n")
+            fh.write(json.dumps([os.environ.get("CF_FAKE_CLI_ARGV0", sys.argv[0]), *sys.argv[1:]]) + "\n")
     except OSError:
         pass
 if os.environ.get("FAKE_DSH_VENDOR_MARKER"):

@@ -506,7 +506,7 @@ class PublicSaturationAndResumeBinaryTests(unittest.TestCase):
         (ws / "seed.txt").write_text("seed\n", encoding="utf-8")
         fake_dsh = write_fake_dsh(root / "fake-dsh")
         fake_mimo = root / "fake-mimo"
-        write_fake_mimo(fake_mimo, mode="ok")
+        fake_mimo = write_fake_mimo(fake_mimo, mode="ok")
         env = dsh_base_env(root, fake_dsh=fake_dsh,
                            sessions=root / "sessions")
         env.update(mimo_base_env(root, fake_mimo=fake_mimo))

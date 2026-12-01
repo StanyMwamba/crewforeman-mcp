@@ -64,7 +64,7 @@ class _FakeRoot(unittest.TestCase):
         self.workspace.mkdir()
         self.fake_dsh = write_fake_dsh(self.root / "fake-dsh")
         self.fake_mimo = self.root / "fake-mimo"
-        write_fake_mimo(self.fake_mimo, mode="ok")
+        self.fake_mimo = write_fake_mimo(self.fake_mimo, mode="ok")
         self.fake_muse = write_fake_muse(self.root / "fake-muse",
                                          mode="success")
         self.env = dsh_base_env(self.root, fake_dsh=self.fake_dsh,

@@ -49,8 +49,9 @@ DSH_ARGS = ["Write one note."]
 
 
 def _script_cmd(script, *args):
-    """Run a fake CLI via the interpreter (portable; kill targets the fake)."""
-    return [sys.executable, str(script)] + list(args)
+    """Launch the Windows executable or run the POSIX script directly in Python."""
+    prefix = [str(script)] if os.name == "nt" else [sys.executable, str(script)]
+    return prefix + list(args)
 
 
 def _kill_tree(proc):
@@ -133,8 +134,6 @@ class ParallelVendorsTest(unittest.TestCase):
         self.ws.mkdir()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        # Keep the written script paths: launching via sys.executable makes
-        # terminate()/kill() land on the fake itself on every platform.
         self.dsh_script = write_fake_dsh(bin_dir / "dsh", mode="ok")
         self.mimo_script = write_fake_mimo(bin_dir / "mimo", mode="ok")
         self.procs = []

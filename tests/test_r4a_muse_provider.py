@@ -71,7 +71,7 @@ class MuseContributorGateTest(unittest.TestCase):
         self.work = self.tmp / "ws"
         self.work.mkdir(parents=True, exist_ok=True)
         self.fake = self.tmp / "fake-muse"
-        _muse_fakes.write_fake_muse(self.fake, mode="success")
+        self.fake = _muse_fakes.write_fake_muse(self.fake, mode="success")
         self.env = _muse_fakes.base_env(self.tmp, fake_muse=self.fake)
         self._saved = dict(os.environ)
         os.environ.update(self.env)
@@ -135,7 +135,7 @@ class MuseContributorResumeOrderTest(unittest.TestCase):
         self.work = self.tmp / "ws"
         self.work.mkdir(parents=True, exist_ok=True)
         self.fake = self.tmp / "fake-muse"
-        _muse_fakes.write_fake_muse(self.fake, mode="success")
+        self.fake = _muse_fakes.write_fake_muse(self.fake, mode="success")
         self.env = _muse_fakes.base_env(self.tmp, fake_muse=self.fake)
         self._saved = dict(os.environ)
         os.environ.update(self.env)

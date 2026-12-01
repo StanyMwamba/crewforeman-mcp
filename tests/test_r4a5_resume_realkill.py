@@ -64,7 +64,7 @@ except Exception:
     state = {}
 
 with open(str(root / "rk-argv.jsonl"), "a", encoding="utf-8") as handle:
-    handle.write(json.dumps(sys.argv) + "\\n")
+    handle.write(json.dumps([os.environ.get("CF_FAKE_CLI_ARGV0", sys.argv[0]), *sys.argv[1:]]) + "\\n")
 with open(str(root / "rk-tasks.jsonl"), "a", encoding="utf-8") as handle:
     handle.write(json.dumps({"pid": os.getpid(), "task": task}) + "\\n")
 

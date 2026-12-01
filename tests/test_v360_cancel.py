@@ -112,7 +112,7 @@ class CancelTests(unittest.TestCase):
         event = threading.Event()
         started_marker = self.root / "child-started.txt"
         # Detached workers do not import the in-process test environment shim.
-        script = Path(self.fake)
+        script = self.root / "fake-dsh"
         source = script.read_text(encoding="utf-8")
         shebang, body = source.split("\n", 1)
         script.write_text(shebang + "\nimport os\n"
