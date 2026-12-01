@@ -401,6 +401,13 @@ def _model_from_pair(event, parsed):
     return None
 
 
+_INPUT_TOKEN_KEYS = ("inputTokens", "input_tokens", "prompt_tokens", "uncachedInputTokens")
+_CACHE_TOKEN_KEYS = ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens",
+                     "cached_input_tokens", "cache_write_input_tokens")
+_OUTPUT_TOKEN_KEYS = ("outputTokens", "output_tokens", "completion_tokens")
+_SESSION_TOKEN_KEYS = _INPUT_TOKEN_KEYS + _CACHE_TOKEN_KEYS + _OUTPUT_TOKEN_KEYS
+
+
 def _usage_from_event(obj):
     if not isinstance(obj, dict):
         return None
@@ -408,9 +415,7 @@ def _usage_from_event(obj):
     message = data.get("message") if isinstance(data.get("message"), dict) else {}
     for candidate in (data.get("usage"), message.get("usage"), obj.get("usage")):
         if isinstance(candidate, dict):
-            if any(key in candidate for key in (
-                    "inputTokens", "input_tokens", "prompt_tokens", "cacheReadTokens",
-                    "outputTokens", "output_tokens", "completion_tokens")):
+            if any(key in candidate for key in _SESSION_TOKEN_KEYS):
                 return candidate
     # Muse vendor shapes: the raw ``run.usage`` envelope carries
     # ``payload.models`` and the parsed event carries ``models``; each
@@ -598,13 +603,11 @@ def parse_session_usage(text, default_model="deepseek-flash", prices=None):
         if key in seen:
             continue
         seen.add(key)
-        input_keys = ("inputTokens", "input_tokens", "prompt_tokens", "uncachedInputTokens")
-        cache_keys = ("cacheReadTokens", "cache_read_tokens", "prompt_cache_hit_tokens",
-                      "cached_input_tokens", "cache_write_input_tokens")
-        output_keys = ("outputTokens", "output_tokens", "completion_tokens")
-        inp, cache, out = [_num(usage, keys) for keys in (input_keys, cache_keys, output_keys)]
+        inp = _num(usage, _INPUT_TOKEN_KEYS)
+        cache = _num(usage, _CACHE_TOKEN_KEYS)
+        out = _num(usage, _OUTPUT_TOKEN_KEYS)
         invalid = any(budget_mod._token_count(usage[key]) is None
-                      for key in input_keys + cache_keys + output_keys if key in usage)
+                      for key in _SESSION_TOKEN_KEYS if key in usage)
         input_tokens += inp
         cache_read += cache
         output_tokens += out
@@ -996,6 +999,8 @@ def _review_round_usage(record, cfg):
     subtotal = (cost if known else record.get("priced_cost_subtotal_usd"))
     if subtotal is None:
         subtotal = usage.get("priced_cost_subtotal_usd")
+    if len(models) == 1 and subtotal is not None:
+        next(iter(models.values()))["priced_cost_subtotal_usd"] = subtotal
     return {
         "tokens_in": tokens_in,
         "priced_cost_subtotal_usd": subtotal,
@@ -1011,6 +1016,20 @@ def _review_round_usage(record, cfg):
         "cost": cost,
         "cost_known": bool(known),
     }
+
+
+def _add_model_usage(models, incoming):
+    for model, bucket in (incoming or {}).items():
+        if not isinstance(bucket, dict):
+            continue
+        target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
+        for field in ("input", "cache_read", "output"):
+            target[field] += int(bucket.get(field) or 0)
+        if "priced_cost_subtotal_usd" in bucket:
+            subtotal, _ = budget_mod._sum_amounts((
+                target.get("priced_cost_subtotal_usd", 0.0),
+                bucket["priced_cost_subtotal_usd"]))
+            target["priced_cost_subtotal_usd"] = subtotal
 
 
 def _merge_preflight_usage(record, preflight, cfg):
@@ -1036,14 +1055,7 @@ def _merge_preflight_usage(record, preflight, cfg):
         merged[field] = (int(merged.get(field) or 0)
                          + int(usage.get(field) or 0))
     models = dict(merged.get("models") or {})
-    for model, bucket in (usage.get("models") or {}).items():
-        if not isinstance(bucket, dict):
-            continue
-        target = models.setdefault(
-            model, {"input": 0, "cache_read": 0, "output": 0})
-        for field in ("input", "cache_read", "output"):
-            target[field] = int(target.get(field) or 0) + int(
-                bucket.get(field) or 0)
+    _add_model_usage(models, usage.get("models"))
     merged["models"] = models
     base_usage = dict(merged.get("usage") or {})
     base_usage.update({
@@ -1980,10 +1992,7 @@ def _sum_executions(executions):
         _models = execution.get("models") or {}
         if not isinstance(_models, dict):
             continue
-        for model, bucket in _models.items():
-            target = models.setdefault(model, {"input": 0, "cache_read": 0, "output": 0})
-            for key in ("input", "cache_read", "output"):
-                target[key] += bucket.get(key, 0)
+        _add_model_usage(models, _models)
     return {
         "estimated_cost_usd": round(total_cost, 6) if cost_known else None,
         "cost_known": cost_known,
@@ -2073,7 +2082,17 @@ def _reprompt_record(executions, method, session_id, error=None,
         "cost_known": totals.get("cost_known", True),
         "priced_cost_subtotal_usd": totals.get("priced_cost_subtotal_usd"),
         "models": totals.get("models") or {},
-        "usage": last.get("usage"),
+        "usage": {
+            "input_tokens": totals["tokens_in"],
+            "cache_read_tokens": totals["cache_read_tokens"],
+            "output_tokens": totals["tokens_out"],
+            "total_tokens": totals["total_tokens"],
+            "models": totals["models"],
+            "estimated_cost_usd": totals["estimated_cost_usd"],
+            "priced_cost_subtotal_usd": totals.get("priced_cost_subtotal_usd"),
+            "cost_known": totals["cost_known"],
+            "incomplete": not totals["cost_known"],
+        } if executions else None,
         "session_id": (last.get("transport_session_id")
                        or (executions[0].get("transport_session_id")
                            if executions else None)
@@ -8745,6 +8764,8 @@ class VendorProcessRegistry:
 
     def __init__(self):
         self._workers = {}
+        self._cancel_lock = threading.RLock()
+        self._cancelled = False
 
     def register(self, key, vendor, agents, proc=None, checkpoint=None,
                  session_id=None, concurrency_limit=None):
@@ -8762,20 +8783,24 @@ class VendorProcessRegistry:
 
     def attach_proc(self, key, proc):
         """Late-bind the live Popen (mixed workers spawn inside a thread)."""
-        w = self._workers.get(str(key))
-        if w is not None:
+        with self._cancel_lock:
+            w = self._workers.get(str(key))
+            if w is None:
+                return False
             w["proc"] = proc
+            if self._cancelled:
+                self.cancel_all()
+                return False
+            return True
 
     def detach_proc(self, key):
         """Forget a finished worker's Popen: registrations must not survive
         exit, or a later cancel would re-verify (and possibly re-signal)
         a dead entry whose pid the OS may already have reused."""
-        try:
+        with self._cancel_lock:
             w = self._workers.get(str(key))
             if w is not None:
                 w["proc"] = None
-        except Exception:
-            pass
 
     def status(self):
         """(a) Live status: each worker's vendor, agents, last tool."""
@@ -8791,57 +8816,59 @@ class VendorProcessRegistry:
 
     def cancel_all(self):
         """(b) Cancel stops BOTH process trees."""
-        cancelled = []
-        for key, w in self._workers.items():
-            proc = w.get("proc")
-            if proc is not None:
-                # Snapshot the descendant tree BEFORE any signal: the mimo
-                # node wrapper's vendor binary may live in its own process
-                # group (invisible to killpg) and reparents to launchd/init
-                # once the leader dies.  The shared tree-kill then reaches a
-                # grandchild that escaped into its own group/session; the
-                # group-leadership guard and SIGTERM->SIGKILL grace live in
-                # one place.  Windows has no pgid/killpg; taskkill /T /F
-                # owns the tree there.
-                doomed = []
-                try:
-                    fn = getattr(platforms, "descendant_pids", None)
-                    if fn is not None:
-                        doomed = [p for p in (fn(getattr(proc, "pid", None))
-                                              or [])
-                                  if p and p != os.getpid()]
-                except Exception:
+        with self._cancel_lock:
+            self._cancelled = True
+            cancelled = []
+            for key, w in self._workers.items():
+                proc = w.get("proc")
+                if proc is not None and getattr(proc, "returncode", None) is None:
+                    # Snapshot the descendant tree BEFORE any signal: the mimo
+                    # node wrapper's vendor binary may live in its own process
+                    # group (invisible to killpg) and reparents to launchd/init
+                    # once the leader dies.  The shared tree-kill then reaches a
+                    # grandchild that escaped into its own group/session; the
+                    # group-leadership guard and SIGTERM->SIGKILL grace live in
+                    # one place.  Windows has no pgid/killpg; taskkill /T /F
+                    # owns the tree there.
                     doomed = []
-                try:
-                    if os.name == "nt":
-                        platforms.terminate_tree(
-                            getattr(proc, "pid", None),
-                            timeout=max(1.0, float(STOP_GRACE_SECONDS)))
-                    else:
-                        platforms.kill_tree(
-                            getattr(proc, "pid", None),
-                            grace=STOP_GRACE_SECONDS,
-                            alive=(lambda _pid, _p=proc:
-                                   _p.poll() is None),
-                            descendants=doomed)
-                except Exception:
-                    pass
-                try:
-                    # Belt and suspenders for Popen-like objects (and the
-                    # unit-test fakes): the pid-level tree-kill above does
-                    # not call back into the handle itself.
-                    term = getattr(proc, "terminate", None)
-                    if callable(term):
-                        term()
-                except Exception:
-                    pass
-                try:
-                    proc.wait(timeout=STOP_GRACE_SECONDS)
-                except Exception:
-                    pass
-            w["status"] = "cancelled"
-            cancelled.append(key)
-        return cancelled
+                    try:
+                        fn = getattr(platforms, "descendant_pids", None)
+                        if fn is not None:
+                            doomed = [p for p in (fn(getattr(proc, "pid", None))
+                                                  or [])
+                                      if p and p != os.getpid()]
+                    except Exception:
+                        doomed = []
+                    try:
+                        if os.name == "nt":
+                            platforms.terminate_tree(
+                                getattr(proc, "pid", None),
+                                timeout=max(1.0, float(STOP_GRACE_SECONDS)))
+                        else:
+                            platforms.kill_tree(
+                                getattr(proc, "pid", None),
+                                grace=STOP_GRACE_SECONDS,
+                                alive=(lambda _pid, _p=proc:
+                                       _p.poll() is None),
+                                descendants=doomed)
+                    except Exception:
+                        pass
+                    try:
+                        # Belt and suspenders for Popen-like objects (and the
+                        # unit-test fakes): the pid-level tree-kill above does
+                        # not call back into the handle itself.
+                        term = getattr(proc, "terminate", None)
+                        if callable(term):
+                            term()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=STOP_GRACE_SECONDS)
+                    except Exception:
+                        pass
+                w["status"] = "cancelled"
+                cancelled.append(key)
+            return cancelled
 
     def resume_args(self):
         """(c) Per-worker resume handles; MiMo resumes with ``-s``.
@@ -10822,7 +10849,8 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
                     return
             except Exception:
                 pass
-            reg.attach_proc(_key, p)
+            if not reg.attach_proc(_key, p):
+                return
             # Track EVERY vendor tree durably: public crewforeman_cancel
             # runs outside this process (the in-process registry never
             # fires), so the status record must name each vendor pid --

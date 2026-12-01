@@ -205,9 +205,23 @@ class TestVendorLifecycle(unittest.TestCase):
         p0, p1 = _FakeProc(100), _FakeProc(200)
         reg.register("w0", "mimo", 2, proc=p0)
         reg.register("w1", "dsh", 2, proc=p1)
-        cancelled = reg.cancel_all()
+        with mock.patch("deepseek_mcp.harness.platforms.descendant_pids", return_value=[]), \
+                mock.patch("deepseek_mcp.harness.platforms.kill_tree"), \
+                mock.patch("deepseek_mcp.harness.platforms.terminate_tree"):
+            cancelled = reg.cancel_all()
         self.assertEqual(set(cancelled), {"w0", "w1"})
         self.assertTrue(p0.terminated and p1.terminated)
+
+    def test_worker_registered_after_cancel_is_stopped(self):
+        reg = VendorProcessRegistry()
+        reg.register("late", "mimo", 1)
+        reg.cancel_all()
+        proc = _FakeProc(101)
+        with mock.patch("deepseek_mcp.harness.platforms.descendant_pids", return_value=[]), \
+                mock.patch("deepseek_mcp.harness.platforms.kill_tree"), \
+                mock.patch("deepseek_mcp.harness.platforms.terminate_tree"):
+            self.assertFalse(reg.attach_proc("late", proc))
+        self.assertTrue(proc.terminated)
 
     def test_one_failure_keeps_other_running(self):
         reg = VendorProcessRegistry()

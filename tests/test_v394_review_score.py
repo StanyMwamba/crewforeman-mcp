@@ -488,6 +488,11 @@ class RepromptOrchestrationTests(unittest.TestCase):
         self.assertTrue(record["fallback_used"])
         self.assertEqual(record["score"], 9.1)
         self.assertEqual(record["tokens_in"], 10)
+
+        self.assertEqual(record["usage"]["input_tokens"], 10)
+        self.assertFalse(record["usage"]["cost_known"])
+        self.assertIsNone(record["usage"]["estimated_cost_usd"])
+        self.assertEqual(record["usage"]["priced_cost_subtotal_usd"], 0.0002)
         self.assertIn("session not found", record["session_error"])
 
     def test_fresh_followup_prompt_asks_for_a_consistent_score(self):

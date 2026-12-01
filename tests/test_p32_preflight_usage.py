@@ -275,6 +275,8 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertEqual(merged["total_tokens"], 1365)
         self.assertAlmostEqual(merged["cost"], 0.00133, places=9)
         self.assertEqual(merged["usage"]["estimated_cost_usd"], merged["cost"])
+        self.assertAlmostEqual(merged["models"][MODEL]["priced_cost_subtotal_usd"],
+                               merged["cost"], places=9)
         entry_with_bucket = dict(entry, models={
             MODEL: {"input": 1000, "cache_read": 200, "output": 50}})
         harness._merge_preflight_usage(entry_with_bucket, preflight, cfg)
