@@ -1,7 +1,7 @@
 """Detached background jobs and their status files.
 
-A tool call writes a job spec, starts ``deepseek_mcp.py --job <spec>`` in a new
-session (so it survives the MCP client reconnecting), waits up to
+A tool call writes a job spec, starts a worker in a new session so it survives
+the MCP client reconnecting, waits up to
 ``wait_seconds``, and otherwise returns a run id for ``deepseek_job_status``.
 """
 
@@ -1735,7 +1735,9 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
         if entry:
             worker_cmd = [python or sys.executable, str(entry), "--job", str(spec)]
             worker_cwd = str(Path(entry).parent)
-        elif ENTRY_SCRIPT.is_file():
+        # The wheel also installs the legacy launcher. Only use its
+        # directory as the working directory in a source tree.
+        elif ENTRY_SCRIPT.is_file() and ENTRY_SCRIPT.with_name("pyproject.toml").is_file():
             worker_cmd = [python or sys.executable, str(ENTRY_SCRIPT), "--job", str(spec)]
             worker_cwd = str(ENTRY_SCRIPT.parent)
         else:

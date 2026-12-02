@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from crewforeman_mcp import jobs, server
@@ -19,6 +20,29 @@ class JobTests(unittest.TestCase):
             self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_detached_worker_distinguishes_wheel_from_source_tree(self):
+        launcher = self.root / "deepseek_mcp.py"
+        launcher.touch()
+        jobs_dir = self.root / "jobs"
+        jobs_dir.mkdir()
+        cfg = SimpleNamespace(jobs_dir=jobs_dir)
+        spec = jobs_dir / "test.job.json"
+        log = jobs_dir / "worker.log"
+        with mock.patch.object(jobs, "ENTRY_SCRIPT", launcher), \
+                mock.patch.object(jobs, "_worker_env", return_value={}), \
+                mock.patch.object(jobs.subprocess, "Popen") as popen, \
+                mock.patch.object(jobs.threading, "Thread"):
+            jobs._spawn_worker(spec, {}, log, cfg, python="test-python")
+            self.assertEqual(popen.call_args.args[0],
+                             ["test-python", "-m", "crewforeman_mcp", "--job", str(spec)])
+            self.assertEqual(popen.call_args.kwargs["cwd"], str(jobs_dir))
+
+            (self.root / "pyproject.toml").touch()
+            jobs._spawn_worker(spec, {}, log, cfg, python="test-python")
+            self.assertEqual(popen.call_args.args[0],
+                             ["test-python", str(launcher), "--job", str(spec)])
+            self.assertEqual(popen.call_args.kwargs["cwd"], str(self.root))
 
     def test_admission_store_uses_configured_state_when_getcwd_fails(self):
         state_dir = self.root.resolve() / "configured-state"
