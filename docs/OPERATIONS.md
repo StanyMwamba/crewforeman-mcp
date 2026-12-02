@@ -99,7 +99,7 @@ the other three roots still come from `CREWFOREMAN_STATE_DIR`.
 
 ```bash
 # Environment for one process tree (no file edit):
-CREWFOREMAN_STATE_DIR=/srv/crewforeman python deepseek_mcp.py
+CREWFOREMAN_STATE_DIR=/srv/crewforeman python crewforeman_mcp.py
 
 # Equivalent config file entry:
 # {"state_root": "/srv/crewforeman"}

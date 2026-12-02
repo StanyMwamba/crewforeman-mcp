@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class EntryScriptTests(unittest.TestCase):
-    def test_canonical_and_legacy_module_launchers(self):
-        for module in ("crewforeman_mcp", "deepseek_mcp", "deepseek_mcp.git_identity"):
+    def test_module_launchers(self):
+        for module in ("crewforeman_mcp", "crewforeman_mcp.git_identity"):
             with self.subTest(module=module):
                 proc = subprocess.run(
                     [sys.executable, "-m", module, "--help"],
@@ -32,7 +32,7 @@ class EntryScriptTests(unittest.TestCase):
                 "DEEPSEEK_API_KEY": "test-key-not-real",
             })
             proc = subprocess.run(
-                [sys.executable, str(ROOT / "deepseek_mcp.py")],
+                [sys.executable, str(ROOT / "crewforeman_mcp.py")],
                 input='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
                       '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n',
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, env=env,
@@ -55,7 +55,7 @@ class EntryScriptTests(unittest.TestCase):
                 "DSH_SKILLS_DIR": str(ROOT / "skills"),
             })
             proc = subprocess.run(
-                [sys.executable, str(ROOT / "deepseek_mcp.py"), "--tools", "mac"],
+                [sys.executable, str(ROOT / "crewforeman_mcp.py"), "--tools", "mac"],
                 input='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n',
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, env=env,
             )

@@ -3,7 +3,7 @@
 
 Drives the INSTALLED connector exactly as an MCP client would:
 
-    python3 ~/DeepSeek-MCP/deepseek_mcp.py
+    python3 ~/DeepSeek-MCP/crewforeman_mcp.py
 
 over JSON-RPC stdio: initialize -> notifications/initialized -> tools/list ->
 tools/call harness_deepseek (mode="crosscheck") -> poll deepseek_job_status
@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 _HOME = os.path.expanduser("~")
-CONNECTOR = os.path.join(_HOME, "DeepSeek-MCP", "deepseek_mcp.py")
+CONNECTOR = os.path.join(_HOME, "DeepSeek-MCP", "crewforeman_mcp.py")
 DEFAULT_WORKSPACE = os.path.join(
     _HOME, "DeepSeek-MCP", "harness-workspace", "crosscheck-live-test")
 RESULT_NAME = "crosscheck-result.json"

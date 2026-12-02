@@ -25,7 +25,7 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18",
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = PACKAGE_DIR.parent
-ENTRY_SCRIPT = ROOT_DIR / "deepseek_mcp.py"
+ENTRY_SCRIPT = ROOT_DIR / "crewforeman_mcp.py"
 
 
 def _base_dir():

@@ -1,6 +1,6 @@
 """CrewForeman MCP server package (3.15.1).
 
-Public entry point: ``deepseek_mcp.py`` in the repository root, or
+Public entry point: ``crewforeman_mcp.py`` in the repository root, or
 ``python -m crewforeman_mcp``. Standard library only.
 """
 

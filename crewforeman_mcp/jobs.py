@@ -1735,8 +1735,8 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
         if entry:
             worker_cmd = [python or sys.executable, str(entry), "--job", str(spec)]
             worker_cwd = str(Path(entry).parent)
-        # The wheel also installs the legacy launcher. Only use its
-        # directory as the working directory in a source tree.
+        # The source launcher needs the checkout on the import path.
+        # Installed workers use the configured jobs directory.
         elif ENTRY_SCRIPT.is_file() and ENTRY_SCRIPT.with_name("pyproject.toml").is_file():
             worker_cmd = [python or sys.executable, str(ENTRY_SCRIPT), "--job", str(spec)]
             worker_cwd = str(ENTRY_SCRIPT.parent)

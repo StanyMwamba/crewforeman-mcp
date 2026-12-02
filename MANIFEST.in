@@ -10,7 +10,7 @@ include setup.py
 include setup.cfg
 include MANIFEST.in
 include config.example.json
-include deepseek_mcp.py
+include crewforeman_mcp.py
 
 recursive-include crewforeman_mcp *.py
 recursive-include skills *.md

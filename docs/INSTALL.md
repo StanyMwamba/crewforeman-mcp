@@ -24,7 +24,9 @@ wrapper setups keep working.
   `pip install -e .`. Install into a virtual environment instead.
 - The five skill files are data, not Python packages. A source checkout run as
   `python -m crewforeman_mcp` keeps using `./skills`.
-  Existing `python -m deepseek_mcp` launch commands still work.
+  Update older Python launcher commands to `python -m crewforeman_mcp`.
+  From a checkout you can also run `python crewforeman_mcp.py`.
+  The installed `deepseek-mcp` and `deepseek-harness-mcp` commands still work.
 
 ## Install
 

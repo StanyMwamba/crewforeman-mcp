@@ -128,7 +128,7 @@ TOP_LEVEL_FILES = (
     "LICENSE",
     "CHANGELOG.md",
     "config.example.json",
-    "deepseek_mcp.py",
+    "crewforeman_mcp.py",
 )
 TREE_DIRS = (
     "crewforeman_mcp",
@@ -165,7 +165,7 @@ def _metadata_text():
 
 
 def _wheel_payload():
-    files = {"deepseek_mcp.py": (ROOT / "deepseek_mcp.py").read_bytes()}
+    files = {}
     package_dir = ROOT / "crewforeman_mcp"
     for path in sorted(package_dir.rglob("*.py")):
         relative = path.relative_to(ROOT).as_posix()
