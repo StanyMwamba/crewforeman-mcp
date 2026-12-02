@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 439" width="360" height="439" role="img" aria-labelledby="title description"><title id="title">Quality control</title><desc id="description">The deterministic gate runs before paid final review. A separate reviewer reports findings and a score. The connector compares those against acceptance requirements, retries within limits, or returns an explicit outcome.</desc><defs>
+<marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#54677b"/></marker>
+<marker id="green-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#168154"/></marker>
+</defs><style>text{font-family:system-ui,-apple-system,sans-serif}</style><rect width="360" height="439" rx="12" fill="#fff"/>
+<rect x="58.0" y="8" width="244" height="44" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="26.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="62.0" data-right="298.0">Builder output</text>
+<text x="180.0" y="41.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="62.0" data-right="298.0">Files and changed scope</text>
+<path d="M180 52 V67" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="55.0" y="68" width="250" height="44" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="86.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="59.0" data-right="301.0">Deterministic gate</text>
+<text x="180.0" y="101.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="59.0" data-right="301.0">Secret scan → lint → tests</text>
+<path d="M180 112 V127" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="44.0" y="128" width="272" height="44" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="146.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="48.0" data-right="312.0">Independent reviewer</text>
+<text x="180.0" y="161.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="48.0" data-right="312.0">Separate session after eligible checks</text>
+<path d="M180 172 V187" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="43.5" y="188" width="273" height="44" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="206.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="47.5" data-right="312.5">Connector interprets the review</text>
+<text x="180.0" y="221.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="47.5" data-right="312.5">Score, blocking defects and final state</text>
+<path d="M180 232 V247" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M89 247 H270" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M89 247 V264" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M270 247 V264" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="9" y="265" width="160" height="53" rx="7" fill="#168154" fill-opacity=".10" stroke="#168154" stroke-opacity=".83" stroke-width="1"/>
+<text x="89.0" y="288.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="13" data-right="165">Accepted</text>
+<text x="89.0" y="303.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="13" data-right="165">≥ 8.5/10 and no blockers</text>
+<rect x="190" y="265" width="161" height="53" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="270.5" y="288.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="194" data-right="347">Revise if allowed</text>
+<text x="270.5" y="303.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="194" data-right="347">Builder fixes and reruns</text>
+<path d="M351 292 H355 V91 H306" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<path d="M270 318 V336" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<rect x="190" y="337" width="161" height="54" rx="7" fill="#bf4750" fill-opacity=".10" stroke="#bf4750" stroke-opacity=".83" stroke-width="1"/>
+<text x="270.5" y="360.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="194" data-right="347">Review incomplete</text>
+<text x="270.5" y="375.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="194" data-right="347">Below gate or unreviewed</text>
+<path d="M55 91 H6 V364 H188" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<text x="180" y="412" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">An exhausted gate or incomplete review can end the run</text>
+<text x="180" y="427" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Use review_passed as the machine-readable decision</text>
+</svg>
