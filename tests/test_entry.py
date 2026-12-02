@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class EntryScriptTests(unittest.TestCase):
+    def test_canonical_and_legacy_module_launchers(self):
+        for module in ("crewforeman_mcp", "deepseek_mcp", "deepseek_mcp.git_identity"):
+            with self.subTest(module=module):
+                proc = subprocess.run(
+                    [sys.executable, "-m", module, "--help"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("usage:", proc.stdout.lower())
+
     def test_stdio_tools_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ)

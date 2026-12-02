@@ -3,7 +3,7 @@
 import unittest
 from unittest import mock
 
-from deepseek_mcp import sandbox_windows
+from crewforeman_mcp import sandbox_windows
 from tests import sandbox_probe
 
 

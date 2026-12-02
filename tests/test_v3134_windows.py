@@ -17,10 +17,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness, plan_contract as pc
-from deepseek_mcp import platforms, project_map
-from deepseek_mcp import sandbox_windows as sw
-from deepseek_mcp import work
+from crewforeman_mcp import harness, plan_contract as pc
+from crewforeman_mcp import platforms, project_map
+from crewforeman_mcp import sandbox_windows as sw
+from crewforeman_mcp import work
 import build_backend
 
 

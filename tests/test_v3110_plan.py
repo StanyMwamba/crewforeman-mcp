@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import plan_contract as pc
+from crewforeman_mcp import plan_contract as pc
 
 
 def snap(files):
@@ -340,7 +340,7 @@ class CheckTests(unittest.TestCase):
 
 class PlanExclusionTests(unittest.TestCase):
     def test_plan_is_ignored_by_review_context(self):
-        from deepseek_mcp import review_context
+        from crewforeman_mcp import review_context
         self.assertTrue(review_context._ignored("PLAN.json"))
         self.assertTrue(review_context._ignored("plan.json"))
         self.assertFalse(review_context._ignored("src/plan.json.txt"))

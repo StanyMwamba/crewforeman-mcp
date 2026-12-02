@@ -7,7 +7,7 @@
 """
 import unittest
 
-from deepseek_mcp import api, budget, codex_worker, harness
+from crewforeman_mcp import api, budget, codex_worker, harness
 
 
 class SubscriptionCostTest(unittest.TestCase):

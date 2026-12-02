@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import admission
+from crewforeman_mcp import admission
 
 
 def _cfg(root, **overrides):

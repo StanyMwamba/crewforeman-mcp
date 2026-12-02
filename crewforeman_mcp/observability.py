@@ -1,7 +1,7 @@
 """Best-effort local trace logs and optional trace export (DeepSeek MCP v3.6.0).
 
 Standard library only; Python 3.9 compatible.  Copy this file to
-``deepseek_mcp/observability.py`` unchanged.
+``crewforeman_mcp/observability.py`` unchanged.
 
 Local tracing
 -------------
@@ -33,7 +33,7 @@ tuple is also accepted.  ``export_run`` returns exactly::
     {"attempted": bool, "exported": bool, "reason": str}
 
 and never raises.  All outbound text passes through
-``deepseek_mcp.api.redact_secrets``.
+``crewforeman_mcp.api.redact_secrets``.
 """
 
 import base64
@@ -49,7 +49,7 @@ try:  # normal package layout
     from .api import redact_secrets
 except Exception:  # pragma: no cover - standalone file copied next to api.py
     try:
-        from deepseek_mcp.api import redact_secrets
+        from crewforeman_mcp.api import redact_secrets
     except Exception:
         def redact_secrets(text):
             return str(text or "")

@@ -131,7 +131,7 @@ def usage_status(model_usage=None):
     """Job-status usage payload: per-model split plus the per-vendor rollup.
 
     ``model_usage`` is the finished aggregate from
-    :mod:`deepseek_mcp.model_usage` (the dict run records serialise).  The
+    :mod:`crewforeman_mcp.model_usage` (the dict run records serialise).  The
     payload is additive: every key that job status already showed is
     unchanged and ``by_vendor`` carries the vendor → tokens/cost/models
     rollup (3.15.0).

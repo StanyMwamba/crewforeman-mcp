@@ -5,7 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
-from deepseek_mcp.config import DEFAULTS
+from crewforeman_mcp.config import DEFAULTS
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"

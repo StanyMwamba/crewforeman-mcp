@@ -3,7 +3,7 @@ must classify as a ``permission`` error with a precise, resumable remedy --
 never "Unclassified" and never swallowed by the permanent markers first.
 
 The real CLI prints the auto-reject line on **stderr** and exits 0 (verified on 0.1.17)
-with no JSON ``error`` event, so :func:`deepseek_mcp.mimo_worker.execute`
+with no JSON ``error`` event, so :func:`crewforeman_mcp.mimo_worker.execute`
 must classify that stderr path too -- covered end to end by the
 ``ExecuteStderrPermissionTests`` fake below (fakes reproduce the real
 behaviour: the permission line on stderr, exit 1, no error event).
@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import mimo_worker
+from crewforeman_mcp import mimo_worker
 
 try:
     from tests import fakes as _fakes

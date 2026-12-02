@@ -16,12 +16,12 @@ from unittest import mock
 _HERE = Path(__file__).resolve().parent
 for _cand in (_HERE, _HERE.parents[0] / "repo",
               _HERE.parents[2] / "repo", _HERE.parent):
-    if (_cand / "deepseek_mcp" / "harness.py").is_file():
+    if (_cand / "crewforeman_mcp" / "harness.py").is_file():
         sys.path.insert(0, str(_cand))
         break
 
-from deepseek_mcp import harness, jobs, platforms, safety, status  # noqa: E402
-from deepseek_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp import harness, jobs, platforms, safety, status  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
 from tests.fakes import base_env, write_fake_dsh  # noqa: E402
 
 
@@ -130,7 +130,7 @@ class GateClosedHandleIntegrationTest(unittest.TestCase):
         cfg = load_config(config_path=root / "config.json", env=env)
         error = ValueError('session "s": flush on a closed handle')
         with mock.patch.dict(os.environ, env, clear=False), \
-                mock.patch("deepseek_mcp.gate.run_gate", side_effect=error):
+                mock.patch("crewforeman_mcp.gate.run_gate", side_effect=error):
             _text, run, _path = harness.run_harness({
                 "prompt": "small task", "subagents": 0, "quality": True,
                 "independent_review": True, "quality_rounds": 1,

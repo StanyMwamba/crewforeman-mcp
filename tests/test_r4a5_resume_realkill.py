@@ -11,9 +11,9 @@ import time
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness as H
-from deepseek_mcp import platforms
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import platforms
+from crewforeman_mcp.config import load_config
 
 try:
     from tests.fakes import base_env, write_fake_script
@@ -172,7 +172,7 @@ def _bind_call(fn, want):
 
 def _public_resume_fn():
     try:
-        from deepseek_mcp import server as S
+        from crewforeman_mcp import server as S
         fn = getattr(S, "tool_resume", None)
         if callable(fn):
             return fn, "tool_resume"
@@ -443,7 +443,7 @@ class RealKillResumeCase(unittest.TestCase):
             record["independent_review"] = False
             record["transport"] = "headless"
             H.save_run(record, self.cfg, ledger=False)
-            from deepseek_mcp import checkpoints as _cp_mod
+            from crewforeman_mcp import checkpoints as _cp_mod
             _spec = {"prompt": task, "workspace": str(self.ws),
                      "subagents": 0, "quality": False,
                      "independent_review": False, "quality_rounds": 0,

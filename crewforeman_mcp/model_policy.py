@@ -263,7 +263,7 @@ def _is_mimo_name(name):
     if not text:
         return False
     try:
-        module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+        module = importlib.import_module("crewforeman_mcp.reviewer_vendor")
         resolver = getattr(module, "canonical_vendor", None)
         if callable(resolver):
             return resolver(text) == MIMO_VENDOR
@@ -321,7 +321,7 @@ def _is_muse_name(name):
     if text == "meta":
         return True
     try:
-        module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+        module = importlib.import_module("crewforeman_mcp.reviewer_vendor")
         resolver = getattr(module, "canonical_vendor", None)
         if callable(resolver):
             return resolver(text) == MUSE_VENDOR
@@ -362,7 +362,7 @@ def _is_codex_name(name):
     if not text:
         return False
     try:
-        module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+        module = importlib.import_module("crewforeman_mcp.reviewer_vendor")
         resolver = getattr(module, "canonical_vendor", None)
         if callable(resolver):
             return resolver(text) == CODEX_VENDOR
@@ -435,7 +435,7 @@ def canonical_vendor(*values):
         if not text:
             continue
         try:
-            module = importlib.import_module("deepseek_mcp.reviewer_vendor")
+            module = importlib.import_module("crewforeman_mcp.reviewer_vendor")
             resolver = getattr(module, "canonical_vendor", None)
             if callable(resolver):
                 resolved = resolver(text)

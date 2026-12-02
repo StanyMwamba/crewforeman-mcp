@@ -6,9 +6,9 @@ JSON-RPC 2.0 directly, so it works without Claude Desktop, Cursor or any other
 MCP client:
 
     python3 scripts/smoke_mcp.py
-    python3 scripts/smoke_mcp.py --timeout 30 -- python3 -m deepseek_mcp
+    python3 scripts/smoke_mcp.py --timeout 30 -- python3 -m crewforeman_mcp
 
-The default command is ``[sys.executable, "-m", "deepseek_mcp"]``.  Use
+The default command is ``[sys.executable, "-m", "crewforeman_mcp"]``.  Use
 ``--command`` (or a bare ``--``) to test another interpreter or entry point.
 Each check prints one PASS line; any malformed response, JSON-RPC error, wrong
 id or missing field prints FAIL and exits non-zero.  The server's stderr is
@@ -272,7 +272,7 @@ def build_parser():
     parser.add_argument("--command", nargs=argparse.REMAINDER,
                         default=None,
                         help="server command (everything after --command); "
-                             "default: this Python -m deepseek_mcp")
+                             "default: this Python -m crewforeman_mcp")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                         help="seconds per response (default %d)" % DEFAULT_TIMEOUT)
     parser.add_argument("--config", default=None,
@@ -295,7 +295,7 @@ def main(argv=None):
     if command and command[0] == "--":
         command = command[1:]
     if not command:
-        command = [sys.executable, "-m", "deepseek_mcp"]
+        command = [sys.executable, "-m", "crewforeman_mcp"]
     if args.config:
         if not os.path.isfile(args.config):
             print("FAIL config file not found: %s" % args.config)

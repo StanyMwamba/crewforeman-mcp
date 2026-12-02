@@ -70,7 +70,7 @@ ATTENTIONS = ("none", "answer_question", "review_result", "inspect_failure")
 EVENT_SCHEMA = 1
 DEFAULT_MAX_BYTES = 1_000_000
 
-#: Status vocabulary from :mod:`deepseek_mcp.status` plus the detached-job
+#: Status vocabulary from :mod:`crewforeman_mcp.status` plus the detached-job
 #: spelling ``done``.  All of these mean the run/job is finished.
 STATUSES = tuple(_STATUS_VOCAB)
 TERMINAL_STATUSES = frozenset(STATUSES + ("done",))

@@ -23,7 +23,8 @@ wrapper setups keep working.
 - Editable installs are unsupported: the in-tree backend does not implement
   `pip install -e .`. Install into a virtual environment instead.
 - The five skill files are data, not Python packages. A source checkout run as
-  `python -m deepseek_mcp` keeps using `./skills`.
+  `python -m crewforeman_mcp` keeps using `./skills`.
+  Existing `python -m deepseek_mcp` launch commands still work.
 
 ## Install
 
@@ -143,10 +144,10 @@ python3 -m venv /tmp/dsh-verify
 . /tmp/dsh-verify/bin/activate          # Windows: .\dsh-verify\Scripts\activate
 PIP_NO_INDEX=1 python -m pip install --no-cache-dir .
 cd /tmp
-python -c "import deepseek_mcp, deepseek_mcp.server; print(deepseek_mcp.__version__)"
+python -c "import crewforeman_mcp, crewforeman_mcp.server; print(crewforeman_mcp.__version__)"
 crewforeman-mcp --help
 deepseek-mcp --help
-python -m deepseek_mcp --help
+python -m crewforeman_mcp --help
 python -m pip show -f crewforeman-mcp | grep crewforeman-mcp/skills
 ```
 
@@ -411,7 +412,7 @@ the OS sandbox state (`mimo_os_sandbox`) are documented in
 ## Troubleshooting
 
 - `crewforeman-mcp: not found` - the scripts directory is not on `PATH`. Use
-  `python -m deepseek_mcp` inside the venv, or run `pipx ensurepath` and open a
+  `python -m crewforeman_mcp` inside the venv, or run `pipx ensurepath` and open a
   new shell.
 - `externally-managed-environment` - use `pipx` or a venv, not a bare pip
   install into the system interpreter.

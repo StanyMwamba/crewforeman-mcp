@@ -3,7 +3,7 @@
 ``resume_deepseek`` once restarted a MiMo builder with ``-s`` naming a
 session the CLI could not resume ("session ... does not exist; omit
 --session-id to start a new Session"), so the run died instead of
-continuing.  :mod:`deepseek_mcp.mimo_worker` must record only a lead
+continuing.  :mod:`crewforeman_mcp.mimo_worker` must record only a lead
 session id that ``mimo session list`` knows, verify the id before ``-s``,
 and fall back to a fresh session with a "Continue from the workspace
 state." prompt when the id is unknown or the listing cannot be done.
@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import mimo_worker
+from crewforeman_mcp import mimo_worker
 
 try:
     from tests import fakes as _fakes

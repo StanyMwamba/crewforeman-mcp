@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from deepseek_mcp import config, harness  # noqa: E402
+from crewforeman_mcp import config, harness  # noqa: E402
 
 PROMPT = ("Create a one-page HTML flyer (A5, print) for a fictional bakery called "
           "'Le Petit Four' with exactly these 3 facts: open 7 days 7am-7pm; "

@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import clients, restart_helper
-from deepseek_mcp.config import Config
+from crewforeman_mcp import clients, restart_helper
+from crewforeman_mcp.config import Config
 import tests
 
 REPO = Path(__file__).resolve().parent.parent
@@ -119,7 +119,7 @@ class RestartHelperTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, "", "")
 
         with mock.patch(
-                "deepseek_mcp.clients.restart_helper.spawn_restart_helper",
+                "crewforeman_mcp.clients.restart_helper.spawn_restart_helper",
                 return_value=4321) as spawn:
             message = clients.restart_client_app(
                 {"app_name": "FakeApp", "wait_seconds": 0},
@@ -648,7 +648,7 @@ class DetachedSurvivalTests(unittest.TestCase):
         script = root / "parent.py"
         script.write_text(
             "import sys, time\n"
-            "from deepseek_mcp import restart_helper\n"
+            "from crewforeman_mcp import restart_helper\n"
             "restart_helper.spawn_restart_helper({\n"
             "    'app_name': 'FakeApp', 'system': 'linux', 'attempts': 2,\n"
             "    'retry_seconds': 0.05, 'initial_delay': 2.0,\n"

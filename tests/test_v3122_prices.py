@@ -4,7 +4,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import api, harness, model_usage
+from crewforeman_mcp import api, harness, model_usage
 
 MODEL = "claude-sonnet-5-5"
 FULL = "anthropic/" + MODEL

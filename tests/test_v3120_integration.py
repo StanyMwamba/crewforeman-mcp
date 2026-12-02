@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import builder_backup, harness, model_policy, server, status
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import builder_backup, harness, model_policy, server, status
+from crewforeman_mcp.config import load_config
 
 
 def _target(provider="anthropic", model="claude-sonnet-5-5"):

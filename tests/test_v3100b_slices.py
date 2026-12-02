@@ -1,10 +1,10 @@
-"""Focused tests for deepseek_mcp.slices (item 6b)."""
+"""Focused tests for crewforeman_mcp.slices (item 6b)."""
 
 import os
 import tempfile
 import unittest
 
-from deepseek_mcp import slices
+from crewforeman_mcp import slices
 
 
 HEADING_TEXT = """# Team plan
@@ -14,12 +14,12 @@ HEADING_TEXT = """# Team plan
 ### Builder 1 — alpha
 
 Writes:
-- `repo/deepseek_mcp/a.py`
+- `repo/crewforeman_mcp/a.py`
 - repo/tests/test_a.py
 
 ### Builder 2 — beta
 
-Writes: repo/deepseek_mcp/b.py, repo/tests/test_b.py
+Writes: repo/crewforeman_mcp/b.py, repo/tests/test_b.py
 """
 
 TABLE_TEXT = """# Team plan
@@ -39,25 +39,25 @@ One wave of six builders.
 ### B1 — Item 2 review scope (module + tests)
 
 Writes:
-- `repo/deepseek_mcp/review_scope.py`
+- `repo/crewforeman_mcp/review_scope.py`
 - `repo/tests/test_v3100b_review_scope.py`
 
 ### B2 — Item 6a project map (module + tests)
 
 Writes:
-- `repo/deepseek_mcp/project_map.py`
+- `repo/crewforeman_mcp/project_map.py`
 - `repo/tests/test_v3100b_project_map.py`
 
 ### B3 — Item 6b slices overlap (module + tests)
 
 Writes:
-- `repo/deepseek_mcp/slices.py`
+- `repo/crewforeman_mcp/slices.py`
 - `repo/tests/test_v3100b_slices.py`
 
 ### B4 — Item 6c waste report (module + tests)
 
 Writes:
-- `repo/deepseek_mcp/waste_report.py`
+- `repo/crewforeman_mcp/waste_report.py`
 - `repo/tests/test_v3100b_waste_report.py`
 
 ### B5 — Item 6d docs
@@ -71,9 +71,9 @@ Writes:
 ### B6 — Integration (quality/harness/store + tests)
 
 Writes:
-- `repo/deepseek_mcp/quality.py`
-- `repo/deepseek_mcp/harness.py`
-- `repo/deepseek_mcp/store.py`
+- `repo/crewforeman_mcp/quality.py`
+- `repo/crewforeman_mcp/harness.py`
+- `repo/crewforeman_mcp/store.py`
 - `repo/tests/test_v3100b_integration.py`
 
 ## Wave 2 (lead only, after the sub-leader summary)
@@ -106,9 +106,9 @@ class HeadingFormatTests(unittest.TestCase):
                          ["Builder 1 — alpha", "Builder 2 — beta"])
         self.assertEqual([s["wave"] for s in result["slices"]], [1, 1])
         self.assertEqual(result["slices"][0]["files"],
-                         ["repo/deepseek_mcp/a.py", "repo/tests/test_a.py"])
+                         ["repo/crewforeman_mcp/a.py", "repo/tests/test_a.py"])
         self.assertEqual(result["slices"][1]["files"],
-                         ["repo/deepseek_mcp/b.py", "repo/tests/test_b.py"])
+                         ["repo/crewforeman_mcp/b.py", "repo/tests/test_b.py"])
         self.assertEqual(result["overlaps"], [])
         self.assertEqual(result["warnings"], 0)
 

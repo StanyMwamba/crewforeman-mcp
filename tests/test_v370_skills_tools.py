@@ -4,9 +4,9 @@ import json
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import server, skills
-from deepseek_mcp.config import load_config
-from deepseek_mcp.skill_registry import SkillRegistry
+from crewforeman_mcp import server, skills
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.skill_registry import SkillRegistry
 from tests import v370_support as support
 
 

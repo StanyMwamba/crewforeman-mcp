@@ -23,8 +23,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness, model_policy, reviewer_vendor
-from deepseek_mcp.reviewer_vendor import ReviewerVendorConflict
+from crewforeman_mcp import harness, model_policy, reviewer_vendor
+from crewforeman_mcp.reviewer_vendor import ReviewerVendorConflict
 
 CODEX_MODEL = "gpt-5.1-codex"
 

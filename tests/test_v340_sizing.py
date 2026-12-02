@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp import quality
+from crewforeman_mcp import quality
 
 
 VIP = """Create a launch ad for the fictional Trailhead 2 tent from trailhead-ad.jpg

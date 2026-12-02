@@ -1090,7 +1090,7 @@ def wrap_command(cmd, policy, workspace, tmpdir=None, extra_writes=(), dsh_home=
                 "min_abi": int(policy.get("linux_min_abi") or 3),
                 "required": mode == "require",
             }, sort_keys=True, separators=(",", ":"))
-            prefix = _launcher_argv("deepseek_mcp.sandbox_linux",
+            prefix = _launcher_argv("crewforeman_mcp.sandbox_linux",
                                     policy_json, argv)
             prefix_includes_argv = True
             hash_payload = policy_json
@@ -1103,7 +1103,7 @@ def wrap_command(cmd, policy, workspace, tmpdir=None, extra_writes=(), dsh_home=
                 "dsh_home": _canonical(dsh_home) if dsh_home else None,
                 "required": mode == "require",
             }, sort_keys=True, separators=(",", ":"))
-            prefix = _launcher_argv("deepseek_mcp.sandbox_windows",
+            prefix = _launcher_argv("crewforeman_mcp.sandbox_windows",
                                     policy_json, argv)
             prefix_includes_argv = True
             hash_payload = policy_json

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import budget, clients, platforms, retention, scaling, status
+from crewforeman_mcp import budget, clients, platforms, retention, scaling, status
 
 
 class StatusTests(unittest.TestCase):

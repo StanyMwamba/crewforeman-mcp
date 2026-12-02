@@ -14,8 +14,8 @@ import time
 import unittest
 from unittest import mock
 
-from deepseek_mcp import platforms as platforms_mod
-from deepseek_mcp.harness import _w2_claim_takeover
+from crewforeman_mcp import platforms as platforms_mod
+from crewforeman_mcp.harness import _w2_claim_takeover
 
 
 def _me():

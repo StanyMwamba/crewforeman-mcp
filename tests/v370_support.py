@@ -5,8 +5,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from deepseek_mcp import skill_author
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import skill_author
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_dsh
 
 REPO_SKILLS = Path(__file__).resolve().parent.parent / "skills"

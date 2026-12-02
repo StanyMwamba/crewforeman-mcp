@@ -9,7 +9,7 @@ over JSON-RPC stdio: initialize -> notifications/initialized -> tools/list ->
 tools/call harness_deepseek (mode="crosscheck") -> poll deepseek_job_status
 until a terminal state or the hard overall timeout.  If stdio cannot start or
 the tool is missing, it falls back to the Python API
-(``deepseek_mcp.server.tool_harness``).
+(``crewforeman_mcp.server.tool_harness``).
 
 It submits ONE small toy job in
 ``~/DeepSeek-MCP/harness-workspace/crosscheck-live-test`` and writes
@@ -484,12 +484,12 @@ def _poll(client, run_id, first_payload, deadline, poll_seconds):
 def api_fallback(job_args):
     """Best-effort Python API path when stdio cannot start."""
     try:
-        from deepseek_mcp import server as server_mod
+        from crewforeman_mcp import server as server_mod
     except Exception as exc:  # pragma: no cover - environment dependent
         raise DriverError("Python API import failed: %s" % exc)
     tool = getattr(server_mod, "tool_harness", None)
     if not callable(tool):
-        raise DriverError("deepseek_mcp.server.tool_harness is unavailable")
+        raise DriverError("crewforeman_mcp.server.tool_harness is unavailable")
     args = dict(job_args)
     args["wait_seconds"] = max(30, min(300, int(args.get("wait_seconds") or 30)))
     text = tool(args)

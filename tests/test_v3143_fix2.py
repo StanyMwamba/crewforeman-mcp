@@ -13,14 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import admission, jobs
-from deepseek_mcp.admission import (
+from crewforeman_mcp import admission, jobs
+from crewforeman_mcp.admission import (
     AdmissionController,
     AdmissionStore,
     DependencyError,
     PRIORITY_RESUME,
 )
-from deepseek_mcp.config import load_config
+from crewforeman_mcp.config import load_config
 
 
 class _Cfg(SimpleNamespace):

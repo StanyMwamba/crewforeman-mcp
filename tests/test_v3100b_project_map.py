@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from deepseek_mcp import project_map
+from crewforeman_mcp import project_map
 
 MAP_BODY = "# Project map\n\n- the map body marker: BODY-MARKER-6A\n"
 

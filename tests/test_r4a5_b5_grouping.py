@@ -27,9 +27,9 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-import deepseek_mcp.harness as harness  # noqa: E402
+import crewforeman_mcp.harness as harness  # noqa: E402
 
-HARNESS_PATH = REPO / "deepseek_mcp" / "harness.py"
+HARNESS_PATH = REPO / "crewforeman_mcp" / "harness.py"
 HARNESS_SRC = HARNESS_PATH.read_text(encoding="utf-8")
 
 

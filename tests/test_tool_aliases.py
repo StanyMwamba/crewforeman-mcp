@@ -19,8 +19,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import server
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import server
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env
 
 NEW_NAMES = ("crewforeman", "crewforeman_status", "crewforeman_cancel",

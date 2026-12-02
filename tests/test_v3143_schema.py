@@ -13,7 +13,7 @@ import io
 import json
 import unittest
 
-from deepseek_mcp import server
+from crewforeman_mcp import server
 
 REQUIRED = {
     "mode": ["standard", "crosscheck"],

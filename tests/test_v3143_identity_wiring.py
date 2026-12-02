@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import git_identity
+from crewforeman_mcp import git_identity
 
 GIT = shutil.which("git")
 FOREIGN = "someone-else@example.net"
@@ -134,7 +134,7 @@ class ConnectorCommitIdentityTests(unittest.TestCase):
                              for v in violations), violations)
 
     def test_pipeline_no_longer_hardcodes_an_identity(self):
-        source = (Path(__file__).resolve().parent.parent / "deepseek_mcp"
+        source = (Path(__file__).resolve().parent.parent / "crewforeman_mcp"
                   / "pipeline.py").read_text(encoding="utf-8")
         self.assertNotIn("crewforeman@localhost", source)
         self.assertIn("commit_with_identity", source)

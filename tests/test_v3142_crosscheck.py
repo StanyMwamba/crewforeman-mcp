@@ -9,8 +9,8 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import crosscheck
-from deepseek_mcp.quality import build_harness_task
+from crewforeman_mcp import crosscheck
+from crewforeman_mcp.quality import build_harness_task
 
 
 def _part(ident, writes, deps=None, builder="crew-1", checker="crew-2",

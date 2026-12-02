@@ -29,7 +29,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import codex_worker
+from crewforeman_mcp import codex_worker
 from tests import codex_fakes
 
 

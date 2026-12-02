@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import platforms
+from crewforeman_mcp import platforms
 
 # Fixture homes are assembled at runtime so the privacy scanner sees no
 # literal operator-style /Users or /home path in test source.
@@ -214,7 +214,7 @@ class HelperCommandTests(unittest.TestCase):
 
 class SandboxAndPermissionsTests(unittest.TestCase):
     def test_sandbox_support(self):
-        from deepseek_mcp import safety
+        from crewforeman_mcp import safety
         with mock.patch.object(
                 safety, "sandbox_status",
                 return_value={"kind": "seatbelt", "enforcement": "enforced",

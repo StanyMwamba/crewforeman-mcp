@@ -25,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness as H
+from crewforeman_mcp import harness as H
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -53,7 +53,7 @@ class _Cfg(dict):
 
 def _spec(provider, model, vendor=""):
     try:
-        from deepseek_mcp.model_policy import ModelTarget
+        from crewforeman_mcp.model_policy import ModelTarget
         return ModelTarget(provider=provider, model=model,
                            vendor=vendor or provider,
                            base_url="", api="", api_key_env="")

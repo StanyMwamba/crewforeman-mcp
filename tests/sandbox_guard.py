@@ -8,7 +8,7 @@ suite itself runs inside an outer Harness/Seatbelt sandbox.
 
 import unittest
 
-from deepseek_mcp import safety
+from crewforeman_mcp import safety
 
 _UNSET = object()
 _CACHE = {"usable": _UNSET, "reason": ""}

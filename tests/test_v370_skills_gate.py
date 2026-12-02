@@ -3,8 +3,8 @@
 import copy
 import unittest
 
-from deepseek_mcp import skill_author
-from deepseek_mcp.skill_registry import SkillRegistry
+from crewforeman_mcp import skill_author
+from crewforeman_mcp.skill_registry import SkillRegistry
 from tests import v370_support as support
 
 

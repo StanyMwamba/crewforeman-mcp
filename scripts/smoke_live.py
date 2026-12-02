@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from deepseek_mcp import __version__ as package_version  # noqa: E402
-from deepseek_mcp import api, harness  # noqa: E402
-from deepseek_mcp.config import SERVER_VERSION, load_config  # noqa: E402
+from crewforeman_mcp import __version__ as package_version  # noqa: E402
+from crewforeman_mcp import api, harness  # noqa: E402
+from crewforeman_mcp.config import SERVER_VERSION, load_config  # noqa: E402
 
 PROMPT = "Reply with the single word OK."
 

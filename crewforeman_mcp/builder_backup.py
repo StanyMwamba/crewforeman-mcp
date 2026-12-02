@@ -1,13 +1,13 @@
 """Backup-builder configuration, switch gate and run-record helpers (3.12.0 R4).
 
 This module is deliberately free of harness imports (standard library plus the
-classified helpers in :mod:`deepseek_mcp.reviewer_backup`) so the switch table
+classified helpers in :mod:`crewforeman_mcp.reviewer_backup`) so the switch table
 can be unit-tested without a paid job.  The caller owns execution, admission
 and settlement; these helpers only answer "may we switch?", "what is the
 ceiling?" and "what goes in ``run['backup_builder']``?".
 
 Provider derivation is best-effort: an explicit ``backup_builder_provider``
-wins, then a future :mod:`deepseek_mcp.model_policy` target, then a small
+wins, then a future :mod:`crewforeman_mcp.model_policy` target, then a small
 model/prefix table.  When nothing matches the provider is ``"unknown"``; no
 network or catalog probe is made here.
 """
@@ -209,7 +209,7 @@ def probe_model(settings, cfg=None):
     A MiMo backup target pings the probe default (``mimo_probe_model``,
     else ``xiaomi/mimo-v2.6-flash``); every other vendor keeps its own
     model, which is the pre-existing preflight behavior.  Delegates to
-    :mod:`deepseek_mcp.reviewer_backup` so the vendor rule lives in one
+    :mod:`crewforeman_mcp.reviewer_backup` so the vendor rule lives in one
     place.
     """
     if _reviewer_backup is not None:

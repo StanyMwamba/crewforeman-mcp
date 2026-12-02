@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from deepseek_mcp import api, harness, reviewer_vendor, worker_env
+from crewforeman_mcp import api, harness, reviewer_vendor, worker_env
 
 
 class WorkerBoundaries(unittest.TestCase):
@@ -50,7 +50,7 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual((workspace / "original").read_text(), "original")
 
     def test_retry_release_preserves_sibling_reservation(self):
-        from deepseek_mcp.budget import CostLedger
+        from crewforeman_mcp.budget import CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -65,7 +65,7 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual(ledger.snapshot("job")["reserved"], 2)
 
     def test_builder_aggregate_does_not_bill_settled_retry_twice(self):
-        from deepseek_mcp.budget import CostLedger
+        from crewforeman_mcp.budget import CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -84,7 +84,7 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual(ledger.snapshot("job")["committed"], 3)
 
     def test_builder_actual_floor_limits_retry_admission(self):
-        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+        from crewforeman_mcp.budget import BudgetExceeded, CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -97,7 +97,7 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual(allowed["estimate"], 0.5)
 
     def test_daily_budget_retains_projected_builder_spend_for_other_jobs(self):
-        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+        from crewforeman_mcp.budget import BudgetExceeded, CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -109,7 +109,7 @@ class WorkerBoundaries(unittest.TestCase):
                 ledger.reserve("second", "builder", 2.5, daily_limit=10)
 
     def test_retry_refuses_when_daily_builder_reservation_is_missing(self):
-        from deepseek_mcp.budget import CostLedger, CostUnknown
+        from crewforeman_mcp.budget import CostLedger, CostUnknown
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -119,7 +119,7 @@ class WorkerBoundaries(unittest.TestCase):
             self.assertEqual(ledger.snapshot("job")["reserved"], 0)
 
     def test_daily_admission_deduplicates_saved_and_committed_cost(self):
-        from deepseek_mcp.budget import BudgetExceeded, CostLedger
+        from crewforeman_mcp.budget import BudgetExceeded, CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)
@@ -133,7 +133,7 @@ class WorkerBoundaries(unittest.TestCase):
                                saved_costs=saved_costs)
 
     def test_daily_reconciliation_keeps_overnight_phases_on_their_own_date(self):
-        from deepseek_mcp.budget import daily_reconciled_cost
+        from crewforeman_mcp.budget import daily_reconciled_cost
 
         rows = [
             {"run_id": "job", "date": "2099-04-01", "actual": 2, "cost_known": True},
@@ -147,7 +147,7 @@ class WorkerBoundaries(unittest.TestCase):
                          (0, 3, False))
 
     def test_committed_settlement_survives_snapshot_error(self):
-        from deepseek_mcp.budget import CostLedger
+        from crewforeman_mcp.budget import CostLedger
 
         with tempfile.TemporaryDirectory() as tmp:
             ledger = CostLedger(tmp)

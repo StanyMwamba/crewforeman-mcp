@@ -16,8 +16,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-from deepseek_mcp import muse_worker
-from deepseek_mcp.config import Config
+from crewforeman_mcp import muse_worker
+from crewforeman_mcp.config import Config
 
 try:
     from tests import muse_fakes as _muse_fakes

@@ -11,14 +11,14 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import builder_backup, reviewer_backup
-from deepseek_mcp.config import Config
-from deepseek_mcp.crosscheck import (
+from crewforeman_mcp import builder_backup, reviewer_backup
+from crewforeman_mcp.config import Config
+from crewforeman_mcp.crosscheck import (
     CrosscheckConfigError,
     CrosscheckCrewVendorConflict,
     select_crew_target,
 )
-from deepseek_mcp.model_policy import (
+from crewforeman_mcp.model_policy import (
     DEFAULT_MIMO_MODEL,
     DEFAULT_MIMO_PROBE_MODEL,
     DEFAULT_MODEL,
@@ -27,7 +27,7 @@ from deepseek_mcp.model_policy import (
     canonical_vendor as policy_canonical_vendor,
     resolve_target,
 )
-from deepseek_mcp.reviewer_vendor import (
+from crewforeman_mcp.reviewer_vendor import (
     ReviewerVendorConflict,
     assert_reviewer_eligible,
     canonical_vendor,
@@ -73,7 +73,7 @@ class CanonicalVendorTests(unittest.TestCase):
         self.assertEqual(policy_canonical_vendor("mimo"), MIMO_VENDOR)
 
     def test_provider_map_and_registry(self):
-        from deepseek_mcp import reviewer_vendor
+        from crewforeman_mcp import reviewer_vendor
         self.assertIn(MIMO_VENDOR, reviewer_vendor.VENDORS)
         self.assertEqual(reviewer_vendor._PROVIDERS[MIMO_VENDOR], "mimo")
 

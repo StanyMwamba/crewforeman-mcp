@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest import mock
 
-from deepseek_mcp import jobs
+from crewforeman_mcp import jobs
 
 
 class _Store:

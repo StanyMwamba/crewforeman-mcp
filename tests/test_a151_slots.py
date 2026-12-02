@@ -8,7 +8,7 @@ overlapping write sets still serialise.
 
 import unittest
 
-from deepseek_mcp import concurrency, writesets
+from crewforeman_mcp import concurrency, writesets
 
 
 def _record(run_id, vendor, workspace, write_set, confidence=0.9, **extra):

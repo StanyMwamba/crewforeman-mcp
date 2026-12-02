@@ -2,8 +2,8 @@
 
 import unittest
 
-from deepseek_mcp import events
-from deepseek_mcp.status import (FAILURE_STATUSES, STATUSES, STATUS_MEANING,
+from crewforeman_mcp import events
+from crewforeman_mcp.status import (FAILURE_STATUSES, STATUSES, STATUS_MEANING,
                                  final_status)
 
 

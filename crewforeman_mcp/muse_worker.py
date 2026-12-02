@@ -1,7 +1,7 @@
 """Muse Code worker adapter: run, parse, errors, sessions, ping.
 
 Drives the ``muse`` CLI (``muse exec --json``) as a CrewForeman worker.
-The public API mirrors :mod:`deepseek_mcp.mimo_worker`: ``is_muse_target``,
+The public API mirrors :mod:`crewforeman_mcp.mimo_worker`: ``is_muse_target``,
 ``build_argv``, ``parse_event``, ``classify_error``, ``execute``,
 ``MuseServer`` and ``ping``, plus ``read_muse_limit``/``get_concurrency``/
 ``note_limit_error`` for concurrency-limit detection.

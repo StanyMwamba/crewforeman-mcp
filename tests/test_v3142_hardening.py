@@ -2,8 +2,8 @@
 
 import unittest
 
-from deepseek_mcp import crosscheck
-from deepseek_mcp import harness
+from crewforeman_mcp import crosscheck
+from crewforeman_mcp import harness
 
 
 def _part(ident, builder="crew-1", checker="crew-2", status="built"):

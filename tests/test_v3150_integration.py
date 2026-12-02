@@ -15,9 +15,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import crosscheck as crosscheck_mod
-from deepseek_mcp import harness, model_policy
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import crosscheck as crosscheck_mod
+from crewforeman_mcp import harness, model_policy
+from crewforeman_mcp.config import load_config
 
 try:
     from tests import fakes, mimo_fakes
@@ -26,11 +26,11 @@ except ImportError:  # tests run as top-level modules
     import mimo_fakes
 
 try:
-    from deepseek_mcp import mimo_worker
+    from crewforeman_mcp import mimo_worker
 except Exception:  # W1 lands in parallel; the hook degrades to the dsh path.
     mimo_worker = None
 
-_MIMO_REASON = "deepseek_mcp.mimo_worker adapter is absent"
+_MIMO_REASON = "crewforeman_mcp.mimo_worker adapter is absent"
 
 # mimo_fakes "ok" mode replays tests/fixtures/mimo/mimo-0.1.17-run-events.jsonl
 # verbatim: two step_finish parts (input 19925+1354, cache read 10240+31872,

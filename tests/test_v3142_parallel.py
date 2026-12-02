@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import admission, jobs, pipeline, writesets
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import admission, jobs, pipeline, writesets
+from crewforeman_mcp.config import load_config
 
 
 def _record(workspace, write_set, confidence, eligible=True, run_id="r1"):

@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness
-from deepseek_mcp.config import DEFAULTS, load_config
+from crewforeman_mcp import harness
+from crewforeman_mcp.config import DEFAULTS, load_config
 
 
 class StateRootSessionAccountingTests(unittest.TestCase):

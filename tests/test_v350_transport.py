@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from deepseek_mcp import transport  # noqa: E402
+from crewforeman_mcp import transport  # noqa: E402
 from tests.fakes import write_fake_script
 
 
@@ -313,8 +313,8 @@ class TransportTests(unittest.TestCase):
 
 class HarnessSdkWiringTests(unittest.TestCase):
     def test_os_sandbox_wraps_sdk_child_and_forwards_cancel(self):
-        from deepseek_mcp import harness
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import harness
+        from crewforeman_mcp.config import load_config
 
         captured = {}
 

@@ -12,7 +12,7 @@ calls.
 import tempfile
 import unittest
 
-from deepseek_mcp import admission, budget, concurrency, spend
+from crewforeman_mcp import admission, budget, concurrency, spend
 
 # Live-bug reference numbers from the MiMo jobs.
 REAL_FLASH_COST = 0.0014

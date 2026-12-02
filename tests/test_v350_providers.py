@@ -8,7 +8,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from deepseek_mcp.providers import (  # noqa: E402
+from crewforeman_mcp.providers import (  # noqa: E402
     ProviderError, complete, consult, load_providers, resolve_key,
 )
 

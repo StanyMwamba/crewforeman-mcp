@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1] / "repo"
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from deepseek_mcp import events, jobs, server, tasks  # noqa: E402
+from crewforeman_mcp import events, jobs, server, tasks  # noqa: E402
 
 STILL_RUNNING = (
     "[Job %s started in the background. Poll deepseek_job_status "
@@ -258,7 +258,7 @@ class TaskBridgeTests(unittest.TestCase):
         self.assertEqual(task["question"], "Ship it?")
         # An answer starts the next attempt: admitted clears the question,
         # then a terminal result completes the task.
-        from deepseek_mcp import events
+        from crewforeman_mcp import events
         log = events.EventLog(Path(self.cfg.state_dir) / "work" / work_id)
         log.append("admitted", {"run_id": "job-attention-2"})
         log.append("result", {"status": "ok", "run_id": "job-attention-2"})

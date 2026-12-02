@@ -1,6 +1,6 @@
 """W2-C: execute-level integration tests for the LANDED codex worker.
 
-Drives the real ``deepseek_mcp.codex_worker`` module against the
+Drives the real ``crewforeman_mcp.codex_worker`` module against the
 ``tests.codex_fakes`` fake ``codex`` CLI: argv shape, JSONL events ->
 usage tokens + score + defects + fixes, subscription cost + real header
 path, login-error mapping, cancel tree-kill, session fallback, ping.
@@ -13,7 +13,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import codex_worker
+from crewforeman_mcp import codex_worker
 from tests import codex_fakes
 
 
@@ -196,7 +196,7 @@ class CodexWorkerIntegration(unittest.TestCase):
         self.assertTrue(res["cost_known"])
         self.assertEqual(res["usage"]["cost_source"], "subscription")
         self.assertEqual(res["usage"]["estimated_cost_usd"], "subscription")
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         header = harness._result_cost_header(res)
         self.assertIn("cost: subscription", header)
         import inspect

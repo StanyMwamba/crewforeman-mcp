@@ -643,7 +643,7 @@ def spawn_restart_helper(args, popen=None):
         str(opts.get("status_path") or _default_status_path())))
 
     command = [
-        sys.executable, "-m", "deepseek_mcp.restart_helper",
+        sys.executable, "-m", "crewforeman_mcp.restart_helper",
         "--app-name", name,
         "--system", family,
         "--attempts", str(attempts),

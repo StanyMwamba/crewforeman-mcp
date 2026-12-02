@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp.harness import (
+from crewforeman_mcp.harness import (
     VendorProcessRegistry,
     _record_transport,
     _result_cost_header,
@@ -205,9 +205,9 @@ class TestVendorLifecycle(unittest.TestCase):
         p0, p1 = _FakeProc(100), _FakeProc(200)
         reg.register("w0", "mimo", 2, proc=p0)
         reg.register("w1", "dsh", 2, proc=p1)
-        with mock.patch("deepseek_mcp.harness.platforms.descendant_pids", return_value=[]), \
-                mock.patch("deepseek_mcp.harness.platforms.kill_tree"), \
-                mock.patch("deepseek_mcp.harness.platforms.terminate_tree"):
+        with mock.patch("crewforeman_mcp.harness.platforms.descendant_pids", return_value=[]), \
+                mock.patch("crewforeman_mcp.harness.platforms.kill_tree"), \
+                mock.patch("crewforeman_mcp.harness.platforms.terminate_tree"):
             cancelled = reg.cancel_all()
         self.assertEqual(set(cancelled), {"w0", "w1"})
         self.assertTrue(p0.terminated and p1.terminated)
@@ -217,9 +217,9 @@ class TestVendorLifecycle(unittest.TestCase):
         reg.register("late", "mimo", 1)
         reg.cancel_all()
         proc = _FakeProc(101)
-        with mock.patch("deepseek_mcp.harness.platforms.descendant_pids", return_value=[]), \
-                mock.patch("deepseek_mcp.harness.platforms.kill_tree"), \
-                mock.patch("deepseek_mcp.harness.platforms.terminate_tree"):
+        with mock.patch("crewforeman_mcp.harness.platforms.descendant_pids", return_value=[]), \
+                mock.patch("crewforeman_mcp.harness.platforms.kill_tree"), \
+                mock.patch("crewforeman_mcp.harness.platforms.terminate_tree"):
             self.assertFalse(reg.attach_proc("late", proc))
         self.assertTrue(proc.terminated)
 
@@ -278,7 +278,7 @@ def _w2_extract_slices(task_text):
 
 class TestMixedDispatch(unittest.TestCase):
     def test_fans_out_both_vendors_concurrently_on_disjoint_slices(self):
-        from deepseek_mcp import harness as H
+        from crewforeman_mcp import harness as H
         calls, lock = [], threading.Lock()
         state = {"active": 0, "max_active": 0}
 
@@ -307,7 +307,7 @@ class TestMixedDispatch(unittest.TestCase):
         with mock.patch.object(H, "_quota_probe_targets",
                                return_value=None), \
                 mock.patch.object(H, "_execute_once", fake_execute), \
-                mock.patch("deepseek_mcp.config.vendor_agent_limits",
+                mock.patch("crewforeman_mcp.config.vendor_agent_limits",
                            lambda cfg: dict(limits)):
             workers = H.parse_workers({"workers": [
                 {"provider": "mimo", "agents": 8},
@@ -339,7 +339,7 @@ class TestMixedDispatch(unittest.TestCase):
         self.assertEqual(ra["w0"]["session_id"], "sess-mimo")
 
     def test_one_vendor_failure_keeps_survivor_and_records_error(self):
-        from deepseek_mcp import harness as H
+        from crewforeman_mcp import harness as H
 
         def fake_execute(cfg, workspace, task, **kw):
             if kw.get("transport_name") == "mimo":
@@ -375,7 +375,7 @@ class TestMixedDispatch(unittest.TestCase):
         self.assertNotEqual(st["w1"]["status"], "failed")
 
     def test_cancel_all_stops_both_workers(self):
-        from deepseek_mcp import harness as H
+        from crewforeman_mcp import harness as H
         orig = H.VendorProcessRegistry.cancel_all
         spy_calls = []
 

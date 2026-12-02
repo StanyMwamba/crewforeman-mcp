@@ -29,8 +29,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness as H
-from deepseek_mcp import mimo_worker
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import mimo_worker
 from tests.fakes import write_fake_script
 
 

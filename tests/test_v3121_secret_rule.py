@@ -5,7 +5,7 @@ import time
 import types
 import unittest
 
-from deepseek_mcp import gate, path_scope
+from crewforeman_mcp import gate, path_scope
 
 # Fake key material is assembled at runtime so this file never contains a
 # contiguous credential-shaped literal for the tree scan to flag.

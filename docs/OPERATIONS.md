@@ -1,13 +1,13 @@
 # Operations: configuration, safety, budgets, traces and retention (v3.15.0)
 
 This page is the detailed reference behind the short README. Everything here
-is implemented by `deepseek_mcp/` and exercised by the test suite with fakes;
+is implemented by `crewforeman_mcp/` and exercised by the test suite with fakes;
 no live paid API or real Harness process is needed.
 
 ## Builder practices (3.9.5)
 
 Every builder and revision prompt carries a fixed `builder-practices` block
-(v1.0, at most 350 words) assembled by `deepseek_mcp/builder_practices.py`.
+(v1.0, at most 350 words) assembled by `crewforeman_mcp/builder_practices.py`.
 Implementation work receives the full **code** variant; documentation and
 research work receives a lighter variant. The block is independent of skill
 detection and applies to every build. The text is versioned, so a change in
@@ -148,7 +148,7 @@ selected by an explicit idempotency key, and the attempt history stays auditable
 ### Admission control (P3-1)
 
 `harness_deepseek` and `resume_deepseek` jobs pass through
-`deepseek_mcp/admission.py`. `ask_deepseek`, `consult_deepseek` and
+`crewforeman_mcp/admission.py`. `ask_deepseek`, `consult_deepseek` and
 `swarm_deepseek` keep their pre-P3 direct-start behaviour, so the Harness cap
 never queues unrelated tools. The operator cap is `max_harness_jobs` (default
 **4**, `DSH_MAX_HARNESS_JOBS`); `0` means unlimited. A positive value is clamped to the Harness child capacity detected
@@ -561,7 +561,7 @@ patches; set `pipeline_enabled=false` to stop new starts.
 ## Loop guard (3.14.2)
 
 Builder and finisher phases feed raw Harness events and the workspace digest
-to a deterministic detector (`deepseek_mcp/loop_guard.py`). It counts four
+to a deterministic detector (`crewforeman_mcp/loop_guard.py`). It counts four
 signals: repeated failing command plus error, edit ping-pong on the same
 file/hunk, tool calls with no workspace change, and repeated test-failure
 signatures. Thresholds are `loop_guard_repeat_command`,
@@ -803,7 +803,7 @@ are refused before any DSH process starts.
 
 ## Retry and component health (P2-2)
 
-`deepseek_mcp/health.py` classifies failures as `rate_limit`, `network`,
+`crewforeman_mcp/health.py` classifies failures as `rate_limit`, `network`,
 `provider_5xx`, `auth`, `no_balance`, `budget`, `deadline`, `stall`, `prepare`,
 `reviewer`, `cancelled` or `unknown`, and parses `Retry-After` seconds or HTTP
 dates. Retry attempts are phase-specific: builder 2, reviewer 2, revision 1,
@@ -829,7 +829,7 @@ disables the gate but keeps recording.
 
 ## Cost reservations (P2-3)
 
-`CostLedger` (in `deepseek_mcp/budget.py`) reserves a conservative estimate
+`CostLedger` (in `crewforeman_mcp/budget.py`) reserves a conservative estimate
 before each paid phase and settles the actual cost from session logs after it.
 Admission checks `committed + reserved + estimate` against
 `job_max_cost_usd` and, when set, against `daily_limit_usd` including active
@@ -1074,7 +1074,7 @@ Example using `SimpleNamespace`:
 
 ```python
 from types import SimpleNamespace
-from deepseek_mcp.retention import cleanup
+from crewforeman_mcp.retention import cleanup
 
 cfg = SimpleNamespace(
     retention_days=14,
@@ -1130,7 +1130,7 @@ process working directory implicitly. On Windows it is a no-op and returns
 `(0, 0)`; ACLs must be managed with `icacls` or equivalent instead.
 
 ```python
-from deepseek_mcp.retention import secure_tree
+from crewforeman_mcp.retention import secure_tree
 secure_tree("/srv/deepseek-harness/state")
 ```
 
@@ -1253,7 +1253,7 @@ and 2 detached-caffeinate handle tests). Final stdlib-discovered total:
 All new keys are additive; empty values reproduce 3.11.0. Configuration
 precedence remains defaults < config file < environment < per-job tool
 argument. This table is the operator-facing summary of the registry in
-`deepseek_mcp/config.py`.
+`crewforeman_mcp/config.py`.
 
 | Key | Default | Meaning |
 |---|---:|---|
@@ -1454,7 +1454,7 @@ connector's default identity is blocked on that remote. No personal address
 is built in anywhere.
 
 ```bash
-python -m deepseek_mcp.git_identity --repo . --base origin/main --head HEAD \
+python -m crewforeman_mcp.git_identity --repo . --base origin/main --head HEAD \
     --remote origin        # exit 1 blocks the push
 ```
 

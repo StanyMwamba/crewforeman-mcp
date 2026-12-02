@@ -1,4 +1,4 @@
-"""Tests for :mod:`deepseek_mcp.mimo_worker`.
+"""Tests for :mod:`crewforeman_mcp.mimo_worker`.
 
 Fake ``mimo`` binaries only (recorded JSONL streams) -- never the real mimo,
 never the network beyond 127.0.0.1.  Python 3.9-compatible, stdlib unittest,
@@ -25,8 +25,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from deepseek_mcp import mimo_worker
-from deepseek_mcp import mimo_permissions
+from crewforeman_mcp import mimo_worker
+from crewforeman_mcp import mimo_permissions
 
 try:
     from tests import fakes as _fakes

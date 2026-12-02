@@ -28,10 +28,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import config as C
-from deepseek_mcp import harness as H
-from deepseek_mcp import health as health_mod
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import config as C
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import health as health_mod
+from crewforeman_mcp.config import load_config
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -52,7 +52,7 @@ class _Cfg(dict):
 
 
 def _muse_target(cfg, model="muse-spark-1.3"):
-    from deepseek_mcp.model_policy import ModelTarget
+    from crewforeman_mcp.model_policy import ModelTarget
     return ModelTarget(provider="muse", model=model,
                        vendor="Meta (Muse Code)", base_url="",
                        api="openai-chat", api_key_env="",
@@ -60,7 +60,7 @@ def _muse_target(cfg, model="muse-spark-1.3"):
 
 
 def _mimo_target(cfg):
-    from deepseek_mcp import model_policy
+    from crewforeman_mcp import model_policy
     base = dict(cfg)
     base.setdefault("mimo_default_model", "xiaomi/mimo-v2.6-pro")
     return model_policy.build_mimo_target(_Cfg(base))

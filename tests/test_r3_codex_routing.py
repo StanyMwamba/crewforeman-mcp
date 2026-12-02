@@ -4,7 +4,7 @@ Pure standard-library unit tests: config defaults + env map, builtin codex
 provider resolution (no providers[] entry, no key), builder_provider codex
 validity, and harness dispatch of reviewer codex targets to the Codex adapter.
 
-The real ``deepseek_mcp/codex_worker.py`` lands in a sibling slice (W1-C/W2-C),
+The real ``crewforeman_mcp/codex_worker.py`` lands in a sibling slice (W1-C/W2-C),
 so these tests patch ``harness._codex_module`` with a stub adapter implementing
 the agreed worker contract (``is_codex_target``/``execute`` with a ``codex_bin``
 kwarg, reviewer role meaning read-only).  The stub launches a fake ``codex``
@@ -21,9 +21,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import config as config_mod
-from deepseek_mcp import harness, model_policy
-from deepseek_mcp.model_policy import BuilderModelError, resolve_target
+from crewforeman_mcp import config as config_mod
+from crewforeman_mcp import harness, model_policy
+from crewforeman_mcp.model_policy import BuilderModelError, resolve_target
 from tests.fakes import write_fake_script
 
 CODEX_VENDOR = "OpenAI (Codex)"
@@ -238,7 +238,7 @@ class CodexDispatchTests(unittest.TestCase):
         self.assertIsNone(harness._preflight_probe_spec({}, spec))
 
     def test_canonical_vendor_codex(self):
-        from deepseek_mcp.reviewer_vendor import canonical_vendor
+        from crewforeman_mcp.reviewer_vendor import canonical_vendor
         self.assertEqual(canonical_vendor("codex"), CODEX_VENDOR)
         self.assertEqual(canonical_vendor("gpt-5.1-codex"), CODEX_VENDOR)
         self.assertEqual(canonical_vendor("CODEX"), CODEX_VENDOR)
@@ -308,7 +308,7 @@ class ReviewerVendorCrossTests(unittest.TestCase):
     """Cross-vendor gate: codex reviewer vs dsh/mimo/muse builders."""
 
     def test_codex_cross_vendor_satisfied(self):
-        from deepseek_mcp import reviewer_vendor
+        from crewforeman_mcp import reviewer_vendor
         candidate = {"vendor": CODEX_VENDOR, "model": CODEX_MODEL}
         for builder in ("DeepSeek", "Xiaomi (MiMo)", "Anthropic",
                         "Meta (Muse Code)"):
@@ -318,7 +318,7 @@ class ReviewerVendorCrossTests(unittest.TestCase):
                         candidate, [builder]))
 
     def test_codex_same_vendor_rejected(self):
-        from deepseek_mcp import reviewer_vendor
+        from crewforeman_mcp import reviewer_vendor
         candidate = {"vendor": CODEX_VENDOR, "model": CODEX_MODEL}
         for builder in (CODEX_VENDOR, "OpenAI"):
             with self.subTest(builder=builder), self.assertRaises(
@@ -326,7 +326,7 @@ class ReviewerVendorCrossTests(unittest.TestCase):
                 reviewer_vendor.assert_reviewer_eligible(candidate, [builder])
 
     def test_review_header_renders_codex(self):
-        from deepseek_mcp import reviewer_vendor
+        from crewforeman_mcp import reviewer_vendor
         header = reviewer_vendor.review_header(
             {"vendor": CODEX_VENDOR, "model": CODEX_MODEL})
         self.assertEqual(

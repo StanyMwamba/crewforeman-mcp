@@ -24,7 +24,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import codex_worker
+from crewforeman_mcp import codex_worker
 from tests import codex_fakes
 
 # Synthetic workspace path: never exists, never inside a git checkout

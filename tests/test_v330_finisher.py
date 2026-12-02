@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp import quality
+from crewforeman_mcp import quality
 
 
 BRIEF = ("Create a one-page A5 flyer for 'Le Petit Four' with exactly these facts: "

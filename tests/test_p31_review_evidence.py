@@ -6,8 +6,8 @@ import tempfile
 import textwrap
 import unittest
 
-from deepseek_mcp import quality
-from deepseek_mcp import review_context as rc
+from crewforeman_mcp import quality
+from crewforeman_mcp import review_context as rc
 
 
 class _WorkspaceCase(unittest.TestCase):
@@ -157,14 +157,14 @@ class DiffFocusTests(_WorkspaceCase):
         baseline = rc.capture_baseline(workspace, os.path.join(workspace, ".base"))
         self.write(workspace, "P31.patch", "x" * 50000 + "\n")
         self.write(workspace, "IMPLEMENTATION.md", "docs\n" * 2000)
-        self.write(workspace, "repo/deepseek_mcp/admission.py",
+        self.write(workspace, "repo/crewforeman_mcp/admission.py",
                    "def fixed_guard():\n    return True\n")
         self.write(workspace, "repo/tests/test_guard.py",
                    "def test_guard():\n    assert True\n")
         diff = rc.diff_context(
             workspace, baseline, max_chars=8000, max_files=10,
-            focus_paths=["repo/deepseek_mcp/admission.py"])
-        self.assertEqual(diff["files"][0], "repo/deepseek_mcp/admission.py")
+            focus_paths=["repo/crewforeman_mcp/admission.py"])
+        self.assertEqual(diff["files"][0], "repo/crewforeman_mcp/admission.py")
         self.assertIn("fixed_guard", diff["text"])
         # The generated patch must not consume the whole budget before source.
         self.assertNotEqual(diff["files"][0], "P31.patch")

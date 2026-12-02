@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import build_backend  # noqa: E402
-from deepseek_mcp import config  # noqa: E402
+from crewforeman_mcp import config  # noqa: E402
 
 VERSION = config.SERVER_VERSION
 DIST_INFO = "crewforeman_mcp-%s.dist-info" % VERSION
@@ -46,8 +46,8 @@ class PackagingTests(unittest.TestCase):
             self.assertIn(DIST_INFO + "/WHEEL", names)
             self.assertIn(DIST_INFO + "/entry_points.txt", names)
             self.assertIn(DIST_INFO + "/LICENSE", names)
-            self.assertIn("deepseek_mcp/__init__.py", names)
-            self.assertIn("deepseek_mcp/server.py", names)
+            self.assertIn("crewforeman_mcp/__init__.py", names)
+            self.assertIn("crewforeman_mcp/server.py", names)
 
             metadata = contents[DIST_INFO + "/METADATA"].decode("utf-8")
             self.assertIn("Metadata-Version: 2.1", metadata)
@@ -65,15 +65,15 @@ class PackagingTests(unittest.TestCase):
             ].decode("utf-8")
             self.assertIn("[console_scripts]", entry_points)
             self.assertIn(
-                "crewforeman-mcp = deepseek_mcp.server:main",
+                "crewforeman-mcp = crewforeman_mcp.server:main",
                 entry_points,
             )
             self.assertIn(
-                "deepseek-harness-mcp = deepseek_mcp.server:main",
+                "deepseek-harness-mcp = crewforeman_mcp.server:main",
                 entry_points,
             )
             self.assertIn(
-                "deepseek-mcp = deepseek_mcp.server:main", entry_points
+                "deepseek-mcp = crewforeman_mcp.server:main", entry_points
             )
 
             data_prefix = (
@@ -132,7 +132,7 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(any(item.endswith("/setup.cfg") for item in names))
         self.assertTrue(
             any(
-                "/deepseek_mcp/" in item and item.endswith(".py")
+                "/crewforeman_mcp/" in item and item.endswith(".py")
                 for item in names
             )
         )

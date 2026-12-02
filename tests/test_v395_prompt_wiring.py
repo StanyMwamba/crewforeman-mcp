@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp import builder_practices, quality
+from crewforeman_mcp import builder_practices, quality
 
 CODE_PHRASES = (
     "## Builder practices",

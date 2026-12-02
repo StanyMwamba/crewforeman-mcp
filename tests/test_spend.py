@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import server, spend, store
-from deepseek_mcp.config import load_config
-from deepseek_mcp.store import save_run
+from crewforeman_mcp import server, spend, store
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.store import save_run
 from tests.fakes import FakeDeepSeekServer, base_env
 
 

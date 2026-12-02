@@ -29,7 +29,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness as H
+from crewforeman_mcp import harness as H
 
 
 class _Cfg(dict):
@@ -722,7 +722,7 @@ class TestVerifyMergePublicEntry(unittest.TestCase):
             from mimo_fakes import base_env as mimo_base_env
             from mimo_fakes import write_fake_mimo
         from unittest import mock as _mock
-        from deepseek_mcp.config import load_config as _load
+        from crewforeman_mcp.config import load_config as _load
         self._mock = _mock
         self.root = Path(tempfile.mkdtemp(prefix="r4a5-verify-pub-"))
         self.addCleanup(shutil.rmtree, self.root, True)

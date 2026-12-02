@@ -237,7 +237,7 @@ def backup_candidate(cfg):
     """Return the 3.11 backup reviewer as a normalized 3.12 candidate.
 
     ``None`` when no backup binary is configured.  Vendor inference is
-    delegated to :mod:`deepseek_mcp.reviewer_vendor`; the legacy bin only
+    delegated to :mod:`crewforeman_mcp.reviewer_vendor`; the legacy bin only
     becomes a candidate, never an automatic launch.
     """
     settings = configured(cfg)

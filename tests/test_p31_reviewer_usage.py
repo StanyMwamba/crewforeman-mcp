@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import api, config, harness
+from crewforeman_mcp import api, config, harness
 
 MODEL = "kimi-k3.1-pro"
 INPUT = 1000

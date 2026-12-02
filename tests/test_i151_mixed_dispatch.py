@@ -35,7 +35,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness as H
+from crewforeman_mcp import harness as H
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -128,7 +128,7 @@ def _model_flag_value(argv):
 def _builder_model_spec():
     """The builder ``model_spec`` ``run_harness`` passes today (deepseek)."""
     try:
-        from deepseek_mcp.model_policy import ModelTarget
+        from crewforeman_mcp.model_policy import ModelTarget
         return ModelTarget(provider="deepseek", model="deepseek-flash",
                            vendor="deepseek", base_url="", api="",
                            api_key_env="")

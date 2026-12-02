@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from deepseek_mcp import sandbox_linux as sl
+from crewforeman_mcp import sandbox_linux as sl
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IS_LINUX = sys.platform.startswith("linux")
@@ -82,7 +82,7 @@ class LandlockBoundaryTests(unittest.TestCase):
         command = [
             sys.executable,
             "-m",
-            "deepseek_mcp.sandbox_linux",
+            "crewforeman_mcp.sandbox_linux",
             "--policy",
             json.dumps(self.policy),
             "--",
@@ -167,7 +167,7 @@ def _sha(path):
 
 def run_boundary(tc):
     """Real Landlock boundary used by tests.test_sandbox_boundary."""
-    from deepseek_mcp import safety
+    from crewforeman_mcp import safety
     if not IS_LINUX:
         tc.skipTest("Linux Landlock boundary requires Linux")
     if not _PROBE or not _PROBE.get("ok"):

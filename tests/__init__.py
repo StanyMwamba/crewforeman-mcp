@@ -50,13 +50,13 @@ os.environ.setdefault("DSH_OS_SANDBOX", "0")
 # exits, so the wait only adds wall clock time; the connector's deterministic
 # gate gives the whole suite a 900 s budget.  Compress the wait for tests
 # only: the product default stays 1.0 s and the in-flight logic is untouched.
-from deepseek_mcp import harness as _harness  # noqa: E402
+from crewforeman_mcp import harness as _harness  # noqa: E402
 
 _harness.REVIEWER_ACTIVITY_SETTLE_SECONDS = 0.01
 
 # Fake CLIs use environment variables as their test-control channel.
 # Forward only the selected fake's controls, never another worker's.
-from deepseek_mcp import worker_env as _worker_env
+from crewforeman_mcp import worker_env as _worker_env
 
 _native_child_env = _worker_env.child_env
 
@@ -76,7 +76,7 @@ _worker_env.child_env = _fake_child_env
 # alone spent 20-30 s asleep and pushed the 2205-test suite into the
 # deterministic gate's timeout.  ``RetryPolicy.delay`` (the policy value) is
 # untouched and still asserted by tests/test_p2_health.py.
-from deepseek_mcp import health as _health  # noqa: E402
+from crewforeman_mcp import health as _health  # noqa: E402
 
 _RETRY_SLEEP_ORIGINAL = _health.RetryPolicy.sleep
 

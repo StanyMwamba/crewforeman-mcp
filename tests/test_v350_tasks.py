@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from deepseek_mcp.tasks import (  # noqa: E402
+from crewforeman_mcp.tasks import (  # noqa: E402
     STATUSES,
     ProgressEmitter,
     TaskStore,

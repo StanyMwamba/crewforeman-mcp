@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import pipeline, project_map
+from crewforeman_mcp import pipeline, project_map
 
 
 class CanonicalWorkspaceTest(unittest.TestCase):

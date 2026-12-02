@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import config, harness
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import config, harness
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_dsh
 
 

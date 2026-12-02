@@ -14,8 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import server
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import server
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env
 
 HEADER_RE = re.compile(
@@ -140,7 +140,7 @@ class ResultHeaderTests(unittest.TestCase):
     # by every other test in this file.
 
 
-from deepseek_mcp import harness, jobs
+from crewforeman_mcp import harness, jobs
 
 
 def _w2_make_run(provider, model, **extra):

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import pipeline
+from crewforeman_mcp import pipeline
 
 
 def _run(cmd, cwd):

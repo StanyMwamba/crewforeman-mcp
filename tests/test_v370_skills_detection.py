@@ -2,8 +2,8 @@
 
 import unittest
 
-from deepseek_mcp import skills
-from deepseek_mcp.skill_registry import SkillRegistry
+from crewforeman_mcp import skills
+from crewforeman_mcp.skill_registry import SkillRegistry
 from tests import v370_support as support
 
 VECTORS = [
@@ -128,7 +128,7 @@ class DetectionTests(unittest.TestCase):
 
     def test_off_mode_uses_only_the_five_seeds(self):
         self.env["DSH_AUTO_SKILLS"] = "off"
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         cfg = load_config(config_path=self.root / "config.json", env=self.env)
         self.assertEqual(skills.detect_skill("make a poster", cfg), "poster")
         self.assertEqual(skills.list_skills(cfg)[0]["status"], "seed")

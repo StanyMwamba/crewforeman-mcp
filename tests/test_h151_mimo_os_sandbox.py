@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import config, mimo_worker, safety  # noqa: E402
+from crewforeman_mcp import config, mimo_worker, safety  # noqa: E402
 
 # A sandbox_status-shaped object for hosts where no boundary can be enforced.
 UNAVAILABLE_STATUS = {
@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
             return list(cmd), {"wrapped": False, "kind": "none",
                                "enforcement": "none", "reason": "recorded"}
 
-        with mock.patch("deepseek_mcp.safety.wrap_command",
+        with mock.patch("crewforeman_mcp.safety.wrap_command",
                         side_effect=_record):
             result = mimo_worker.execute(
                 cfg, workspace, "do the thing", model="mimo-pro", timeout=20)
@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
         launcher = self._launcher()
         workspace = tempfile.mkdtemp(prefix="h151-ws-")
         cfg = {"mimo_bin": str(launcher), "mimo_os_sandbox": "require"}
-        with mock.patch("deepseek_mcp.safety.sandbox_status",
+        with mock.patch("crewforeman_mcp.safety.sandbox_status",
                         return_value=dict(UNAVAILABLE_STATUS)):
             result = mimo_worker.execute(
                 cfg, workspace, "do the thing", model="mimo-pro", timeout=20)
@@ -159,9 +159,9 @@ int main(int argc, char **argv) {
             calls.append(cmd)
             return real_wrap(cmd, *args, **kwargs)
 
-        with mock.patch("deepseek_mcp.safety.sandbox_status",
+        with mock.patch("crewforeman_mcp.safety.sandbox_status",
                         return_value=dict(UNAVAILABLE_STATUS)), \
-                mock.patch("deepseek_mcp.safety.wrap_command",
+                mock.patch("crewforeman_mcp.safety.wrap_command",
                            side_effect=_record):
             result = mimo_worker.execute(
                 cfg, workspace, "do the thing", model="mimo-pro", timeout=20)
@@ -186,7 +186,7 @@ int main(int argc, char **argv) {
         argv, meta = safety.wrap_command(["dsh", "run"], policy, workspace)
         self.assertFalse(meta["wrapped"])
         self.assertEqual(argv[0], "dsh")
-        with mock.patch("deepseek_mcp.safety.sandbox_status",
+        with mock.patch("crewforeman_mcp.safety.sandbox_status",
                         return_value=dict(UNAVAILABLE_STATUS)):
             strict = safety.sandbox_policy({"os_sandbox": "require"})
         self.assertTrue(strict["blocked"])

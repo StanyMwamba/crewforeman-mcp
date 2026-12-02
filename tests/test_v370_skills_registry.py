@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import skills
-from deepseek_mcp.skill_registry import (MAX_INDEX_BYTES, RegistryError,
+from crewforeman_mcp import skills
+from crewforeman_mcp.skill_registry import (MAX_INDEX_BYTES, RegistryError,
                                          SkillRegistry, safe_skill_path,
                                          split_front_matter, validate_key)
 from tests import v370_support as support
@@ -151,7 +151,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_off_mode_listing_does_not_create_a_registry(self):
         self.env["DSH_AUTO_SKILLS"] = "off"
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         cfg = load_config(config_path=self.root / "config.json", env=self.env)
         rows = skills.list_skills(cfg)
         self.assertEqual(len(rows), 5)

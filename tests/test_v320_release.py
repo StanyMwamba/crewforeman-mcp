@@ -12,8 +12,8 @@ import re
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import __version__, config, quality, server
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import __version__, config, quality, server
+from crewforeman_mcp.config import load_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_EXAMPLE = REPO_ROOT / "config.example.json"

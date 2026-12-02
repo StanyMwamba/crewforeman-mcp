@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import builder_practices as bp
-from deepseek_mcp.config import SERVER_VERSION, load_config
+from crewforeman_mcp import builder_practices as bp
+from crewforeman_mcp.config import SERVER_VERSION, load_config
 
 REQUIRED_CODE = [
     "acceptance criteria",

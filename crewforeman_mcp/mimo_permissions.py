@@ -15,7 +15,7 @@ This module renders that map from CrewForeman's sandbox presets so a run is
 sandboxed by construction and never needs ``--dangerously-skip-permissions``.
 
 Presets (``PRESETS``), with the same alias normalization as
-``deepseek_mcp.safety.normalize_sandbox``:
+``crewforeman_mcp.safety.normalize_sandbox``:
 
 * ``read-only`` -- inspection only.  ``edit`` is explicitly denied and ``bash``
   only allows a non-mutating allowlist (``ls*``, ``cat*``, ``git log*``, ...)
@@ -57,7 +57,7 @@ SCHEMA_URL = "https://mimo.xiaomi.com/mimocode/config.json"
 CONFIG_NAME = "mimocode.jsonc"
 SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
 
-# Mirrors deepseek_mcp.safety._ALIASES so the two modules never disagree.
+# Mirrors crewforeman_mcp.safety._ALIASES so the two modules never disagree.
 _ALIASES = {
     "read-only": "read-only",
     "readonly": "read-only",

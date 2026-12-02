@@ -10,7 +10,7 @@ import re
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import __version__, config, observability
+from crewforeman_mcp import __version__, config, observability
 
 REPO = Path(__file__).resolve().parents[1]
 README = REPO / "README.md"

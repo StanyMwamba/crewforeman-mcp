@@ -4,7 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import skill_auto
+from crewforeman_mcp import skill_auto
 from tests import v370_support as support
 
 

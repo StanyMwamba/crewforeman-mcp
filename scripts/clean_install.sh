@@ -41,7 +41,7 @@ echo "== offline pip install . =="
 "$V/venv/bin/python" -m pip install --no-cache-dir "$HERE"
 
 echo "== installed version =="
-"$V/venv/bin/python" -c 'import deepseek_mcp; print("deepseek_mcp", deepseek_mcp.__version__)'
+"$V/venv/bin/python" -c 'import crewforeman_mcp; print("crewforeman_mcp", crewforeman_mcp.__version__)'
 
 echo "== console scripts =="
 "$V/venv/bin/crewforeman-mcp" --help
@@ -51,7 +51,7 @@ echo "== console scripts =="
 
 echo "== full suite against the installed copy =="
 # Run the import from $V, not from the caller's dev tree.  With cwd=dev, the
-# empty sys.path[0] makes ``import deepseek_mcp`` resolve to the *source* tree,
+# empty sys.path[0] makes ``import crewforeman_mcp`` resolve to the *source* tree,
 # so the "installed copy" proof would silently test the working tree instead of
 # the wheel that pip just installed.  The assertion below makes that impossible.
 (cd "$V" && "$V/venv/bin/python" - "$V/check" <<'PY'
@@ -59,17 +59,17 @@ import pathlib
 import shutil
 import sys
 
-import deepseek_mcp
+import crewforeman_mcp
 
 destination = pathlib.Path(sys.argv[1])
 destination.mkdir(parents=True, exist_ok=True)
-source = pathlib.Path(deepseek_mcp.__file__).resolve().parent
+source = pathlib.Path(crewforeman_mcp.__file__).resolve().parent
 venv = pathlib.Path(sys.prefix).resolve()
 if venv not in source.parents:
     raise SystemExit(
         "refusing to copy a non-installed package: %s (venv %s)" % (source, venv))
 shutil.copytree(
-    source, destination / "deepseek_mcp",
+    source, destination / "crewforeman_mcp",
     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
 )
 print("copied installed package from %s" % source)
@@ -84,7 +84,7 @@ for item in deepseek_mcp.py README.md CHANGELOG.md LICENSE config.example.json \
 done
 (
     cd "$V/check"
-    "$V/venv/bin/python" -c 'import deepseek_mcp; print("test import:", deepseek_mcp.__file__)'
+    "$V/venv/bin/python" -c 'import crewforeman_mcp; print("test import:", crewforeman_mcp.__file__)'
     "$V/venv/bin/python" -m unittest discover -s tests
 )
 

@@ -1,4 +1,4 @@
-"""Tests for deepseek_mcp.mimo_concurrency (MiMo concurrency detection + backoff).
+"""Tests for crewforeman_mcp.mimo_concurrency (MiMo concurrency detection + backoff).
 
 Isolation contract: no test may read the operator's real
 ``~/.config/mimocode/mimocode.jsonc``.  ``setUp`` therefore points the module's
@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import mimo_concurrency
+from crewforeman_mcp import mimo_concurrency
 
 
 def _expected_default():

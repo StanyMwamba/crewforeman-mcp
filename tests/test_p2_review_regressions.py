@@ -15,9 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import (authority, budget, checkpoints, harness, health,
+from crewforeman_mcp import (authority, budget, checkpoints, harness, health,
                           skill_author, spend, transport)
-from deepseek_mcp.config import Config, load_config
+from crewforeman_mcp.config import Config, load_config
 from tests.fakes import base_env, write_fake_dsh, write_fake_script
 from tests.test_v320_rescue import FAKE_DSH_SOURCE
 
@@ -507,7 +507,7 @@ class WholeJobLiveGuardTests(Base):
         self.assertAlmostEqual(guard.observed_usd, 1.75, places=6)
 
     def test_invalid_reasoning_prices_are_unknown_and_stop_capped_usage(self):
-        from deepseek_mcp import mimo_worker
+        from crewforeman_mcp import mimo_worker
 
         for invalid in (-2, float("nan"), float("inf")):
             with self.subTest(reasoning=invalid):

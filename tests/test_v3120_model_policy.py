@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp.config import Config, DEFAULTS, SERVER_VERSION, _coerce
-from deepseek_mcp.model_overlay import create_overlay, overlay_yaml
-from deepseek_mcp.model_policy import (
+from crewforeman_mcp.config import Config, DEFAULTS, SERVER_VERSION, _coerce
+from crewforeman_mcp.model_overlay import create_overlay, overlay_yaml
+from crewforeman_mcp.model_policy import (
     BuilderModelError,
     build_model_plan_section,
     competition_result,

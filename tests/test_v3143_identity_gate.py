@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import git_identity
+from crewforeman_mcp import git_identity
 
 CONNECTOR_ROOT = Path(git_identity.__file__).resolve().parent.parent
 CFG = {
@@ -438,7 +438,7 @@ class PushRangeTests(GateTestBase):
         self.commit_as("foreign", "Outsider", "outsider@example.org")
         ok, detail = git_identity.ensure_pre_push_hook(self.repo)
         self.assertTrue(ok, detail)
-        pkg = self.repo / "deepseek_mcp"
+        pkg = self.repo / "crewforeman_mcp"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("", encoding="utf-8")
         (pkg / "git_identity.py").write_text(
@@ -478,7 +478,7 @@ class PushRangeTests(GateTestBase):
         self.commit_as("foreign-side", "Outsider", "outsider@example.org")
         self.git("checkout", "main")
         self.assertFalse((self.repo / ".git" / "hooks" / "pre-push").exists())
-        pkg = self.repo / "deepseek_mcp"
+        pkg = self.repo / "crewforeman_mcp"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("", encoding="utf-8")
         (pkg / "git_identity.py").write_text(

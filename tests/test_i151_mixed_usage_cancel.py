@@ -50,15 +50,15 @@ import time
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import harness as H
-from deepseek_mcp import platforms
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import platforms
 from tests.fakes import base_env as dsh_base_env
 from tests.fakes import write_fake_dsh
 from tests.mimo_fakes import base_env as mimo_base_env
 from tests.mimo_fakes import write_fake_mimo
 
 try:
-    from deepseek_mcp import mimo_worker
+    from crewforeman_mcp import mimo_worker
 except ImportError:  # tests run as top-level modules
     import mimo_worker  # type: ignore
 

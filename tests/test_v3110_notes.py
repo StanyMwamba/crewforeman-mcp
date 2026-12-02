@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from deepseek_mcp import failure_notes as fn
-from deepseek_mcp.config import Config
+from crewforeman_mcp import failure_notes as fn
+from crewforeman_mcp.config import Config
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2024, 6, 1, 12, 0, 0, tzinfo=UTC)

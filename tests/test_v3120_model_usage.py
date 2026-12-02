@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import failure_notes, quality
-from deepseek_mcp.model_usage import ModelUsage, build_model_usage
+from crewforeman_mcp import failure_notes, quality
+from crewforeman_mcp.model_usage import ModelUsage, build_model_usage
 
 
 def _cfg(tmp=None, **overrides):
@@ -51,7 +51,7 @@ class ModelUsageTests(unittest.TestCase):
         self.assertIn("ac" "me/widget", result["unpriced_models"])
 
     def test_overflowing_combined_spend_is_unknown(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
 
         execution = {"role": "builder", "models": ["deepseek-flash"],
                      "cost_source": "vendor", "cost_known": True,

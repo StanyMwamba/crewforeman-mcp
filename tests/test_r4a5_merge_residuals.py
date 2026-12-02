@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 
-from deepseek_mcp.harness import (
+from crewforeman_mcp.harness import (
     _merge_worker_files,
     _snapshot_worker_files,
     _verify_worker_writes,

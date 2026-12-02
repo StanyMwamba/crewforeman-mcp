@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from deepseek_mcp.config import DEFAULTS, load_config
+from crewforeman_mcp.config import DEFAULTS, load_config
 
 
 class ConfigTests(unittest.TestCase):

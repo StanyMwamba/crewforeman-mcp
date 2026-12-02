@@ -94,7 +94,7 @@ class TestR4a5Cleanup(unittest.TestCase):
             from tests.fakes import write_fake_dsh
         except ImportError:
             from fakes import write_fake_dsh
-        from deepseek_mcp import muse_worker as MU
+        from crewforeman_mcp import muse_worker as MU
         if STRAY.exists():
             self.fail("pre-existing stray file %s; remove before running"
                       % STRAY)

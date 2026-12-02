@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import config, jobs, platforms, safety
+from crewforeman_mcp import config, jobs, platforms, safety
 
 
 class Cfg(dict):
@@ -75,7 +75,7 @@ class ExplicitOffTest(unittest.TestCase):
         self.assertIsNone(safety.sandbox_config_warning(Cfg(os_sandbox="auto")))
 
     def test_platform_opt_out_warns_on_its_own_platform(self):
-        from deepseek_mcp import platforms
+        from crewforeman_mcp import platforms
         cfg = Cfg(os_sandbox="auto", linux_sandbox="off")
         with mock.patch.object(platforms, "normalize_system",
                                return_value="Linux"):

@@ -48,7 +48,7 @@ minimal entry:
 ```
 
 Existing entries that use the `deepseek` server name, the
-`deepseek-harness-mcp` command or `python3 -m deepseek_mcp` keep working.
+`deepseek-harness-mcp` command or `python3 -m crewforeman_mcp` keep working.
 Clients differ in the wrapper key (`mcpServers` or `servers`) and in where the
 file lives.
 

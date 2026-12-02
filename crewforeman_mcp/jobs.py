@@ -640,7 +640,7 @@ def _run_record_vendor_entries(run_id, cfg=None):
     try:
         import importlib as _importlib
         try:
-            _store = _importlib.import_module("deepseek_mcp.store")
+            _store = _importlib.import_module("crewforeman_mcp.store")
         except Exception:
             _store = _importlib.import_module("store")
         _find = getattr(_store, "find_run", None)
@@ -1739,7 +1739,7 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
             worker_cmd = [python or sys.executable, str(ENTRY_SCRIPT), "--job", str(spec)]
             worker_cwd = str(ENTRY_SCRIPT.parent)
         else:
-            worker_cmd = [python or sys.executable, "-m", "deepseek_mcp",
+            worker_cmd = [python or sys.executable, "-m", "crewforeman_mcp",
                           "--job", str(spec)]
             worker_cwd = str(Path(cfg.jobs_dir))
         child = subprocess.Popen(

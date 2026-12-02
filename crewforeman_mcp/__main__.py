@@ -1,4 +1,4 @@
-"""Allow ``python -m deepseek_mcp`` as an alternative to the entry script."""
+"""Allow ``python -m crewforeman_mcp`` as an alternative to the entry script."""
 
 import sys
 

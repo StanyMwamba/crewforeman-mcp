@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import sandbox_linux as sl
+from crewforeman_mcp import sandbox_linux as sl
 
 
 class FakeKernel:
@@ -111,7 +111,7 @@ class StructTests(unittest.TestCase):
 @unittest.skipIf(
     sys.platform == "win32",
     "Landlock is Linux-only; Windows enforces writes with the restricted-token "
-    "launcher (deepseek_mcp.sandbox_windows)")
+    "launcher (crewforeman_mcp.sandbox_windows)")
 class ApplyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

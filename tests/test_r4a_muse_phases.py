@@ -30,8 +30,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness as H
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness as H
+from crewforeman_mcp.config import load_config
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -44,7 +44,7 @@ except ImportError:  # top-level discovery
 
 
 def _muse_target(model="muse-ember-1.0"):
-    from deepseek_mcp.model_policy import ModelTarget
+    from crewforeman_mcp.model_policy import ModelTarget
     return ModelTarget(provider="muse", model=model,
                        vendor="Meta (Muse Code)", base_url="",
                        api="openai-chat", api_key_env="",
@@ -302,7 +302,7 @@ class TestGateRevisionRunsSelectedWorker(_PhaseRoot):
             def format_gate_evidence(self, record):
                 return ""
 
-        import deepseek_mcp.gate as gate_mod
+        import crewforeman_mcp.gate as gate_mod
         orig_run_gate = gate_mod.run_gate
         orig_synth = gate_mod.synthetic_defects
         gate_mod.run_gate = _Gate().run_gate

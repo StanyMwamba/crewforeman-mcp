@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import credentials, model_policy, providers
+from crewforeman_mcp import credentials, model_policy, providers
 
 ENV_NAME = "CREWFOREMAN_FAKE_KEY_S1"
 ENV_VALUE = "fake-" + "env-value-abc123"

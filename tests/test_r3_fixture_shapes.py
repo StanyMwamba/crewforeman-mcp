@@ -152,7 +152,7 @@ class TestCodexFakeFidelity(unittest.TestCase):
         return [ln for ln in buf.getvalue().splitlines() if ln.strip()]
 
     def test_fake_stdout_parses_event_for_event(self):
-        from deepseek_mcp import codex_worker
+        from crewforeman_mcp import codex_worker
         fixture = read_records(CODEX_FILES[0])
         fake_lines = self._fake_lines()
         self.assertGreater(len(fake_lines), 0)
@@ -177,7 +177,7 @@ class TestCodexFakeFidelity(unittest.TestCase):
             self.assertIn(kind, fixture_kinds)
 
     def test_usage_totals_match_fixture(self):
-        from deepseek_mcp import codex_worker
+        from crewforeman_mcp import codex_worker
         fixture = read_records(CODEX_FILES[0])
         fake_lines = self._fake_lines()
         fixture_usage = [r for r in fixture
@@ -231,7 +231,7 @@ class TestMuseFakeFidelity(unittest.TestCase):
             self.assertIn("kind", record["payload"])
 
     def test_usage_and_kinds_match_fixture(self):
-        from deepseek_mcp import muse_worker
+        from crewforeman_mcp import muse_worker
         fixture = read_records(MUSE_FILES[0])
         fake_records = [json.loads(ln) for ln in self._fake_lines()]
 
@@ -270,7 +270,7 @@ class TestMimoFakeFidelity(unittest.TestCase):
         return list(mimo_fakes.fixture_lines(mimo_fakes.RUN_EVENTS_FIXTURE))
 
     def test_fake_replay_matches_fixture(self):
-        from deepseek_mcp import mimo_worker
+        from crewforeman_mcp import mimo_worker
         fixture_path = FIXTURES / "mimo/mimo-0.1.17-run-events.jsonl"
         fixture_lines = [ln for ln in fixture_path.read_text(
             encoding="utf-8").splitlines() if ln.strip()]
@@ -292,7 +292,7 @@ class TestMimoFakeFidelity(unittest.TestCase):
         self.assertGreater(fake_toks["input"], 0)
 
     def test_fixture_parses_through_consumer_helpers(self):
-        from deepseek_mcp import mimo_worker
+        from crewforeman_mcp import mimo_worker
         records = read_records("mimo/mimo-0.1.17-run-events.jsonl")
         kinds = [mimo_worker.parse_event(r)["kind"] for r in records]
         self.assertEqual(kinds, [r["type"] for r in records])
@@ -312,7 +312,7 @@ class TestMimoFixtureConsumers(unittest.TestCase):
     """W1-G mimo doc-prose edit must break no mimo consumer."""
 
     def test_all_mimo_fixtures_parse(self):
-        from deepseek_mcp import mimo_worker
+        from crewforeman_mcp import mimo_worker
         for name in MIMO_FILES:
             records = read_records(name)
             self.assertGreater(len(records), 0, name)

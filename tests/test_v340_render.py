@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness, render
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness, render
+from crewforeman_mcp.config import load_config
 from tests.fakes import (base_env, write_fake_chrome, write_fake_dsh,
                          write_fake_script)
 
@@ -140,7 +140,7 @@ class RenderProbeTests(unittest.TestCase):
         self.assertEqual(render.find_chrome(cfg, self.workspace), shell)
 
     def test_empty_state_dir_disables_the_cache(self):
-        from deepseek_mcp.config import Config
+        from crewforeman_mcp.config import Config
         self.assertIsNone(render._cache_path(Config({"state_dir": ""})))
         self.assertIsNone(render._cache_path(Config({"state_dir": "."})))
         self.assertIsNotNone(render._cache_path(
@@ -185,7 +185,7 @@ class RenderProbeTests(unittest.TestCase):
         self.assertLess(elapsed, 5.0)
 
     def test_missing_binary_is_unavailable(self):
-        with mock.patch("deepseek_mcp.render.find_chromes", return_value=[]):
+        with mock.patch("crewforeman_mcp.render.find_chromes", return_value=[]):
             result = render.probe(self.cfg, self.workspace)
         self.assertFalse(result["available"])
         self.assertIn("no headless Chrome", result["reason"])

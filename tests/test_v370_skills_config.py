@@ -3,8 +3,8 @@
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import quality, skills
-from deepseek_mcp.config import DEFAULTS, load_config
+from crewforeman_mcp import quality, skills
+from crewforeman_mcp.config import DEFAULTS, load_config
 from tests import v370_support as support
 
 
@@ -60,7 +60,7 @@ class ConfigTests(unittest.TestCase):
         # The config loader clamps the shipped/parsed value; a direct mutation
         # is clamped by the use site.
         self.assertEqual(
-            __import__("deepseek_mcp.skill_registry", fromlist=["x"])._max_chars(cfg),
+            __import__("crewforeman_mcp.skill_registry", fromlist=["x"])._max_chars(cfg),
             4000)
 
     def test_off_mode_is_seed_only_and_writes_nothing(self):
@@ -97,7 +97,7 @@ class ConfigTests(unittest.TestCase):
     def test_propose_saves_but_does_not_inject(self):
         self.cfg._values["auto_skills"] = "propose"
         cfg = self.cfg
-        from deepseek_mcp.skill_registry import SkillRegistry
+        from crewforeman_mcp.skill_registry import SkillRegistry
         registry = SkillRegistry(cfg)
         registry.load()
         registry.create_or_merge(

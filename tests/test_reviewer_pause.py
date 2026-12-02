@@ -9,9 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import jobs, server
-from deepseek_mcp.config import load_config
-from deepseek_mcp.store import find_run
+from crewforeman_mcp import jobs, server
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.store import find_run
 from tests import codex_fakes, fakes, mimo_fakes, muse_fakes
 
 CODEX_MODEL = "gpt-5.1-codex"

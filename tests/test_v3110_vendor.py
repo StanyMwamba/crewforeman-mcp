@@ -5,8 +5,8 @@ Unit-level only: Config/SimpleNamespace, no network and no harness import.
 
 import unittest
 
-from deepseek_mcp import reviewer_backup
-from deepseek_mcp.config import Config
+from crewforeman_mcp import reviewer_backup
+from crewforeman_mcp.config import Config
 
 
 def _kimi_cfg(**overrides):

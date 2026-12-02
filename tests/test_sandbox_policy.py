@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import config, platforms, safety
+from crewforeman_mcp import config, platforms, safety
 
 
 def _status(kind="none", enforcement="none", abi=None, reason=None,
@@ -54,7 +54,7 @@ class StatusTests(unittest.TestCase):
             with self.subTest(abi=abi):
                 with mock.patch.object(safety, "_STATUS_CACHE", {}), \
                         mock.patch(
-                            "deepseek_mcp.sandbox_linux.probe_abi",
+                            "crewforeman_mcp.sandbox_linux.probe_abi",
                             return_value={"ok": True, "abi": abi,
                                           "reason": None}):
                     status = safety.sandbox_status(
@@ -73,7 +73,7 @@ class StatusTests(unittest.TestCase):
             with self.subTest(errno=errno_value):
                 with mock.patch.object(safety, "_STATUS_CACHE", {}), \
                         mock.patch(
-                            "deepseek_mcp.sandbox_linux.probe_abi",
+                            "crewforeman_mcp.sandbox_linux.probe_abi",
                             return_value={"ok": False, "abi": None,
                                           "reason": reason}):
                     status = safety.sandbox_status(
@@ -85,7 +85,7 @@ class StatusTests(unittest.TestCase):
     def test_bwrap_only_when_probed(self):
         with mock.patch.object(safety, "_STATUS_CACHE", {}), \
                 mock.patch(
-                    "deepseek_mcp.sandbox_linux.probe_abi",
+                    "crewforeman_mcp.sandbox_linux.probe_abi",
                     return_value={"ok": False, "reason": "landlock_disabled"}), \
                 mock.patch.object(safety, "_bwrap_probe",
                                   return_value=(True, None, "/usr/bin/bwrap")):
@@ -97,7 +97,7 @@ class StatusTests(unittest.TestCase):
     def test_windows_probe(self):
         with mock.patch.object(safety, "_STATUS_CACHE", {}), \
                 mock.patch(
-                    "deepseek_mcp.sandbox_windows.probe_status",
+                    "crewforeman_mcp.sandbox_windows.probe_status",
                     return_value={"ok": True, "admin": False,
                                   "restricting_sid": "logon"}):
             status = safety.sandbox_status(
@@ -186,7 +186,7 @@ class WrapDispatchTests(unittest.TestCase):
         argv, meta = safety.wrap_command(["dsh"], policy, "/tmp/ws",
                                          tmpdir="/tmp/ws/.dsh-tmp-1")
         self.assertTrue(meta["wrapped"])
-        self.assertIn("deepseek_mcp.sandbox_linux", argv)
+        self.assertIn("crewforeman_mcp.sandbox_linux", argv)
         self.assertIn("--policy", argv)
         payload = argv[argv.index("--policy") + 1]
         self.assertIn('"mode":"workspace-write"', payload)
@@ -199,7 +199,7 @@ class WrapDispatchTests(unittest.TestCase):
                       "write-restricted", tested=True)}
         argv, meta = safety.wrap_command(["dsh"], policy, "/tmp/ws")
         self.assertTrue(meta["wrapped"])
-        self.assertIn("deepseek_mcp.sandbox_windows", argv)
+        self.assertIn("crewforeman_mcp.sandbox_windows", argv)
 
     def test_require_missing_boundary_blocks(self):
         policy = {"os_sandbox": True, "os_sandbox_mode": "require",

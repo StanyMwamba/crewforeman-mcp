@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import concurrency
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import concurrency
+from crewforeman_mcp.config import load_config
 from tests.fakes import write_fake_script
 
 

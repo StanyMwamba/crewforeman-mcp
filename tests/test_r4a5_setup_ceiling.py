@@ -29,10 +29,10 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from deepseek_mcp import budget as budget_mod  # noqa: E402
-from deepseek_mcp import harness as H  # noqa: E402
-from deepseek_mcp import muse_worker  # noqa: E402
-from deepseek_mcp import platforms  # noqa: E402
+from crewforeman_mcp import budget as budget_mod  # noqa: E402
+from crewforeman_mcp import harness as H  # noqa: E402
+from crewforeman_mcp import muse_worker  # noqa: E402
+from crewforeman_mcp import platforms  # noqa: E402
 
 FIXTURES = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "fixtures", "muse")

@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from deepseek_mcp.config import SERVER_VERSION
+from crewforeman_mcp.config import SERVER_VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "smoke_live.py"

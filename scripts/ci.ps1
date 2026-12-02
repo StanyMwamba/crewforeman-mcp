@@ -73,7 +73,7 @@ try {
         $savedPythonPath = $env:PYTHONPATH
         try {
             $env:PYTHONPATH = $RepoRoot
-            & $Python -m deepseek_mcp.git_identity --repo $RepoRoot `
+            & $Python -m crewforeman_mcp.git_identity --repo $RepoRoot `
                 --base $gateBase --head HEAD --remote origin
             if ($LASTEXITCODE -ne 0) { Fail "commit identity/content gate failed" }
         } finally {

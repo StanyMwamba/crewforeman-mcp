@@ -6,7 +6,7 @@ library only, Python 3.9 compatible.
 
 CLI::
 
-    python -m deepseek_mcp.sandbox_windows --policy <json> -- <dsh argv...>
+    python -m crewforeman_mcp.sandbox_windows --policy <json> -- <dsh argv...>
 
 The launcher opens the current token, creates a write-restricted token, grants
 an inheritable ACE for the restricting SID on the policy roots, starts ``dsh``
