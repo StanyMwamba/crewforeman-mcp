@@ -22,6 +22,10 @@ Source — [launcher](crewforeman_mcp.py), [package entry point](crewforeman_mcp
 
 ## 3. Crews, delegation, and waves
 
+### Method
+
+CrewForeman schedules independent assignments in parallel when capacity allows. In [crosscheck mode](#5-crosscheck), peer crews check the assignments before final review.
+
 ![The lead builder delegates disjoint assignments, collects results, and verifies integration](docs/architecture/03-crews.svg)
 
 The lead builder can delegate through its runtime’s native capabilities. A mixed job specifies a set of vendor workers, with an agent count per vendor. CrewForeman partitions the writable work, starts each vendor worker in its own thread, then joins the threads. MiMo, Muse, dsh, and Codex can participate in one mixed job when all four are eligible and each has a valid disjoint assignment. Agent counts, crosscheck crew count, and scheduler job slots govern different levels of concurrency. Additional waves depend on progress and available capacity.
@@ -47,6 +51,8 @@ Crosscheck mode adds peer verification between crews. The diagram illustrates th
 Source — [crosscheck evaluation](crewforeman_mcp/crosscheck.py#L1350), [defaults](crewforeman_mcp/config.py#L374), [workflow](crewforeman_mcp/harness.py).
 
 ## 6. Quality control
+
+### Outcomes
 
 ![Project checks precede independent review, scoring, and bounded revision](docs/architecture/06-quality.svg)
 
