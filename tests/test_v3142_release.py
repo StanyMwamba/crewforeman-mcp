@@ -53,7 +53,7 @@ class ReadmeTests(unittest.TestCase):
             len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
         self.assertIn("| Builder | `mimo`, `muse`, `dsh`, or `codex` |",
                       self.text)
-        self.assertIn("A review model from a different vendor than the builder", self.text)
+        self.assertIn("A separate reviewer, from a different vendor by default", self.text)
         # The docs index is the block a newcomer must not lose.
         self.assertIn("docs/CROSSCHECK.md", self.text)
         self.assertIn("docs/PARALLEL.md", self.text)

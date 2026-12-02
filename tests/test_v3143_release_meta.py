@@ -68,7 +68,7 @@ class ReadmeContractTests(unittest.TestCase):
         line = rest[0] if rest else ""
         self.assertRegex(
             line, r"CrewForeman is a local MCP server")
-        self.assertIn("coordinates coding agents", line)
+        self.assertIn("coordinates supervised crews of coding agents", line)
 
     def test_reviewer_seat_is_documented(self):
         # Realigned to the 3.15.1 README contract: the reviewer seat is
