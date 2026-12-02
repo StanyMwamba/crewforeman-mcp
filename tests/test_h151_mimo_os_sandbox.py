@@ -64,6 +64,24 @@ class TestMimoOsSandboxBehavior(unittest.TestCase):
                           encoding="utf-8")
         return build_fake_mimo.build_launcher(script)
 
+    def _native_windows_launcher(self):
+        from tests.build_fake_dsh import build_c
+
+        root = tempfile.TemporaryDirectory(prefix="h151-native-mimo-")
+        self.addCleanup(root.cleanup)
+        source = Path(root.name) / "mimo.c"
+        source.write_text(
+            r"""#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    if (argc < 2 || strcmp(argv[1], "run") != 0) return 2;
+    puts("{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"fake done\"}}");
+    return 0;
+}
+""", encoding="utf-8")
+        return build_c(source)
+
     def test_off_skips_wrapping_entirely(self):
         launcher = self._launcher()
         workspace = tempfile.mkdtemp(prefix="h151-ws-")
@@ -104,7 +122,10 @@ class TestMimoOsSandboxBehavior(unittest.TestCase):
             (Path(workspace) / "fake-mimo-last.json").exists())
 
     def test_auto_wraps_when_possible(self):
-        launcher = self._launcher()
+        # A native executable tests the Windows boundary without relying
+        # on an additional restricted Python child to allocate a console.
+        launcher = (self._native_windows_launcher() if os.name == "nt"
+                    else self._launcher())
         workspace = tempfile.mkdtemp(prefix="h151-ws-")
         cfg = {"mimo_bin": str(launcher), "mimo_os_sandbox": "auto"}
         result = mimo_worker.execute(
@@ -113,6 +134,10 @@ class TestMimoOsSandboxBehavior(unittest.TestCase):
                          result.get("stderr_tail") or result.get("error"))
         record = result["os_sandbox"]
         self.assertFalse(record.get("blocked"))
+        self.assertEqual(result.get("answer"), "fake done")
+        if os.name == "nt":
+            self.assertTrue(record["wrapped"], record)
+            self.assertEqual(record["kind"], "windows-write-restricted")
         if sys.platform == "darwin":
             self.assertTrue(record["wrapped"])
             self.assertEqual(record["kind"], "seatbelt")
