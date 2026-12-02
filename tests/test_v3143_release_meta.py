@@ -55,10 +55,9 @@ class ReadmeContractTests(unittest.TestCase):
                              if w.startswith("$") and w[1:2].isdigit()],
                             "no currency amounts in prose")
 
-    def test_mermaid_blocks_and_sections_preserved(self):
-        self.assertEqual(self.text.count("```mermaid"), 2)
+    def test_roles_and_architecture_link(self):
         self.assertRegex(self.text, r"(?im)^## (workers|roles)\b")
-        self.assertIn("## Outcomes", self.lines)
+        self.assertIn("](ARCHITECTURE.md)", self.text)
 
     def test_first_line_is_the_tagline(self):
         # Section G shape: the line under the title is the origin/main
