@@ -44,7 +44,7 @@ class ReadmeContract(unittest.TestCase):
 
     def test_install_is_runnable(self):
         section = self._section("## Install")
-        for marker in ("Python 3.9", "pip install .", "crewforeman-mcp --help",
+        for marker in ("Python 3.9", "pipx install .", "crewforeman-mcp --help",
                        "mcpServers", "crewforeman_status", "crewforeman_resume"):
             self.assertIn(marker, section, marker)
 
@@ -71,7 +71,8 @@ class ReadmeContract(unittest.TestCase):
             self.assertIn(marker, self.text, marker)
 
     def test_gate_honesty(self):
-        self.assertIn("Pre-review gate<br/>secrets · lint · tests", self._section("## Method"))
+        self.assertIn("Project checks and final review", self._section("## Method"))
+        self.assertIn("8.5/10 and zero blocking defects", self._section("## Outcomes"))
         self.assertIn("secrets -> lint -> tests", _read(REPO / "docs/OPERATIONS.md"))
 
     def test_parallel_feature_documented(self):
