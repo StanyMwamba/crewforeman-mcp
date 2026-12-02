@@ -148,7 +148,7 @@ class ChangelogTests(unittest.TestCase):
 
     def test_release_documents_exist(self):
         for name in ("README.md", "CHANGELOG.md", "config.example.json",
-                     "LICENSE", "deepseek_mcp.py"):
+                     "LICENSE", "crewforeman_mcp.py"):
             path = REPO_ROOT / name
             self.assertTrue(path.is_file(), name)
             self.assertGreater(path.stat().st_size, 0, name)

@@ -22,7 +22,7 @@ class JobTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_detached_worker_distinguishes_wheel_from_source_tree(self):
-        launcher = self.root / "deepseek_mcp.py"
+        launcher = self.root / "crewforeman_mcp.py"
         launcher.touch()
         jobs_dir = self.root / "jobs"
         jobs_dir.mkdir()

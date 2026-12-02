@@ -78,7 +78,7 @@ PY
 for item in tests docs skills scripts bench; do
     cp -R "$HERE/$item" "$V/check/"
 done
-for item in deepseek_mcp.py README.md CHANGELOG.md LICENSE config.example.json \
+for item in crewforeman_mcp.py README.md CHANGELOG.md LICENSE config.example.json \
             pyproject.toml build_backend.py setup.py setup.cfg MANIFEST.in; do
     cp "$HERE/$item" "$V/check/"
 done

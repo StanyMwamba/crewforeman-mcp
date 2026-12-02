@@ -78,7 +78,7 @@ class BenchmarkTests(unittest.TestCase):
         env = base_env(self.root)
         env["DSH_SKILLS_DIR"] = str(self.skills)
         config_path = env["DEEPSEEK_MCP_CONFIG"]
-        client = bench.MCPClient(python=sys.executable, server=str(ROOT / "deepseek_mcp.py"),
+        client = bench.MCPClient(python=sys.executable, server=str(ROOT / "crewforeman_mcp.py"),
                                  env=env, config=config_path)
         try:
             text = client.call_tool("list_skills", {})

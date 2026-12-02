@@ -37,7 +37,7 @@ from pathlib import Path
 def _find_root(start):
     """Find the checkout root from either ``bench/`` or this draft folder."""
     for parent in [start] + list(start.parents):
-        if (parent / "crewforeman_mcp").is_dir() and (parent / "deepseek_mcp.py").is_file():
+        if (parent / "crewforeman_mcp").is_dir() and (parent / "crewforeman_mcp.py").is_file():
             return parent
     return start
 
@@ -97,7 +97,7 @@ class MCPClient:
     def __init__(self, python=None, server=None, env=None, config=None, timeout=120):
         self.python = python or sys.executable
         self.timeout = float(timeout)
-        self.server = str(server or (ROOT / "deepseek_mcp.py"))
+        self.server = str(server or (ROOT / "crewforeman_mcp.py"))
         environment = dict(os.environ)
         if env:
             environment.update(env)
@@ -406,7 +406,7 @@ def _task_selection(raw_keys, parser):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the DeepSeek MCP benchmark.")
     parser.add_argument("--python", default=sys.executable)
-    parser.add_argument("--server", default=str(ROOT / "deepseek_mcp.py"))
+    parser.add_argument("--server", default=str(ROOT / "crewforeman_mcp.py"))
     parser.add_argument("--config", default=None)
     parser.add_argument("--output", default=str(ROOT / "bench" / "results.md"))
     parser.add_argument("--wait", type=float, default=3600)

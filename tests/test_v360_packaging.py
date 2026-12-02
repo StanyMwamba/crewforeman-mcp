@@ -48,6 +48,9 @@ class PackagingTests(unittest.TestCase):
             self.assertIn(DIST_INFO + "/LICENSE", names)
             self.assertIn("crewforeman_mcp/__init__.py", names)
             self.assertIn("crewforeman_mcp/server.py", names)
+            self.assertIn("crewforeman_mcp/__main__.py", names)
+            self.assertNotIn("deepseek_mcp.py", names)
+            self.assertNotIn("crewforeman_mcp.py", names)
 
             metadata = contents[DIST_INFO + "/METADATA"].decode("utf-8")
             self.assertIn("Metadata-Version: 2.1", metadata)
@@ -130,6 +133,8 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(any(item.endswith("/build_backend.py") for item in names))
         self.assertTrue(any(item.endswith("/setup.py") for item in names))
         self.assertTrue(any(item.endswith("/setup.cfg") for item in names))
+        self.assertTrue(any(item.endswith("/crewforeman_mcp.py") for item in names))
+        self.assertFalse(any(item.endswith("/deepseek_mcp.py") for item in names))
         self.assertTrue(
             any(
                 "/crewforeman_mcp/" in item and item.endswith(".py")

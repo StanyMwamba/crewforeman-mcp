@@ -545,7 +545,7 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
 
     def test_real_detached_mixed_job_cancels_vendor_trees(self):
         repo_py = Path(__file__).resolve().parent.parent / (
-            "deepseek_mcp.py")
+            "crewforeman_mcp.py")
         self.assertTrue(repo_py.is_file())
         control = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(300)"],
