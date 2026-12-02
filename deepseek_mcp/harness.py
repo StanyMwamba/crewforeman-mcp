@@ -11432,6 +11432,12 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
     # that cannot be fully applied fails its worker instead of merging
     # partially.  Each worker's private diff is recorded on the run for
     # the smoke script / review to compare against the merged outputs.
+    # Separate resumes can hold different checkouts for one destination.
+    # Serialize the backup/copy/rollback transaction across local jobs.
+    merge_root = os.path.normcase(_realpath_str(workspace))
+    merge_key = hashlib.sha256(os.fsencode(merge_root)).hexdigest()
+    merge_lock = Path(_cfg_value(cfg, "state_dir") or tempfile.gettempdir())
+    merge_lock = merge_lock / "crewforeman-merge-locks" / (merge_key + ".lock")
     worker_diffs = []
     for idx, w in enumerate(workers):
         if failures[idx] is not None or (results[idx] or {}).get("status") != "ok":
@@ -11442,8 +11448,9 @@ def _dispatch_mixed_workers(cfg, workspace, task, workers, run=None,
         except Exception:
             own_fresh = []
         try:
-            copied, failed = _merge_worker_files(
-                worker_roots[idx], own_fresh, workspace)
+            with platforms.file_lock(merge_lock, timeout=30.0):
+                copied, failed = _merge_worker_files(
+                    worker_roots[idx], own_fresh, workspace)
         except Exception as exc:
             failures[idx] = RuntimeError(
                 "merge failed for worker w%d: %s" % (idx, exc))

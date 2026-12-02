@@ -443,7 +443,7 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self._cleanup_tempdir)
         self.root = Path(self.tmp.name)
         self.jobs_dir = self.root / "jobs"
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
@@ -500,6 +500,19 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
         self._procs = []
         self.addCleanup(self._cleanup_procs)
 
+    def _cleanup_tempdir(self):
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                self.tmp.cleanup()
+                return
+            except OSError as exc:
+                # Windows can keep a stopped executable mapped briefly.
+                if (os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 267)
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(0.1)
+
     def _cleanup_procs(self):
         for proc in self._procs:
             try:
@@ -525,6 +538,10 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+
+    def _cancel_unfinished_job(self, run_id):
+        if self._status(run_id).get("status") not in ("cancelled", "done", "error"):
+            J.cancel_job(run_id, self.cfg, reason="test cleanup")
 
     def test_real_detached_mixed_job_cancels_vendor_trees(self):
         repo_py = Path(__file__).resolve().parent.parent / (
@@ -554,6 +571,7 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
                 on_start=lambda run_id, _s: run_ids.append(run_id))
         self.assertTrue(run_ids, "public submission must start the job")
         run_id = run_ids[0]
+        self.addCleanup(self._cancel_unfinished_job, run_id)
         # Poll for the PRODUCTION registration: typed vendor entries
         # with live pids, written by the dispatch proc callback and
         # persisted synchronously (no 10 s wait).
@@ -579,15 +597,11 @@ class TestRealDetachedMixedCancel(unittest.TestCase):
                             or entry.get("start_time"),
                             "registration carries identity: %r" % (entry,))
             self.assertEqual(entry.get("run_id"), run_id)
-        starts = {e["pid"]: _start_time(e["pid"]) for e in entries}
-        trees = {}
-        for e in entries:
-            try:
-                trees[e["pid"]] = platforms.descendant_pids(e["pid"]) or []
-            except Exception:
-                trees[e["pid"]] = []
         watched = [(None, e["pid"]) for e in entries]
-        watched += [(None, g) for pids in trees.values() for g in pids]
+        for pidfile in ("dsh-grandchild.pid", "mimo-grandchild.pid"):
+            grandchild = _wait_pidfile(self.root / pidfile)
+            self.assertTrue(_alive(grandchild), "fixture grandchild exited early")
+            watched.append((None, grandchild))
         state = J.cancel_job(run_id, self.cfg, reason="test cancel")
         self.assertEqual(state.get("status"), "cancelled")
         survivors = _wait_dead(watched, timeout=20.0)
@@ -613,6 +627,8 @@ GRANDCHILD_PIDFILE = "__PIDFILE__"
 blob = " ".join(sys.argv[1:])
 if "Reply with exactly READY" in blob:
     os.environ[MODE_ENV] = "ok"
+    if os.name == "nt":
+        sys.exit(subprocess.call([REAL_FAKE, *sys.argv[1:]]))
     os.execv(sys.executable, [sys.executable, REAL_FAKE] + sys.argv[1:])
 kwargs = {}
 if os.name == "nt":
