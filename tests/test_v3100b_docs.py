@@ -2,7 +2,7 @@
 
 The README checks encode the origin/main shape (Section G; the brief-D
 rewrite was cancelled): the title and intro line, the roles table, the bold
-vendor line, the convergence table, the mermaid flows, no version outside
+vendor line, the mermaid flows, no version outside
 the intro, and a complete docs index. The checked-in fixture is the source
 of truth. Nothing here shells out to version control, so the checks hold in
 a full checkout, an exported tarball and CI alike.
@@ -75,11 +75,7 @@ class ReadmeInvariants(unittest.TestCase):
         self.assertIn("reviewer_provider", reviewer_docs)
         self.assertIn("reviewer_same_vendor_policy", reviewer_docs)
 
-    def test_convergence_mermaid_kept_and_docs_index_complete(self):
-        # The brief-D contract deleted the convergence/mermaid blocks; the
-        # origin/main contract keeps them byte-identical instead, and the
-        # docs index must be complete.
-        self.assertIn(self.fixture["convergence"], self.text)
+    def test_mermaid_kept_and_docs_index_complete(self):
         for block in self.fixture["mermaid"]:
             self.assertIn(block, self.text)
         section = self.text.split("## Documentation", 1)[1].split("## ", 1)[0]

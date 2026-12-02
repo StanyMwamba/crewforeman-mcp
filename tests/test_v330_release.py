@@ -85,7 +85,7 @@ class ReleaseMetadataTests(unittest.TestCase):
     def test_readme_documents_the_current_sections(self):
         text = README.read_text(encoding="utf-8")
         for heading in ("## Install", "## Documentation", "## License",
-                        "## Roles", "## Guarantees", "## Limits"):
+                        "## Roles", "## Method", "## Outcomes"):
             self.assertIn(heading, text)
         self.assertIn("docs/LIMITATIONS.md", text)
         self.assertIn("docs/CLIENTS.md", text)

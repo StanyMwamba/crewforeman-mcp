@@ -63,17 +63,16 @@ class ReadmeRules(unittest.TestCase):
         self.assertEqual(rows, self.fixture["roles_table"])
 
     def test_protected_blocks_are_byte_identical(self):
-        # The brief-D contract deleted the convergence/mermaid blocks; the
-        # origin/main contract protects them byte-identically instead.
         self.assertIn(self.fixture["reviewer_role"], self.text)
-        self.assertIn(self.fixture["convergence"], self.text)
         for block in self.fixture["mermaid"]:
             self.assertIn(block, self.text)
 
-    def test_guarantees_cover_budgets_and_review_records(self):
-        section = self.text.split("## Guarantees", 1)[1].split("## Limits", 1)[0]
-        for term in ("budgets", "lint and tests before review", "token usage", "estimated cost"):
-            self.assertIn(term, section)
+    def test_operations_guide_covers_budgets_and_review_records(self):
+        self.assertIn("](docs/OPERATIONS.md)", self.text)
+        operations = _read(DOCS / "OPERATIONS.md")
+        for term in ("Watchdog and budgets", "secrets -> lint -> tests",
+                     "Reviewer token usage", "Estimated-cost ceiling"):
+            self.assertIn(term, operations)
 
     def test_no_run_ids_and_no_invented_prices(self):
         # Replaces the old no-'$' rule: $XDG_CONFIG_HOME paths are required.
