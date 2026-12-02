@@ -128,8 +128,10 @@ int main(int argc, char **argv) {
         return 127;
     }
     memset(&info, 0, sizeof(info));
-    if (!CreateProcessA(FAKE_DSH_PYTHON, cmd.data, NULL, NULL, TRUE, 0,
-                        NULL, NULL, &startup, &info)) {
+    /* A restricted parent has no console. Do not allocate one in the
+     * synthetic child either: console DLL initialization can fail in CI. */
+    if (!CreateProcessA(FAKE_DSH_PYTHON, cmd.data, NULL, NULL, TRUE,
+                        DETACHED_PROCESS, NULL, NULL, &startup, &info)) {
         free(cmd.data);
         return 127;
     }
