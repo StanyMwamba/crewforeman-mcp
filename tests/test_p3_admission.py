@@ -9,8 +9,8 @@ import threading
 import types
 from unittest import mock
 
-from deepseek_mcp import admission, config
-from deepseek_mcp.admission import (
+from crewforeman_mcp import admission, config
+from crewforeman_mcp.admission import (
     AdmissionController, AdmissionStore, PRIORITY_BUILD, PRIORITY_RESUME,
     resolved_capacity,
 )

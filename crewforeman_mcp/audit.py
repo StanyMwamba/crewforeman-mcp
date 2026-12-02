@@ -43,7 +43,7 @@ MAX_EVIDENCE_CHARS = 12000
 MAX_SPOTS = 20
 
 DEFAULT_RISKY_GLOBS = (
-    "deepseek_mcp/sandbox_*.py",
+    "crewforeman_mcp/sandbox_*.py",
     "**/sandbox_*.py",
     "**/redact*.py",
     "**/*redact*.py",
@@ -51,6 +51,7 @@ DEFAULT_RISKY_GLOBS = (
     "**/*secret*.py",
     "**/credential*.py",
     "**/*credential*.py",
+    "crewforeman_mcp/jobs.py",
     "deepseek_mcp/jobs.py",
     "**/restart_helper.py",
     "**/loop_guard*.py",

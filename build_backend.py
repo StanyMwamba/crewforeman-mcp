@@ -7,7 +7,7 @@ where setuptools is not installed.  ``pyproject.toml`` therefore declares
 
 The backend reads its identity from ``pyproject.toml`` (a deliberately tiny
 regex parser) and refuses to build if the declared version does not match
-``deepseek_mcp.config.SERVER_VERSION``.
+``crewforeman_mcp.config.SERVER_VERSION``.
 """
 
 import base64
@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PYPROJECT_PATH = ROOT / "pyproject.toml"
-CONFIG_PATH = ROOT / "deepseek_mcp" / "config.py"
+CONFIG_PATH = ROOT / "crewforeman_mcp" / "config.py"
 
 
 def _read_text(path):
@@ -75,7 +75,7 @@ def _config_version():
     )
     if not match:
         raise RuntimeError(
-            "cannot find SERVER_VERSION in deepseek_mcp/config.py"
+            "cannot find SERVER_VERSION in crewforeman_mcp/config.py"
         )
     return match.group(1)
 
@@ -92,7 +92,7 @@ CONFIG_VERSION = _config_version()
 if VERSION != CONFIG_VERSION:
     raise RuntimeError(
         "version mismatch: pyproject.toml has %r but "
-        "deepseek_mcp/config.py SERVER_VERSION is %r"
+        "crewforeman_mcp/config.py SERVER_VERSION is %r"
         % (VERSION, CONFIG_VERSION)
     )
 
@@ -106,9 +106,9 @@ DATA_PREFIX = (
 
 ENTRY_POINTS = (
     "[console_scripts]\n"
-    "crewforeman-mcp = deepseek_mcp.server:main\n"
-    "deepseek-harness-mcp = deepseek_mcp.server:main\n"
-    "deepseek-mcp = deepseek_mcp.server:main\n"
+    "crewforeman-mcp = crewforeman_mcp.server:main\n"
+    "deepseek-harness-mcp = crewforeman_mcp.server:main\n"
+    "deepseek-mcp = crewforeman_mcp.server:main\n"
 )
 
 WHEEL_METADATA = (
@@ -128,9 +128,10 @@ TOP_LEVEL_FILES = (
     "LICENSE",
     "CHANGELOG.md",
     "config.example.json",
+    "deepseek_mcp.py",
 )
 TREE_DIRS = (
-    "deepseek_mcp",
+    "crewforeman_mcp",
     "skills",
     "docs",
     "tests",
@@ -164,8 +165,8 @@ def _metadata_text():
 
 
 def _wheel_payload():
-    files = {}
-    package_dir = ROOT / "deepseek_mcp"
+    files = {"deepseek_mcp.py": (ROOT / "deepseek_mcp.py").read_bytes()}
+    package_dir = ROOT / "crewforeman_mcp"
     for path in sorted(package_dir.rglob("*.py")):
         relative = path.relative_to(ROOT).as_posix()
         if "__pycache__" in relative.split("/"):

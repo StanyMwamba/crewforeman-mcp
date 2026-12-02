@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import skills
-from deepseek_mcp.config import load_config
-from deepseek_mcp.store import new_run, save_run
+from crewforeman_mcp import skills
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.store import new_run, save_run
 from tests.fakes import base_env
 
 REPO_SKILLS = Path(__file__).resolve().parent.parent / "skills"

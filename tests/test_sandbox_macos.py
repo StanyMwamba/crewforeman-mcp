@@ -7,7 +7,7 @@ import os
 import unittest
 from unittest import mock
 
-from deepseek_mcp import safety
+from crewforeman_mcp import safety
 
 
 class ProfileTests(unittest.TestCase):

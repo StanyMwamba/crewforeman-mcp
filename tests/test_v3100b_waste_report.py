@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import quality, waste_report
+from crewforeman_mcp import quality, waste_report
 
 
 CODE_PROMPT = (

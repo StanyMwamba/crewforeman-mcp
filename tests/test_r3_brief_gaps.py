@@ -13,8 +13,8 @@ import inspect
 import unittest
 from unittest import mock
 
-from deepseek_mcp import codex_worker, mimo_worker, muse_worker
-from deepseek_mcp.harness import (
+from crewforeman_mcp import codex_worker, mimo_worker, muse_worker
+from crewforeman_mcp.harness import (
     _execute_codex_target,
     _execute_mimo_target,
     _execute_muse_target,
@@ -234,7 +234,7 @@ class TestReviewerDshBinGuard(unittest.TestCase):
            "stop_reason": "ok", "transport": "t"}
 
     def _run(self, worker_mod, target_fn, bin_key):
-        from deepseek_mcp import harness, model_policy
+        from crewforeman_mcp import harness, model_policy
         cfg = {"dsh_bin": "/srv/bin/dsh",
                "mimo_bin": "/srv/bin/mimo", "muse_bin": "/srv/bin/muse",
                "codex_bin": "/srv/bin/codex",
@@ -258,21 +258,21 @@ class TestReviewerDshBinGuard(unittest.TestCase):
         return seen.get(bin_key)
 
     def test_mimo_ignores_dsh_caller_bin(self):
-        from deepseek_mcp import model_policy
+        from crewforeman_mcp import model_policy
         self.assertEqual(
             self._run(mimo_worker, model_policy.build_mimo_target,
                       "mimo_bin"),
             "/srv/bin/mimo")
 
     def test_muse_ignores_dsh_caller_bin(self):
-        from deepseek_mcp import model_policy
+        from crewforeman_mcp import model_policy
         self.assertEqual(
             self._run(muse_worker, model_policy.build_muse_target,
                       "muse_bin"),
             "/srv/bin/muse")
 
     def test_codex_ignores_dsh_caller_bin(self):
-        from deepseek_mcp import model_policy
+        from crewforeman_mcp import model_policy
         self.assertEqual(
             self._run(codex_worker, model_policy.build_codex_target,
                       "codex_bin"),
@@ -281,7 +281,7 @@ class TestReviewerDshBinGuard(unittest.TestCase):
     def test_worker_named_caller_bin_still_honored(self):
         # A caller dsh_bin that really names the worker binary (a reviewer
         # candidate carrying its own) keeps precedence over cfg.codex_bin.
-        from deepseek_mcp import harness, model_policy
+        from crewforeman_mcp import harness, model_policy
         cfg = {"dsh_bin": "/srv/bin/dsh",
                "codex_bin": "/srv/bin/codex-cfg"}
         seen = {}
@@ -304,7 +304,7 @@ class TestReviewerDshBinGuard(unittest.TestCase):
     def test_near_miss_caller_bin_falls_through(self):
         # "/srv/bin/codex-wrapper" stem is "codex-wrapper", not "codex":
         # only exact worker-named binaries are honored.
-        from deepseek_mcp import harness, model_policy
+        from crewforeman_mcp import harness, model_policy
         cfg = {"dsh_bin": "/srv/bin/dsh", "codex_bin": "/srv/bin/codex"}
         seen = {}
         real_execute = codex_worker.execute

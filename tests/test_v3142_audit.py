@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import audit
+from crewforeman_mcp import audit
 
 
 def _cfg(state_dir):
@@ -16,9 +16,9 @@ def _cfg(state_dir):
 
 class RiskTests(unittest.TestCase):
     def test_default_risky_paths(self):
-        for path in ("deepseek_mcp/sandbox_windows.py",
-                     "deepseek_mcp/jobs.py",
-                     "deepseek_mcp/loop_guard.py",
+        for path in ("crewforeman_mcp/sandbox_windows.py",
+                     "crewforeman_mcp/jobs.py",
+                     "crewforeman_mcp/loop_guard.py",
                      "install.sh",
                      ".github/workflows/ci.yml",
                      "lib/credentials.py"):
@@ -43,7 +43,7 @@ class RiskTests(unittest.TestCase):
     def test_extra_globs_are_additive(self):
         cfg = _cfg(tempfile.gettempdir()) | {"audit_risk_globs": ["billing/**"]}
         self.assertTrue(audit.detect_risk("x", ["billing/pay.py"], cfg)["risky"])
-        self.assertTrue(audit.detect_risk("x", ["deepseek_mcp/jobs.py"], cfg)["risky"])
+        self.assertTrue(audit.detect_risk("x", ["crewforeman_mcp/jobs.py"], cfg)["risky"])
 
     def test_per_job_risk_paths_are_additive(self):
         result = audit.detect_risk(
@@ -53,7 +53,7 @@ class RiskTests(unittest.TestCase):
         self.assertIn("billing/**", result["globs"])
 
     def test_risk_paths_config_key_is_loaded(self):
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         fd, path = tempfile.mkstemp(suffix=".json")
         os.close(fd)
         try:
@@ -113,7 +113,7 @@ class SamplingTests(unittest.TestCase):
 
     def test_risky_is_never_sampled_out(self):
         plan = self._prepare(sample_rate=0.0, brief="fix the sandbox",
-                             changed_paths=["deepseek_mcp/sandbox_linux.py"])
+                             changed_paths=["crewforeman_mcp/sandbox_linux.py"])
         self.assertTrue(plan["sampled"])
         self.assertEqual(plan["record"]["rate_source"], "risk")
         self.assertTrue(plan["risky"])
@@ -122,7 +122,7 @@ class SamplingTests(unittest.TestCase):
     def test_risky_job_still_consumes_a_forced_audit(self):
         audit.record_claim_failure(self.cfg, "job-1")
         plan = self._prepare(sample_rate=0.0, brief="fix the sandbox",
-                             changed_paths=["deepseek_mcp/sandbox_linux.py"])
+                             changed_paths=["crewforeman_mcp/sandbox_linux.py"])
         self.assertTrue(plan["sampled"])
         self.assertEqual(plan["record"]["rate_source"], "risk")
         self.assertTrue(plan["record"]["forced_consumed"])

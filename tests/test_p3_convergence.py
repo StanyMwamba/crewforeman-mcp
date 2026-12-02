@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import config, quality
-from deepseek_mcp.checkpoints import Checkpoint
+from crewforeman_mcp import config, quality
+from crewforeman_mcp.checkpoints import Checkpoint
 
 
 def review(round_no, defects, score=7.0, blocking=1, kind="review", **extra):

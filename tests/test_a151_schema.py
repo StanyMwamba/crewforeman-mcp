@@ -11,9 +11,9 @@ import json
 import tempfile
 from pathlib import Path
 
-from deepseek_mcp import config as config_mod
-from deepseek_mcp import jobs as jobs_mod
-from deepseek_mcp.plan_contract import normalize_workers
+from crewforeman_mcp import config as config_mod
+from crewforeman_mcp import jobs as jobs_mod
+from crewforeman_mcp.plan_contract import normalize_workers
 
 
 def test_workers_absent_is_backward_compatible():

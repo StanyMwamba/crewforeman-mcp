@@ -1,4 +1,4 @@
-"""Tests for deepseek_mcp.mimo_permissions (per-run mimocode.jsonc, W2).
+"""Tests for crewforeman_mcp.mimo_permissions (per-run mimocode.jsonc, W2).
 
 Pure stdlib unittest, Python 3.9-safe.  The suite never writes outside the
 temp dirs it creates under TMPDIR and never touches ``~/.config``: the global
@@ -14,7 +14,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import mimo_permissions as mp
+from crewforeman_mcp import mimo_permissions as mp
 
 MUTATING_COMMANDS = (
     "rm -rf /",

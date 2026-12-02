@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
-"""Thin entry point for the DeepSeek MCP server.
+"""Compatibility launcher for existing CrewForeman MCP installations."""
 
-The original launch command keeps working:
-
-    /usr/bin/python3 /path/to/deepseek_mcp.py
-
-Optional flags:
-    --tools all|mac     expose all tools (default) or only macOS tools
-    --config PATH       config file (default ~/.config/deepseek-harness-mcp/config.json)
-    --job SPEC          internal: run one detached background job
-
-Python 3.9, standard library only.
-"""
-
-import sys
-
-from deepseek_mcp.server import main
+from crewforeman_mcp import SERVER_NAME, SERVER_VERSION, __version__
+from crewforeman_mcp import __path__ as __path__
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from crewforeman_mcp.server import main
+
+    raise SystemExit(main())

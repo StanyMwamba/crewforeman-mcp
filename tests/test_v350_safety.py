@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import safety  # noqa: E402
+from crewforeman_mcp import safety  # noqa: E402
 
 # Built at runtime so the source carries no literal home path.
 _FAKE_HOME = "/" + "Users/" + "operator"
@@ -380,7 +380,7 @@ class SnapshotDiffTests(unittest.TestCase):
 
 class ReviewRedactionTests(unittest.TestCase):
     def test_materialize_review_redacts_key_and_home_path(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
 
         with tempfile.TemporaryDirectory() as ws:
             review = {"answer": (

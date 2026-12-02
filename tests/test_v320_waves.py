@@ -15,7 +15,7 @@ These are pure task-text assertions: no Harness process and no temp files.
 import re
 import unittest
 
-from deepseek_mcp import quality
+from crewforeman_mcp import quality
 
 
 BRIEF = "Design a poster with a QR code and a one-page rationale."

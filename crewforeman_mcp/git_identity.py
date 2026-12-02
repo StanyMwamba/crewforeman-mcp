@@ -18,7 +18,7 @@ and every other identity still blocks.
 
 CLI::
 
-    python -m deepseek_mcp.git_identity --repo DIR --base X --head Y \
+    python -m crewforeman_mcp.git_identity --repo DIR --base X --head Y \
         [--remote origin] [--config PATH]
 
 The exit code is non-zero when the gate blocks, so a git pre-push hook or CI
@@ -436,9 +436,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # remote is re-pointed or rewound, which would hide pushed commits).
     [ "$base" = "$zero" ] && base=""
     # Bootstrap: insert the absolute connector root at sys.path[0] before the
-    # import, so a deepseek_mcp package in the pushed repo (cwd) cannot
+    # import, so a crewforeman_mcp package in the pushed repo (cwd) cannot
     # shadow the real gate.
-    if ! "$PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); from deepseek_mcp.git_identity import main; sys.exit(main(sys.argv[2:]))' \
+    if ! "$PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); from crewforeman_mcp.git_identity import main; sys.exit(main(sys.argv[2:]))' \
             "$GATE_ROOT" --repo "$REPO" --base "$base" --head "$local_sha" \
             --remote "$remote"; then
         status=1
@@ -1355,7 +1355,7 @@ def _cli_config(path=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="python -m deepseek_mcp.git_identity",
+        prog="python -m crewforeman_mcp.git_identity",
         description="Block pushes whose commit metadata or content leaks "
                     "a personal identity or secret.",
     )

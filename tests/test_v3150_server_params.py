@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import server
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import server
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env
 
 
@@ -75,7 +75,7 @@ class HarnessRoutingParamsTests(unittest.TestCase):
             "crosscheck_crew_model": "xiaomi/mimo-v2.6-pro",
         }
         cfg = self.cfg()
-        with mock.patch("deepseek_mcp.harness.run_harness",
+        with mock.patch("crewforeman_mcp.harness.run_harness",
                         return_value=("done", {"id": "r1"}, None)) as run:
             text = server.tool_harness(dict(args), cfg)
         self.assertEqual(run.call_count, 1)
@@ -122,7 +122,7 @@ class HarnessRoutingParamsTests(unittest.TestCase):
             "builder_provider": ["mimo"],
         }
         cfg = self.cfg()
-        with mock.patch("deepseek_mcp.harness.run_harness",
+        with mock.patch("crewforeman_mcp.harness.run_harness",
                         return_value=("done", {"id": "r1"}, None)) as run:
             server.tool_harness(dict(args), cfg)
         passed = run.call_args[0][0]

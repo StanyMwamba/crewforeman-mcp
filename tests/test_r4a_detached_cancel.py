@@ -24,10 +24,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import harness as H
-from deepseek_mcp import jobs as J
-from deepseek_mcp import platforms
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import jobs as J
+from crewforeman_mcp import platforms
+from crewforeman_mcp.config import load_config
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import write_fake_dsh

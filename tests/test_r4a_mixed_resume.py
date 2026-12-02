@@ -27,8 +27,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness as H
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness as H
+from crewforeman_mcp.config import load_config
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -283,7 +283,7 @@ class TestDurableLiveState(unittest.TestCase):
     def test_status_payload_exposes_workers(self):
         # crewforeman_status (structured path) surfaces the persisted
         # per-worker state; the old payload had no worker keys at all.
-        from deepseek_mcp import jobs as J
+        from crewforeman_mcp import jobs as J
         run = {"id": "r4a2-status-test", "kind": "harness",
                "created": "2026-11-21T00:00:00+00:00",
                "title": "r4a2 status payload",
@@ -296,7 +296,7 @@ class TestDurableLiveState(unittest.TestCase):
                "unfinished_slices": [],
                "vendor_pids": [12345]}
         cfg = self._cfg()
-        from deepseek_mcp.store import save_run
+        from crewforeman_mcp.store import save_run
         save_run(dict(run), cfg, ledger=False)
         state = {"status": "running", "progress": "building",
                  "updated": "2026-11-21T00:00:00+00:00"}

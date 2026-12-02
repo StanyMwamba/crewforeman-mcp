@@ -20,7 +20,7 @@ Helpers: ``normalise_write_set``, ``write_set_contains``,
 The module is deliberately defensive: every public entry point returns a
 bounded dict/bool and never raises.  Standard library only, Python 3.9
 compatible.  Free-form error text is passed through
-``deepseek_mcp.api.redact_secrets`` and workspace paths are replaced with
+``crewforeman_mcp.api.redact_secrets`` and workspace paths are replaced with
 ``<workspace>`` before anything is persisted.
 """
 

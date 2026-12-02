@@ -37,9 +37,9 @@ Repository = "https://github.com/StanyMwamba/crewforeman-mcp"
 Issues = "https://github.com/StanyMwamba/crewforeman-mcp/issues"
 
 [project.scripts]
-crewforeman-mcp = "deepseek_mcp.server:main"
-deepseek-harness-mcp = "deepseek_mcp.server:main"
-deepseek-mcp = "deepseek_mcp.server:main"
+crewforeman-mcp = "crewforeman_mcp.server:main"
+deepseek-harness-mcp = "crewforeman_mcp.server:main"
+deepseek-mcp = "crewforeman_mcp.server:main"
 
-# Wheel contents (deepseek_mcp/*.py plus skills data files) are defined by
+# Wheel contents (crewforeman_mcp/*.py plus skills data files) are defined by
 # build_backend.py.  setup.py/setup.cfg exist only as a legacy fallback.

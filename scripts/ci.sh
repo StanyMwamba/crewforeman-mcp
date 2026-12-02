@@ -54,7 +54,7 @@ if [ -n "$GATE_BASE" ]; then
     if ! git cat-file -e "${GATE_BASE}^{commit}" 2>/dev/null; then
         GATE_BASE=$(git rev-list --max-parents=0 HEAD)
     fi
-    PYTHONPATH="$REPO_ROOT" "$PYTHON" -m deepseek_mcp.git_identity \
+    PYTHONPATH="$REPO_ROOT" "$PYTHON" -m crewforeman_mcp.git_identity \
         --repo "$REPO_ROOT" --base "$GATE_BASE" --head HEAD --remote origin \
         || fail "commit identity/content gate failed"
 fi

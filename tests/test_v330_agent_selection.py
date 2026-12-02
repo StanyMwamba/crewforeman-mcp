@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp import quality
+from crewforeman_mcp import quality
 
 
 def run(task_type, subagents, score=8.8, status="ok", cost=0.02, seconds=100,

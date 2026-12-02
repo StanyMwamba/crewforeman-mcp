@@ -22,9 +22,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness as H
-from deepseek_mcp import muse_worker as MU
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness as H
+from crewforeman_mcp import muse_worker as MU
+from crewforeman_mcp.config import load_config
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -265,7 +265,7 @@ class AllPhasePricingTests(_FakeRoot):
         # The helper chain prices every new phase name with the MiMo
         # target a standalone MiMo job resolves (guards the wiring the
         # call sites share).
-        from deepseek_mcp import model_policy
+        from crewforeman_mcp import model_policy
         cfg = self._cfg()
         target = model_policy.resolve_target(cfg, "mimo",
                                              "mimo-v2.6-flash",
@@ -808,7 +808,7 @@ class MuseRunRecordUsageTests(_FakeRoot):
                 "builder_model": "muse-ember-1.0",
                 "job_max_cost_usd": 5.0}
         with mock.patch.dict(os.environ, self.env, clear=False):
-            with mock.patch("deepseek_mcp.muse_worker.probe_muse_limit") as probe:
+            with mock.patch("crewforeman_mcp.muse_worker.probe_muse_limit") as probe:
                 with mock.patch.object(H, "_quota_probe_targets") as quota:
                     _text, run, _path = H.run_harness(args, cfg)
         probe.assert_not_called()

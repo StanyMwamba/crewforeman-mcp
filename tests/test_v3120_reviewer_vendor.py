@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import events, reviewer_backup, reviewer_vendor
-from deepseek_mcp.reviewer_vendor import (
+from crewforeman_mcp import events, reviewer_backup, reviewer_vendor
+from crewforeman_mcp.reviewer_vendor import (
     DECLINE_OPTION,
     QUESTION,
     ReviewerVendorConflict,

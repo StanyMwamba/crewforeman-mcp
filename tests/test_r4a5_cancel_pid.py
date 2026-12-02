@@ -27,8 +27,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from deepseek_mcp import jobs  # noqa: E402
-from deepseek_mcp import platforms  # noqa: E402
+from crewforeman_mcp import jobs  # noqa: E402
+from crewforeman_mcp import platforms  # noqa: E402
 
 
 def _run_id(idx):
@@ -178,7 +178,7 @@ def _public_cancel(run_id, cfg):
     """
     server = None
     try:
-        from deepseek_mcp import server as _server
+        from crewforeman_mcp import server as _server
         server = _server
     except Exception:
         server = None
@@ -369,7 +369,7 @@ class CancelPidTest(unittest.TestCase):
         """SDK spawn must invoke the registration callback (transport)."""
         import inspect
 
-        from deepseek_mcp import transport as _transport
+        from crewforeman_mcp import transport as _transport
         self.assertIn(
             "on_spawn",
             inspect.signature(_transport.SdkClient.__init__).parameters,
@@ -410,7 +410,7 @@ class CancelPidTest(unittest.TestCase):
         """_sdk_execution must forward proc_cb (one mechanism)."""
         import inspect
 
-        from deepseek_mcp import harness as _harness
+        from crewforeman_mcp import harness as _harness
         self.assertIn(
             "proc_cb",
             inspect.signature(_harness._sdk_execution).parameters,

@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import failure_notes, harness, quality
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import failure_notes, harness, quality
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_script
 
 
@@ -279,7 +279,7 @@ class GateFailureIntegrationTests(unittest.TestCase):
                 harness.run_harness(args, self.cfg)
 
     def test_gate_resume_reuses_baseline_and_revision_cap(self):
-        from deepseek_mcp.store import save_run
+        from crewforeman_mcp.store import save_run
         self.cfg._values.update({
             "gate_max_revisions": 1, "gate_tests": "off", "gate_lint": "off",
         })

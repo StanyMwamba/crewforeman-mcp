@@ -14,9 +14,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness, health
-from deepseek_mcp.config import load_config
-from deepseek_mcp.health import FailureClass, RetryPolicy
+from crewforeman_mcp import harness, health
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.health import FailureClass, RetryPolicy
 import tests
 from tests.fakes import base_env, write_fake_dsh, write_fake_script
 

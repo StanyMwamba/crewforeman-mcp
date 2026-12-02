@@ -6,8 +6,8 @@ import re
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import __version__, config, server
-from deepseek_mcp.config import DEFAULTS, load_config
+from crewforeman_mcp import __version__, config, server
+from crewforeman_mcp.config import DEFAULTS, load_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = REPO_ROOT / "README.md"

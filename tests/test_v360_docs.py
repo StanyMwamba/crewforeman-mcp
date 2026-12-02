@@ -11,7 +11,7 @@ import os
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import config
+from crewforeman_mcp import config
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +21,7 @@ OPERATIONS = REPO_ROOT / "docs" / "OPERATIONS.md"
 STATUS = REPO_ROOT / "docs" / "STATUS.md"
 LIMITATIONS = REPO_ROOT / "docs" / "LIMITATIONS.md"
 SMOKE = REPO_ROOT / "scripts" / "smoke_mcp.py"
-SERVER = REPO_ROOT / "deepseek_mcp" / "server.py"
+SERVER = REPO_ROOT / "crewforeman_mcp" / "server.py"
 
 
 def _flat(path):
@@ -114,8 +114,8 @@ class RetentionAndBudgetDocsTests(unittest.TestCase):
             self.assertIn("`%s`" % key, text)
         for stale in ("runs_dir", "traces_dir", "base_dir"):
             self.assertNotIn(stale, text)
-        self.assertIn("from deepseek_mcp.retention import cleanup", text)
-        self.assertIn("from deepseek_mcp.retention import secure_tree", text)
+        self.assertIn("from crewforeman_mcp.retention import cleanup", text)
+        self.assertIn("from crewforeman_mcp.retention import secure_tree", text)
         self.assertIn("ValueError", text)
         self.assertNotIn("UnsafePathError", text)
         self.assertIn("`(directories, files)`", text)

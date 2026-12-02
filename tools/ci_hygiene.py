@@ -100,7 +100,7 @@ def _runs_on(block):
 def _version_checks(errors):
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     setup_cfg = (ROOT / "setup.cfg").read_text(encoding="utf-8")
-    config_py = (ROOT / "deepseek_mcp" / "config.py").read_text(encoding="utf-8")
+    config_py = (ROOT / "crewforeman_mcp" / "config.py").read_text(encoding="utf-8")
     m = re.search(r'^requires-python\s*=\s*">=([0-9.]+)"', pyproject, re.M)
     if not m:
         errors.append("pyproject.toml lacks requires-python >=3.9")
@@ -231,7 +231,7 @@ def _workflow_checks(errors):
 
 def _pid_alive_checks(errors):
     pattern = re.compile(r"os\.kill\([^)]*,\s*0\s*\)")
-    for path in sorted((ROOT / "deepseek_mcp").glob("*.py")):
+    for path in sorted((ROOT / "crewforeman_mcp").glob("*.py")):
         if path.name == "platforms.py":
             continue
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

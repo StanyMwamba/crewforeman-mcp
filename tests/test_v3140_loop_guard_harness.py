@@ -8,8 +8,8 @@ import types
 import unittest
 from unittest import mock
 
-from deepseek_mcp import harness, quality, safety, status
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness, quality, safety, status
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_script
 
 
@@ -241,7 +241,7 @@ class LoopGuardHarnessTests(unittest.TestCase):
         self.assertIsNotNone(harness._make_loop_guard(cfg, "wave 1 builder"))
 
     def test_builder_guard_uses_config_and_observe_is_guarded(self):
-        fake_mod = types.ModuleType("deepseek_mcp.loop_guard")
+        fake_mod = types.ModuleType("crewforeman_mcp.loop_guard")
         captured = {}
 
         class StubGuard:
@@ -258,8 +258,8 @@ class LoopGuardHarnessTests(unittest.TestCase):
                 return {}
 
         fake_mod.LoopGuard = StubGuard
-        old = sys.modules.get("deepseek_mcp.loop_guard")
-        sys.modules["deepseek_mcp.loop_guard"] = fake_mod
+        old = sys.modules.get("crewforeman_mcp.loop_guard")
+        sys.modules["crewforeman_mcp.loop_guard"] = fake_mod
         try:
             cfg = FakeCfg()
             guard = harness._make_loop_guard(cfg, "builder", clock=object())
@@ -268,9 +268,9 @@ class LoopGuardHarnessTests(unittest.TestCase):
             self.assertIs(captured["config"], cfg)
         finally:
             if old is None:
-                sys.modules.pop("deepseek_mcp.loop_guard", None)
+                sys.modules.pop("crewforeman_mcp.loop_guard", None)
             else:
-                sys.modules["deepseek_mcp.loop_guard"] = old
+                sys.modules["crewforeman_mcp.loop_guard"] = old
 
     def test_hard_stop_status_is_a_known_failure_status(self):
         self.assertIn("stopped", status.STATUSES)
@@ -334,7 +334,7 @@ class LoopGuardHarnessTests(unittest.TestCase):
         action = {"signal": "repeat_tool",
                   "evidence": {"signal": "repeat_tool", "count": 4,
                                "threshold": 3}}
-        with mock.patch("deepseek_mcp.api.call_deepseek",
+        with mock.patch("crewforeman_mcp.api.call_deepseek",
                         side_effect=fake_call):
             self.assertTrue(harness._confirm_loop_signal(cfg, action))
         self.assertEqual(len(calls), 1)
@@ -343,7 +343,7 @@ class LoopGuardHarnessTests(unittest.TestCase):
         self.assertIn("CONFIRM", calls[0][0][0]["content"])
 
         cfg.loop_guard_confirm = False
-        with mock.patch("deepseek_mcp.api.call_deepseek",
+        with mock.patch("crewforeman_mcp.api.call_deepseek",
                         side_effect=fake_call):
             self.assertTrue(harness._confirm_loop_signal(cfg, action))
         self.assertEqual(len(calls), 1, "confirm must be off by default")

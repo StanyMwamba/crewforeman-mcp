@@ -11,10 +11,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from deepseek_mcp import model_policy as mp
-from deepseek_mcp import progress as pg
-from deepseek_mcp import status as st
-from deepseek_mcp import transport as tp
+from crewforeman_mcp import model_policy as mp
+from crewforeman_mcp import progress as pg
+from crewforeman_mcp import status as st
+from crewforeman_mcp import transport as tp
 
 
 def test_mimo_run_record_transport_is_mimo():

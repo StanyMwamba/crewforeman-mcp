@@ -5,7 +5,7 @@ mention ``os.kill(pid, 0)`` must not trip it.  On Windows, signal 0 is not a
 harmless liveness probe: CPython routes ``os.kill`` through
 ``GenerateConsoleCtrlEvent``/``TerminateProcess``, so a "probe" can be delivered
 as CTRL_C_EVENT (or kill the process).  The only legal occurrence is the POSIX
-branch of :func:`deepseek_mcp.platforms.pid_alive`; every other module must call
+branch of :func:`crewforeman_mcp.platforms.pid_alive`; every other module must call
 that helper instead.
 
 The second class pins ``store.load_runs`` behaviour for a truncated/corrupt
@@ -19,7 +19,7 @@ current file contains.  The scan reports the rule and object id only, never the
 matched text.
 
 The fourth class runs the product's own secret rule set
-(:func:`deepseek_mcp.gate.scan_tree`) over the repository.  It is the same
+(:func:`crewforeman_mcp.gate.scan_tree`) over the repository.  It is the same
 scanner the deterministic gate uses, so a credential-shaped fixture literal
 fails in the suite instead of in review.  Fixtures that exist to test the
 allowlist must carry an inline allowlist marker.
@@ -32,8 +32,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import gate, store
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import gate, store
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env
 
 
@@ -78,7 +78,7 @@ def _allowed_lines(tree):
 def _scan_repository(root):
     """Return ``path:line`` for every forbidden signal-0 kill under root."""
     violations = []
-    for subdir in ("deepseek_mcp", "tests", "tools"):
+    for subdir in ("crewforeman_mcp", "tests", "tools"):
         base = root / subdir
         if not base.is_dir():
             continue
@@ -89,7 +89,7 @@ def _scan_repository(root):
             if not lines:
                 continue
             allowed = set()
-            if relative == "deepseek_mcp/platforms.py":
+            if relative == "crewforeman_mcp/platforms.py":
                 allowed = _allowed_lines(tree)
             for line in sorted(lines - allowed):
                 violations.append("%s:%d" % (relative, line))
@@ -117,7 +117,7 @@ class PidLivenessScanTests(unittest.TestCase):
             "platforms.pid_alive instead: %s" % ", ".join(violations))
 
     def test_platforms_keeps_exactly_the_posix_probe(self):
-        path = REPO_ROOT / "deepseek_mcp" / "platforms.py"
+        path = REPO_ROOT / "crewforeman_mcp" / "platforms.py"
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         self.assertEqual(len(_allowed_lines(tree)), 1)
 

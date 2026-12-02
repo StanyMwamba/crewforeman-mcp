@@ -22,7 +22,7 @@ stall the run until the deadline tree-kills it.
 Auth is ``codex login`` (ChatGPT subscription); never a key on argv or env.
 CrewForeman MUST NEVER pass ``--dangerously-bypass-approvals-and-sandbox``
 or ``--full-auto`` for reviews.  The public API mirrors
-:mod:`deepseek_mcp.muse_worker`: ``is_codex_target``, ``build_argv``,
+:mod:`crewforeman_mcp.muse_worker`: ``is_codex_target``, ``build_argv``,
 ``parse_event``, ``execute``, ``ping`` and ``resume``.
 
 JSONL events (real sample:

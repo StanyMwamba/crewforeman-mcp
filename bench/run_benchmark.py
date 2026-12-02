@@ -37,7 +37,7 @@ from pathlib import Path
 def _find_root(start):
     """Find the checkout root from either ``bench/`` or this draft folder."""
     for parent in [start] + list(start.parents):
-        if (parent / "deepseek_mcp").is_dir() and (parent / "deepseek_mcp.py").is_file():
+        if (parent / "crewforeman_mcp").is_dir() and (parent / "deepseek_mcp.py").is_file():
             return parent
     return start
 
@@ -46,8 +46,8 @@ ROOT = _find_root(Path(__file__).resolve().parent)
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from deepseek_mcp.config import load_config  # noqa: E402
-from deepseek_mcp.store import load_runs  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp.store import load_runs  # noqa: E402
 
 
 TASKS = [

@@ -28,7 +28,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from deepseek_mcp import jobs  # noqa: E402
+from crewforeman_mcp import jobs  # noqa: E402
 
 # Byte-shape of cancel_job's intent write (jobs.cancel_job): status stays
 # non-terminal while progress + cancel_requested mark the in-flight cancel.

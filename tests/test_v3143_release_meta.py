@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import deepseek_mcp
-from deepseek_mcp import config, harness, observability
+import crewforeman_mcp
+from crewforeman_mcp import config, harness, observability
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = "3.15.1"
@@ -18,7 +18,7 @@ VERSION = "3.15.1"
 
 class VersionTests(unittest.TestCase):
     def test_package_versions_match(self):
-        self.assertEqual(deepseek_mcp.__version__, VERSION)
+        self.assertEqual(crewforeman_mcp.__version__, VERSION)
         self.assertEqual(config.SERVER_VERSION, VERSION)
         self.assertEqual(observability.SERVICE_VERSION, VERSION)
 

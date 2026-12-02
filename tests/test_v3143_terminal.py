@@ -14,7 +14,7 @@ Windows-compatible: no shell, no network, tempfile only.
 import sys
 import unittest
 
-from deepseek_mcp import harness, jobs, status
+from crewforeman_mcp import harness, jobs, status
 
 
 def _run(**overrides):
@@ -147,7 +147,7 @@ class TerminalGateTests(unittest.TestCase):
         self.assertIn("crosscheck_below_threshold", message)
 
     def test_real_time_limit_selection_is_infrastructure(self):
-        from deepseek_mcp import reviewer_vendor
+        from crewforeman_mcp import reviewer_vendor
         candidate = {"name": "kimi", "vendor": "Kimi (Moonshot)",
                      "model": "", "enabled": True, "error": None,
                      "dsh_bin": sys.executable, "patch": "",
@@ -207,7 +207,7 @@ class SandboxWarningOnErrorPathTests(unittest.TestCase):
 
     def test_unknown_run_still_names_the_opt_out(self):
         import tempfile
-        from deepseek_mcp import config
+        from crewforeman_mcp import config
         with tempfile.TemporaryDirectory() as tmp:
             cfg = config.Config({"os_sandbox": "off", "jobs_dir": tmp})
             with self.assertRaises(RuntimeError) as ctx:

@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 # The gate must come from the connector's own source tree, never from the
-# repository being pushed (a repo-root ``deepseek_mcp`` package would shadow
+# repository being pushed (a repo-root ``crewforeman_mcp`` package would shadow
 # it).  This file lives in ``<connector>/scripts/ship_push.py``.
 CONNECTOR_ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,7 +53,7 @@ def _guard_argv(argv):
 
 def _load_config():
     try:
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
     except Exception:
         return {}
     try:
@@ -85,7 +85,7 @@ def main(argv=None):
     # was actually loaded lives under that root.
     sys.path.insert(0, str(CONNECTOR_ROOT))
     try:
-        from deepseek_mcp import git_identity
+        from crewforeman_mcp import git_identity
     except Exception as exc:  # noqa: BLE001 - fail closed
         print("ship-push: cannot import the connector gate: %s" % exc,
               file=sys.stderr)
@@ -112,7 +112,7 @@ def main(argv=None):
     cfg = _load_config()
     if args.config:
         try:
-            from deepseek_mcp.config import load_config
+            from crewforeman_mcp.config import load_config
             cfg = load_config(args.config)
         except Exception as exc:  # noqa: BLE001 - fail closed
             print("ship-push: cannot read %s: %s" % (args.config, exc),

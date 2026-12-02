@@ -32,9 +32,9 @@ checker crew by rotation, so no crew ever checks a part it built. A rescued
 part keeps that rule.
 
 ```json
-{"version": 1, "write_set": ["deepseek_mcp/a.py", "tests/test_a.py"],
+{"version": 1, "write_set": ["crewforeman_mcp/a.py", "tests/test_a.py"],
  "parts": [
-   {"id": "p1", "title": "module", "write_set": ["deepseek_mcp/a.py"]},
+   {"id": "p1", "title": "module", "write_set": ["crewforeman_mcp/a.py"]},
    {"id": "p2", "title": "tests", "write_set": ["tests/test_a.py"],
     "depends_on": ["p1"]}]}
 ```
@@ -203,7 +203,7 @@ or, for a specification finding that cannot be executed, the exact source it
 quotes:
 
 ```json
-{"repro": {"file": "deepseek_mcp/safety.py", "line": 412,
+{"repro": {"file": "crewforeman_mcp/safety.py", "line": 412,
            "quote": "if mode == \"off\":"}}
 ```
 

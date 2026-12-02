@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp.checkpoints import Checkpoint, resume_plan  # noqa: E402
+from crewforeman_mcp.checkpoints import Checkpoint, resume_plan  # noqa: E402
 
 
 class CheckpointTest(unittest.TestCase):

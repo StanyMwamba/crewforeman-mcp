@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepseek_mcp.harness import (
+from crewforeman_mcp.harness import (
     MixedJobUnsplittable,
     _xcheck_scoped_checkout,
     _xcheck_validate_and_merge,

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import mimo_worker, safety  # noqa: E402
+from crewforeman_mcp import mimo_worker, safety  # noqa: E402
 
 STANDARD_STATE_DIRS = (
     "~/.local/share/mimocode",

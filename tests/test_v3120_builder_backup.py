@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import builder_backup as bb
+from crewforeman_mcp import builder_backup as bb
 
 
 def cfg(**overrides):

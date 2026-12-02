@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import mimo_worker  # noqa: E402
+from crewforeman_mcp import mimo_worker  # noqa: E402
 
 VAR = "MIMOCODE_AUTO_APPROVE_DELETE"
 
@@ -114,13 +114,13 @@ class ExecuteEnvWiringTests(_EnvBase):
             return _FakeProc()
 
         cfg = {"os_sandbox": True}
-        with mock.patch("deepseek_mcp.mimo_worker.subprocess.Popen",
+        with mock.patch("crewforeman_mcp.mimo_worker.subprocess.Popen",
                         side_effect=fake_popen), \
-                mock.patch("deepseek_mcp.mimo_worker._mimo_state_dirs",
+                mock.patch("crewforeman_mcp.mimo_worker._mimo_state_dirs",
                            return_value=[], create=True), \
-                mock.patch("deepseek_mcp.safety.sandbox_policy",
+                mock.patch("crewforeman_mcp.safety.sandbox_policy",
                            return_value={"os_sandbox": True}), \
-                mock.patch("deepseek_mcp.safety.wrap_command",
+                mock.patch("crewforeman_mcp.safety.wrap_command",
                            side_effect=lambda argv, policy, workspace, **kw:
                            (argv, dict(wrap_meta))):
             result = mimo_worker.execute(

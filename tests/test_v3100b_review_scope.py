@@ -1,4 +1,4 @@
-"""Tests for deepseek_mcp.review_scope and its quality.parse_review wiring.
+"""Tests for crewforeman_mcp.review_scope and its quality.parse_review wiring.
 
 Part B item 2 (3.10.0): pre-existing findings are non-blocking follow-ups,
 except security/data-loss ones, which stay blocking and are tagged.  The
@@ -16,7 +16,7 @@ downgrade anything.  The stored ``text`` has the leading tag removed.
 
 import unittest
 
-from deepseek_mcp import quality, review_scope
+from crewforeman_mcp import quality, review_scope
 
 
 FOUR_PHRASES = (

@@ -1,7 +1,7 @@
 import re
 import unittest
 
-from deepseek_mcp import harness, quality
+from crewforeman_mcp import harness, quality
 
 
 class WaveInstructionTests(unittest.TestCase):

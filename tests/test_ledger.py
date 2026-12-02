@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import ledger, spend, store
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import ledger, spend, store
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env
 
 

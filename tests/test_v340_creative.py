@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp import quality
+from crewforeman_mcp import quality
 
 
 class CreativeBuilderContractTests(unittest.TestCase):

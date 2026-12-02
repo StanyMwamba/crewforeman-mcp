@@ -1,4 +1,4 @@
-"""Tests for deepseek_mcp.git_identity (FIX 4 commit-identity gate).
+"""Tests for crewforeman_mcp.git_identity (FIX 4 commit-identity gate).
 
 stdlib unittest; Windows-compatible (tempfile/pathlib, no shell, no network).
 """
@@ -13,11 +13,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import deepseek_mcp
-from deepseek_mcp import config as config_mod
-from deepseek_mcp import git_identity
+import crewforeman_mcp
+from crewforeman_mcp import config as config_mod
+from crewforeman_mcp import git_identity
 
-REPO_ROOT = Path(deepseek_mcp.__file__).resolve().parent.parent
+REPO_ROOT = Path(crewforeman_mcp.__file__).resolve().parent.parent
 
 CFG = {
     "git_identity": {"name": "crewforeman-mcp", "email": "noreply@example.com"},
@@ -356,7 +356,7 @@ class GitIdentityTest(unittest.TestCase):
         self.assertTrue(hook.is_file())
         text = hook.read_text(encoding="utf-8")
         self.assertIn("CrewForeman pre-push gate (auto-installed)", text)
-        self.assertIn("deepseek_mcp.git_identity", text)
+        self.assertIn("crewforeman_mcp.git_identity", text)
         # A CRLF refs stream must not leave a CR in the sha handed to git.
         self.assertIn("tr -d '\\r'", text)
         # The installed hook must be able to import the package even when the
@@ -698,7 +698,7 @@ class GitIdentityTest(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(REPO_ROOT)
         proc = subprocess.run(
-            [sys.executable, "-m", "deepseek_mcp.git_identity",
+            [sys.executable, "-m", "crewforeman_mcp.git_identity",
              "--repo", str(self.repo), "--base", base, "--head", "HEAD",
              "--remote", "upstream", "--config", str(cfg_path)],
             cwd=str(self.repo), env=env, text=True,
@@ -733,7 +733,7 @@ class GitIdentityTest(unittest.TestCase):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(REPO_ROOT)
         proc = subprocess.run(
-            [sys.executable, "-m", "deepseek_mcp.git_identity",
+            [sys.executable, "-m", "crewforeman_mcp.git_identity",
              "--repo", str(self.repo), "--base", base, "--head", "HEAD",
              "--config", str(cfg_path)],
             cwd=str(self.repo), env=env, text=True,

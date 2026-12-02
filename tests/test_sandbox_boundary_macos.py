@@ -63,7 +63,7 @@ def _fresh_dir(prefix):
 
 
 def _run(tc, workspace, tmpdir, op, target):
-    from deepseek_mcp import safety
+    from crewforeman_mcp import safety
     policy = {"os_sandbox": True, "os_sandbox_mode": "require",
               "sandbox": "workspace-write",
               "os_sandbox_policy": {"kind": "seatbelt"}}
@@ -84,7 +84,7 @@ def run_boundary(tc):
         tc.skipTest("macOS boundary requires darwin")
     if os.environ.get("CF_ALLOW_NESTED_SANDBOX") == "1":
         skip_or_fail(tc, "CF_ALLOW_NESTED_SANDBOX=1 (developer host)")
-    from deepseek_mcp import safety
+    from crewforeman_mcp import safety
     usable = getattr(safety, "seatbelt_usable", lambda force=False: False)(False)
     if not usable:
         skip_or_fail(tc, "sandbox-exec/Seatbelt unavailable on this host")

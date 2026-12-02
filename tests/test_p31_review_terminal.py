@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from deepseek_mcp import jobs, status, work
+from crewforeman_mcp import jobs, status, work
 
 RUN_ID = "20990101-120001-abcdef"
 
@@ -163,8 +163,8 @@ class HarnessReviewInFlightTests(unittest.TestCase):
 
     def test_harness_refuses_ok_when_review_phase_is_in_flight(self):
         from unittest import mock
-        from deepseek_mcp import harness
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import harness
+        from crewforeman_mcp.config import load_config
         from tests.fakes import base_env, write_fake_dsh
 
         tmp = tempfile.TemporaryDirectory()
@@ -209,7 +209,7 @@ class HarnessReviewInFlightTests(unittest.TestCase):
 
 class ResumeReviewFinalizeTests(unittest.TestCase):
     def test_all_phases_done_with_in_flight_review_is_not_ok(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         result = harness._resume_final_status(
             {"status": "running", "independent_review": True,
              "review_in_flight": True},
@@ -219,7 +219,7 @@ class ResumeReviewFinalizeTests(unittest.TestCase):
         self.assertIn("in flight", result["review_error"])
 
     def test_all_phases_done_without_recorded_review_is_not_ok(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         result = harness._resume_final_status(
             {"status": "running", "independent_review": True},
             [], spec={"independent_review": True})
@@ -227,7 +227,7 @@ class ResumeReviewFinalizeTests(unittest.TestCase):
         self.assertIn("no review round", result["review_error"])
 
     def test_recorded_accepted_review_still_finishes_ok(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         review = {"kind": "review", "round": 1, "score": 9.0,
                   "blocking_defects": 0}
         result = harness._resume_final_status(
@@ -242,7 +242,7 @@ class ResumeReviewFinalizeTests(unittest.TestCase):
 
 class ResumeReviewInFlightStatusTests(unittest.TestCase):
     def test_saved_running_status_after_a_recorded_round_is_not_ok(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         prior = [{"kind": "review", "round": 1, "score": 9.0,
                   "blocking_defects": 0}]
         result = harness._resume_final_status(
@@ -252,7 +252,7 @@ class ResumeReviewInFlightStatusTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
 
     def test_saved_disabled_status_with_recorded_below_gate_is_not_ok(self):
-        from deepseek_mcp import harness
+        from crewforeman_mcp import harness
         prior = [{"kind": "review", "round": 1, "score": 7.0,
                   "blocking_defects": 2}]
         result = harness._resume_final_status(

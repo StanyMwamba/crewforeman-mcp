@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import mimo_worker  # noqa: E402
+from crewforeman_mcp import mimo_worker  # noqa: E402
 
 try:
     from tests import mimo_fakes
@@ -176,7 +176,7 @@ class ServeSandboxCase(unittest.TestCase):
             captured["env"] = dict(env or {})
             return _FakeServeProc(url=url)
 
-        with mock.patch("deepseek_mcp.mimo_worker.subprocess.Popen",
+        with mock.patch("crewforeman_mcp.mimo_worker.subprocess.Popen",
                         side_effect=_fake_popen):
             with mock.patch.object(mimo_worker.MimoServer, "ready",
                                    return_value=True):
@@ -195,7 +195,7 @@ class ServeSandboxCase(unittest.TestCase):
             host="127.0.0.1", port=0, ready_timeout=5.0,
             workspace=self.workspace)
         self.addCleanup(server.cleanup)
-        with mock.patch("deepseek_mcp.safety.sandbox_status",
+        with mock.patch("crewforeman_mcp.safety.sandbox_status",
                         return_value=dict(UNAVAILABLE_STATUS)):
             with self.assertRaises(RuntimeError) as caught:
                 server.start()
@@ -212,7 +212,7 @@ class ServeSandboxCase(unittest.TestCase):
         def _wrap(cmd, policy, workspace, **kwargs):
             return list(cmd), dict(UNWRAPPED_META)
 
-        with mock.patch("deepseek_mcp.safety.wrap_command",
+        with mock.patch("crewforeman_mcp.safety.wrap_command",
                         side_effect=_wrap):
             server, url, _captured = self.start_server_without_bind(
                 {"mimo_bin": str(self.serve_fake),
@@ -249,7 +249,7 @@ class ServeSandboxCase(unittest.TestCase):
 
         cfg = {"mimo_bin": str(self.serve_fake),
                "mimo_os_sandbox": "require"}
-        with mock.patch("deepseek_mcp.safety.wrap_command",
+        with mock.patch("crewforeman_mcp.safety.wrap_command",
                         side_effect=_wrap):
             server, url, captured = self.start_server_without_bind(cfg)
         try:
@@ -276,7 +276,7 @@ class ServeSandboxCase(unittest.TestCase):
         self.setenv(MIMOCODE_AUTO_APPROVE_DELETE="1")
         cfg = {"mimo_bin": str(self.serve_fake),
                "mimo_os_sandbox": "auto"}
-        with mock.patch("deepseek_mcp.safety.wrap_command",
+        with mock.patch("crewforeman_mcp.safety.wrap_command",
                         side_effect=_wrap):
             server, _url, captured = self.start_server_without_bind(cfg)
         try:
@@ -289,7 +289,7 @@ class ServeSandboxCase(unittest.TestCase):
     def test_off_never_wraps_serve(self):
         cfg = {"mimo_bin": str(self.serve_fake),
                "mimo_os_sandbox": "off", "os_sandbox": "require"}
-        with mock.patch("deepseek_mcp.safety.wrap_command") as wrap:
+        with mock.patch("crewforeman_mcp.safety.wrap_command") as wrap:
             server, _url, captured = self.start_server_without_bind(cfg)
             wrap.assert_not_called()
         try:
@@ -304,7 +304,7 @@ class ServeSandboxCase(unittest.TestCase):
     def test_unset_config_serve_stays_unwrapped(self):
         # Legacy behaviour: with neither os_sandbox key set, start() keeps
         # the old unwrapped launch and says so in the record.
-        with mock.patch("deepseek_mcp.safety.wrap_command") as wrap:
+        with mock.patch("crewforeman_mcp.safety.wrap_command") as wrap:
             server, _url, _captured = self.start_server_without_bind(
                 {"mimo_bin": str(self.serve_fake)})
             wrap.assert_not_called()
@@ -323,7 +323,7 @@ class ServeSandboxCase(unittest.TestCase):
 
         cfg = {"mimo_bin": str(self.serve_fake),
                "mimo_os_sandbox": "require"}
-        with mock.patch("deepseek_mcp.safety.wrap_command",
+        with mock.patch("crewforeman_mcp.safety.wrap_command",
                         side_effect=_wrap):
             # Bind-free serve launch; the wrap mock stays active for the
             # attach client below so its own require boundary is

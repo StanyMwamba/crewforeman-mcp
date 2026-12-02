@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import config, harness, safety
+from crewforeman_mcp import config, harness, safety
 from tests.fakes import write_fake_dsh
 
 
@@ -95,7 +95,7 @@ class BlockedSpawnTests(unittest.TestCase):
     def test_sdk_blocked_never_constructs_client(self):
         import time
         started = time.time()
-        from deepseek_mcp import transport
+        from crewforeman_mcp import transport
         with mock.patch.object(transport, "SdkClient",
                                side_effect=AssertionError("must not spawn")):
             result = harness._sdk_execution(

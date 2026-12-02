@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import plan_contract as pc
+from crewforeman_mcp import plan_contract as pc
 
 
 def snap(files):

@@ -83,7 +83,7 @@ def _windows():
         return {"os": "win32", "mechanism": "windows-write-restricted",
                 "abi": None, "usable": False, "detail": "not Windows"}
     try:
-        from deepseek_mcp import sandbox_windows
+        from crewforeman_mcp import sandbox_windows
     except Exception as exc:  # noqa: BLE001 - probe reports, never raises
         return {"os": "win32", "mechanism": "windows-write-restricted",
                 "abi": None, "usable": False,

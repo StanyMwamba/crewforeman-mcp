@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import mimo_worker, quality  # noqa: E402
+from crewforeman_mcp import mimo_worker, quality  # noqa: E402
 
 # Snapshot of the vendor="dsh" (default) output of
 # build_harness_task('Do the thing', 8, 'chosen reason') taken BEFORE the
@@ -123,7 +123,7 @@ class TestRecordLabels(unittest.TestCase):
         self.assertEqual(record2["os_sandbox"]["wrapped"], False)
 
     def test_d3_wrap_command_meta_is_honest(self):
-        from deepseek_mcp import safety
+        from crewforeman_mcp import safety
         argv, meta = safety.wrap_command(
             ["mimo", "run", "t"], {"os_sandbox": False}, "/tmp")
         self.assertFalse(meta["wrapped"])

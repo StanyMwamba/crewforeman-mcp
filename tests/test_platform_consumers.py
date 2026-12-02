@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import authority, credentials, failure_notes, gate, progress
-from deepseek_mcp import platforms, review_context
+from crewforeman_mcp import authority, credentials, failure_notes, gate, progress
+from crewforeman_mcp import platforms, review_context
 
 
 class FakeProc(object):

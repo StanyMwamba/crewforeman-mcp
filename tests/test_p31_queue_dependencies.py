@@ -12,12 +12,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import admission, jobs, server
-from deepseek_mcp.admission import (
+from crewforeman_mcp import admission, jobs, server
+from crewforeman_mcp.admission import (
     AdmissionController, AdmissionStore, DependencyError, PRIORITY_BUILD,
     PRIORITY_RESUME,
 )
-from deepseek_mcp.config import load_config
+from crewforeman_mcp.config import load_config
 
 
 def _tmpdir(case, prefix="p31-"):

@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import unittest
 
-from deepseek_mcp import pipeline, plan_contract
+from crewforeman_mcp import pipeline, plan_contract
 
 
 def _actual(created=None, modified=None, deleted=None, root=None):
@@ -134,14 +134,14 @@ class ProductSubfolderTest(unittest.TestCase):
         # Workspace root IS the checkout, so a plan that drops the package
         # directory must not be normalised into a match.
         os.makedirs(os.path.join(self.root, ".git"), exist_ok=True)
-        os.makedirs(os.path.join(self.root, "deepseek_mcp"), exist_ok=True)
-        actual = _actual(created=["deepseek_mcp/gate.py"], root=self.root)
+        os.makedirs(os.path.join(self.root, "crewforeman_mcp"), exist_ok=True)
+        actual = _actual(created=["crewforeman_mcp/gate.py"], root=self.root)
         plan = _plan(files=["gate.py"], write_set=["gate.py"])
         mismatches = plan_contract.compare_plan(plan, actual)
         self.assertEqual([m["type"] for m in mismatches],
                          ["missing_file", "unexpected_file"])
         self.assertEqual([m["path"] for m in mismatches],
-                         ["gate.py", "deepseek_mcp/gate.py"])
+                         ["gate.py", "crewforeman_mcp/gate.py"])
 
     def test_no_root_evidence_means_no_normalisation(self):
         # Without a known workspace root there is no evidence that repo/ is a

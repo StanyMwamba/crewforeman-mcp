@@ -20,8 +20,8 @@ from pathlib import Path
 from unittest import mock
 
 import tests
-from deepseek_mcp import store
-from deepseek_mcp.config import load_config as real_load_config
+from crewforeman_mcp import store
+from crewforeman_mcp.config import load_config as real_load_config
 from tests import isolation
 
 

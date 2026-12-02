@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from deepseek_mcp import quality, review_context as rc
+from crewforeman_mcp import quality, review_context as rc
 
 
 def _tmpdir():

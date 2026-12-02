@@ -76,7 +76,7 @@ class PerTestIsolationTests(unittest.TestCase):
             os.unlink(name)
 
     def test_default_config_derives_all_roots_inside_the_case(self):
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
 
         case = self._case()
         cfg = load_config(config_path=case / "config.json", env=dict(os.environ))
@@ -97,7 +97,7 @@ class PerTestIsolationTests(unittest.TestCase):
         self.assertEqual(os.environ["CREWFOREMAN_STATE_DIR"], outer_state)
 
     def test_inherited_per_key_aliases_are_cleared_and_restored(self):
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
 
         outer_names = isolation.CLEARED_ENV_VARS + ("DSH_SESSIONS_DIR",)
         outer = {name: str(Path(tempfile.gettempdir()) / "p34a-outer" / name)

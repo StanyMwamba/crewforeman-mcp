@@ -87,7 +87,7 @@ permission map as pure JSON (``{"permission": {...}}``) into the
 ``mimocode.jsonc``.  The fake parses that env var at the start of run/serve
 and ENFORCES it; an absent or empty value means no enforcement (the
 pre-3.15 behaviour).  The rules, matching the
-``deepseek_mcp.mimo_permissions`` map shape (``read``, ``edit``, ``glob``,
+``crewforeman_mcp.mimo_permissions`` map shape (``read``, ``edit``, ``glob``,
 ``grep``, ``list``, ``bash``, ``task``, ``actor``, ``skill``, ``webfetch``,
 ``external_directory``; values are plain ``allow``/``deny`` strings or
 glob-maps as for ``bash``):

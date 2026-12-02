@@ -10,12 +10,12 @@ No network, no paid calls.
 
 import unittest
 
-from deepseek_mcp.config import Config
-from deepseek_mcp.crosscheck import (
+from crewforeman_mcp.config import Config
+from crewforeman_mcp.crosscheck import (
     CrosscheckCrewVendorConflict,
     select_crew_target,
 )
-from deepseek_mcp.model_policy import DEFAULT_MIMO_MODEL
+from crewforeman_mcp.model_policy import DEFAULT_MIMO_MODEL
 
 MIMO_VENDOR = "Xiaomi (MiMo)"
 

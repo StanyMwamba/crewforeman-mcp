@@ -44,10 +44,10 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-import deepseek_mcp.harness as harness  # noqa: E402
-from deepseek_mcp.config import Config  # noqa: E402
+import crewforeman_mcp.harness as harness  # noqa: E402
+from crewforeman_mcp.config import Config  # noqa: E402
 
-HARNESS_PATH = REPO / "deepseek_mcp" / "harness.py"
+HARNESS_PATH = REPO / "crewforeman_mcp" / "harness.py"
 HARNESS_SRC = HARNESS_PATH.read_text()
 
 
@@ -764,7 +764,7 @@ class R3FixPhaseRealFakes(unittest.TestCase):
             from mimo_fakes import base_env as mimo_base_env
             from mimo_fakes import write_fake_mimo
         from unittest import mock as _mock
-        from deepseek_mcp.config import load_config as _load
+        from crewforeman_mcp.config import load_config as _load
         self._mock = _mock
         import tempfile as _tf
         import shutil as _sh

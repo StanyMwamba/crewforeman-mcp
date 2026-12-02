@@ -7,8 +7,8 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from deepseek_mcp import harness, skill_auto
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness, skill_auto
+from crewforeman_mcp.config import load_config
 from tests import v370_support as support
 
 PROMPT = "Plan a podcast launch with cover art and show notes"

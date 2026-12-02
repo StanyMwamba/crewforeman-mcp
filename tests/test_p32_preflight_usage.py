@@ -9,8 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import harness, jobs, store
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness, jobs, store
+from crewforeman_mcp.config import load_config
 import tests
 from tests.fakes import base_env, write_fake_dsh, write_fake_script
 
@@ -113,7 +113,7 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("(incl. pre-flight)", markdown)
 
     def test_preflight_default_is_on_but_suite_env_opts_out(self):
-        from deepseek_mcp.config import DEFAULTS
+        from crewforeman_mcp.config import DEFAULTS
         self.assertIs(DEFAULTS.get("review_preflight"), True)
         self.assertIn(os.environ.get("DSH_REVIEW_PREFLIGHT", "0"), ("0", "1"))
 
@@ -161,7 +161,7 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertIn("Review/revision rounds:", text)
 
     def test_saved_run_files_include_per_round_usage(self):
-        from deepseek_mcp.config import Config
+        from crewforeman_mcp.config import Config
         root = _root(self)
         cfg = Config({"log_dir": str(root / "runs"),
                       "jobs_dir": str(root / "jobs"),
@@ -214,7 +214,7 @@ class UsageVisibilityTests(unittest.TestCase):
         with mock.patch.object(store, "find_run", return_value=(run, None)), \
                 mock.patch.object(jobs, "_admission_status_fields",
                                   return_value={}), \
-                mock.patch("deepseek_mcp.events.project",
+                mock.patch("crewforeman_mcp.events.project",
                            return_value=blank):
             payload = jobs._structured_status(
                 {"events_since": 0}, {"run_id": "run-usage"}, "run-usage", cfg)
@@ -248,7 +248,7 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertEqual(normalized["priced_cost_subtotal_usd"], 0.2)
 
     def test_preflight_usage_is_folded_into_round_usage(self):
-        from deepseek_mcp.config import Config
+        from crewforeman_mcp.config import Config
         cfg = Config({"reviewer_prices": {
             MODEL: {"input": 0.5, "cache_read": 0.05, "output": 1.5}}})
         entry = {
@@ -305,7 +305,7 @@ class UsageVisibilityTests(unittest.TestCase):
         self.assertAlmostEqual(priced["cost"], expected, places=9)
         unknown = harness._review_round_usage(
             record, SimpleNamespace(dsh_model=MODEL, reviewer_prices={}))
-        if MODEL in __import__("deepseek_mcp.api", fromlist=["x"]).HARNESS_PRICES:
+        if MODEL in __import__("crewforeman_mcp.api", fromlist=["x"]).HARNESS_PRICES:
             self.skipTest("builtin price exists for %s" % MODEL)
         self.assertIsNone(unknown["cost"])
         self.assertFalse(unknown["cost_known"])

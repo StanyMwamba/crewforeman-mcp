@@ -9,7 +9,7 @@ Otherwise it stays serial, exactly as before.
 
 ## Inference
 
-`deepseek_mcp/writesets.py` performs a cheap, deterministic pass. There is no
+`crewforeman_mcp/writesets.py` performs a cheap, deterministic pass. There is no
 model call and no git subprocess in the inference path.
 
 Signals, in precedence order:

@@ -33,14 +33,14 @@ import time
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import platforms
-from deepseek_mcp.harness import (
+from crewforeman_mcp import platforms
+from crewforeman_mcp.harness import (
     VendorProcessRegistry,
     merge_vendor_results,
     parse_workers,
     split_slices_for_workers,
 )
-from deepseek_mcp.worker_env import child_env
+from crewforeman_mcp.worker_env import child_env
 from tests.fakes import base_env as dsh_base_env
 from tests.fakes import write_fake_dsh
 from tests.mimo_fakes import base_env as mimo_base_env

@@ -1,7 +1,7 @@
-"""DeepSeek MCP server package (3.15.1).
+"""CrewForeman MCP server package (3.15.1).
 
 Public entry point: ``deepseek_mcp.py`` in the repository root, or
-``python -m deepseek_mcp``. Standard library only.
+``python -m crewforeman_mcp``. Standard library only.
 """
 
 from .config import SERVER_NAME, SERVER_VERSION

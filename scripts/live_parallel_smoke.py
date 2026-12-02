@@ -20,7 +20,7 @@ OPT-IN / PAID / NEVER IN CI:
 * refuses to run at all when any common CI environment variable is set
   (``CI`` / ``GITHUB_ACTIONS`` / ``CONTINUOUS_INTEGRATION`` / ...), even
   with ``--live`` -- non-zero exit either way;
-* stdlib-only at import time (the deepseek_mcp package is imported lazily,
+* stdlib-only at import time (the crewforeman_mcp package is imported lazily,
   only AFTER the gate passes) and no network access at import;
 * spends real money on the real ``mimo`` + ``dsh`` CLIs, so the lead runs it
   manually on a machine with both CLIs and their credentials installed.
@@ -805,8 +805,8 @@ def build_task(workspace):
 
 def run_job(workspace, prompt, timeout, mimo_bin):
     """Launch the real mixed job; return (run_record, run_path, error)."""
-    from deepseek_mcp import harness
-    from deepseek_mcp.config import load_config
+    from crewforeman_mcp import harness
+    from crewforeman_mcp.config import load_config
 
     cfg = load_config()
     if mimo_bin:
@@ -874,7 +874,7 @@ def main(argv=None):
         return code
 
     # Package import happens only here, after the gate (stdlib-only above).
-    from deepseek_mcp.config import load_config
+    from crewforeman_mcp.config import load_config
 
     say("LIVE PARALLEL SMOKE starting (real mimo + dsh, real spend)")
     if args.workspace:

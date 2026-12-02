@@ -1,4 +1,4 @@
-"""Tests for :mod:`deepseek_mcp.muse_worker` and :mod:`tests.muse_fakes`.
+"""Tests for :mod:`crewforeman_mcp.muse_worker` and :mod:`tests.muse_fakes`.
 
 Fake ``muse`` binaries only (fixture-shaped 1.4.24 JSONL envelopes) --
 never the real muse, never the network beyond localhost.  Plain
@@ -18,10 +18,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import model_policy
-from deepseek_mcp import muse_worker
-from deepseek_mcp import platforms
-from deepseek_mcp.config import Config
+from crewforeman_mcp import model_policy
+from crewforeman_mcp import muse_worker
+from crewforeman_mcp import platforms
+from crewforeman_mcp.config import Config
 
 try:
     from tests import muse_fakes as _muse_fakes
@@ -271,7 +271,7 @@ class MuseWorkerTest(unittest.TestCase):
         try:
             import signal as _signal
             _signal.SIGKILL
-            from deepseek_mcp import platforms as _platforms
+            from crewforeman_mcp import platforms as _platforms
             visible = _platforms.descendant_pids(procs["proc"].pid)
         except Exception:
             visible = []

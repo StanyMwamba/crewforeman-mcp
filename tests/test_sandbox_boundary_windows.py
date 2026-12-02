@@ -76,7 +76,7 @@ class WindowsBoundaryTests(unittest.TestCase):
 
     def _child(self, op, path):
         policy = json.dumps(self.policy)
-        command = [sys.executable, "-m", "deepseek_mcp.sandbox_windows",
+        command = [sys.executable, "-m", "crewforeman_mcp.sandbox_windows",
                    "--policy", policy, "--", self.child, op, path]
         return subprocess.run(command, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=60)
@@ -110,7 +110,7 @@ class WindowsBoundaryTests(unittest.TestCase):
         # GitHub windows-2025 runner is an Administrator, so on that host this
         # is report-only: a 0 result is recorded and never turned into a claim.
         try:
-            from deepseek_mcp import sandbox_windows
+            from crewforeman_mcp import sandbox_windows
             probe = sandbox_windows.probe_status()
             # Elevation and account membership are different facts.  A
             # success is report-only here either way: it is never turned into
@@ -152,9 +152,9 @@ def run_boundary(tc):
     if not WINDOWS:
         tc.skipTest("Windows boundary requires win32 (host is %s)"
                     % sys.platform)
-    from deepseek_mcp import safety
+    from crewforeman_mcp import safety
     try:
-        from deepseek_mcp import sandbox_windows
+        from crewforeman_mcp import sandbox_windows
         probe = sandbox_windows.probe_status()
         report_only = bool(probe.get("admin") or probe.get("admin_member"))
     except Exception:

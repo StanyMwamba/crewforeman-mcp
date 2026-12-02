@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 
-from deepseek_mcp import score_report
+from crewforeman_mcp import score_report
 
 
 PRACTICES = {"enabled": True, "version": "3.9.5-practices"}

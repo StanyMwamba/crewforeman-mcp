@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness, jobs, server
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import harness, jobs, server
+from crewforeman_mcp.config import load_config
 from tests import fakes
 
 

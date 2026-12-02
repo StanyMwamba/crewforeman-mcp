@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import server
-from deepseek_mcp.config import SERVER_VERSION, load_config
+from crewforeman_mcp import server
+from crewforeman_mcp.config import SERVER_VERSION, load_config
 from tests.fakes import FakeDeepSeekServer, base_env
 
 REPO_SKILLS = Path(__file__).resolve().parent.parent / "skills"

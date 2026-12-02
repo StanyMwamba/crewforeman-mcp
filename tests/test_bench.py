@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 from bench import run_benchmark as bench
-from deepseek_mcp.config import load_config
-from deepseek_mcp.store import save_run
+from crewforeman_mcp.config import load_config
+from crewforeman_mcp.store import save_run
 from tests.fakes import base_env
 
 ROOT = Path(__file__).resolve().parent.parent

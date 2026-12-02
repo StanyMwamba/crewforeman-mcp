@@ -619,8 +619,10 @@ def _diff_priority(rel):
         return (6, path)
     if path.endswith((".md", ".rst", ".txt")):
         return (7, path)
+    source_package = any(f"/{folder}/" in f"/{path}"
+                         for folder in ("crewforeman_mcp", "deepseek_mcp"))
     if path.startswith("repo/"):
-        if path.startswith("repo/deepseek_mcp/") or "/deepseek_mcp/" in path:
+        if source_package:
             return (0, path)
         if path.startswith("repo/tests/") or "/tests/" in ("/" + path) or name.startswith("test_"):
             return (1, path)
@@ -629,7 +631,7 @@ def _diff_priority(rel):
         return (4, path)
     if "/tests/" in ("/" + path) or name.startswith("test_"):
         return (2, path)
-    if "deepseek_mcp/" in path:
+    if source_package:
         return (2, path)
     if name.endswith(".py"):
         return (2, path)

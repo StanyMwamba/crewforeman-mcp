@@ -615,7 +615,7 @@ def restart_client_command(system=None, app_name="Claude"):
 def sandbox_support(system=None):
     """Deprecated shim: describe the OS sandbox layer via ``safety``.
 
-    The single authority is :func:`deepseek_mcp.safety.sandbox_status`; this
+    The single authority is :func:`crewforeman_mcp.safety.sandbox_status`; this
     function exists for one minor so older callers keep a mapping with
     ``kind``/``available``/``reason``.
     """

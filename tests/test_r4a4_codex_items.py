@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import harness as H
+from crewforeman_mcp import harness as H
 
 try:  # package import under ``python -m unittest tests....``
     from tests.fakes import base_env as dsh_base_env
@@ -80,7 +80,7 @@ class _DispatchRoot(unittest.TestCase):
         return mock.patch.dict(os.environ, env, clear=False)
 
     def _cfg(self, **extra):
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         (self.root / "config.json").write_text("{}", encoding="utf-8")
         env = dict(self.env)
         env.update(extra)
@@ -347,7 +347,7 @@ class TestR4A4DshSessionLive(_DispatchRoot):
         # through the live callback while the worker is still blocked --
         # no throttle wait, no join, no post-return stamp.  Old code
         # checked only the session_id/session keys and missed it.
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         (self.root / "runs").mkdir(parents=True, exist_ok=True)
         cfg = load_config(include_file=False)
         cfg._values.update({"dsh_bin": str(self.fake_dsh),
@@ -431,8 +431,8 @@ class _PublicJobsRoot(unittest.TestCase):
         (self.root / "jobs").mkdir()
         (self.root / "state").mkdir()
         (self.root / "runs").mkdir()
-        from deepseek_mcp import jobs as J
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import jobs as J
+        from crewforeman_mcp.config import load_config
         self._J = J
         cfg = load_config(include_file=False)
         cfg._values.update({
@@ -459,7 +459,7 @@ class _PublicJobsRoot(unittest.TestCase):
                                   return_value=proc)
         self.addCleanup(popen.stop)
         popen.start()
-        from deepseek_mcp import admission as _A
+        from crewforeman_mcp import admission as _A
         self._store = _A.AdmissionStore(
             str(self.root / "state" / "queue"),
             heartbeat_seconds=30.0, lease_seconds=90.0)
@@ -506,12 +506,12 @@ class TestR4A4AdmissionWorkerSet(_PublicJobsRoot):
             "config-file workers must reach admission like explicit ones "
             "(old code resolved them only at execution): %r"
             % (record.get("workers"),))
-        from deepseek_mcp import admission as _A
+        from crewforeman_mcp import admission as _A
         self.assertEqual(sorted(_A._record_vendors(record)),
                          ["dsh", "mimo"])
 
     def test_resume_restores_saved_workers(self):
-        from deepseek_mcp.store import save_run
+        from crewforeman_mcp.store import save_run
         saved_id = "20240101-000000-abcd1234"
         (self.root / "runs").mkdir(parents=True, exist_ok=True)
         run = {"id": saved_id, "created": "2024-01-01T00:00:00",
@@ -541,7 +541,7 @@ class TestR4A4CrosscheckEvidence(unittest.TestCase):
     """BLOCKING mixed-crosscheck: namespaced ids, isolated evidence."""
 
     def test_namespaced_merge_keeps_both_vendors_same_id(self):
-        from deepseek_mcp import crosscheck as C
+        from crewforeman_mcp import crosscheck as C
         mimo = {"parts": [{"id": "p1"}],
                 "findings": [{"id": "F1", "part": "p1"}],
                 "requirements": [{"id": "R1"}],
@@ -568,7 +568,7 @@ class TestR4A4CrosscheckEvidence(unittest.TestCase):
             sorted(str(f.get("id")) for f in plain["findings"]), ["F1"])
 
     def test_collect_vendor_evidence_unions_files(self):
-        from deepseek_mcp import crosscheck as C
+        from crewforeman_mcp import crosscheck as C
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -592,7 +592,7 @@ class TestR4A4EvidenceFromIsolatedTree(_DispatchRoot):
     """Initial per-vendor evidence flows through the approved merge."""
 
     def test_vendor_evidence_file_merges_not_foreign(self):
-        from deepseek_mcp import crosscheck as C
+        from crewforeman_mcp import crosscheck as C
 
         def handler(label, task, workspace):
             if "mimo" in str(label or ""):
@@ -636,7 +636,7 @@ class TestR4A4CancelIntentAndPidSafety(_PublicJobsRoot):
                               tag="cancel-intent")
         self.assertEqual(self._status_for_run(run_id).get("status"),
                          "running")
-        from deepseek_mcp import jobs as J
+        from crewforeman_mcp import jobs as J
         state = J.cancel_job(run_id, cfg=self.cfg, reason="test cancel")
         self.assertEqual(state.get("status"), "cancelled")
         self.assertEqual(state.get("cancel_reason"), "test cancel")
@@ -647,7 +647,7 @@ class TestR4A4CancelIntentAndPidSafety(_PublicJobsRoot):
                         "cancel intent must be persisted: %r" % (state,))
 
     def test_stale_pid_with_wrong_identity_is_never_signalled(self):
-        from deepseek_mcp import jobs as J
+        from crewforeman_mcp import jobs as J
         # A REAL sleeper (not the stubbed Popen above): cancel must
         # verify identity before signalling it.
         sleeper = self._real_popen(["sleep", "30"])
@@ -681,7 +681,7 @@ class TestR4A4CancelIntentAndPidSafety(_PublicJobsRoot):
             J.cancel_job(run_id, cfg=self.cfg).get("status"), "cancelled")
 
     def test_typed_job_entries_verify_recorded_identity(self):
-        from deepseek_mcp import jobs as J
+        from crewforeman_mcp import jobs as J
         me = os.getpid()
         state = {"child_pid": me,
                  "child_start_time": "definitely-wrong",
@@ -720,7 +720,7 @@ class TestR4A4CostGates(_DispatchRoot):
                         % (merged.get("errors"),))
 
     def test_mixed_estimate_uses_vendor_pricing(self):
-        from deepseek_mcp import budget as B
+        from crewforeman_mcp import budget as B
         estimate = H._mixed_builder_estimate(
             {}, [{"provider": "mimo", "agents": 1, "vendor": "mimo"},
                  {"provider": "deepseek", "agents": 1, "vendor": "dsh"}],
@@ -738,7 +738,7 @@ class TestR4A4CostGates(_DispatchRoot):
                             "with the dsh model)")
 
     def test_cost_admit_reserves_mixed_estimate(self):
-        from deepseek_mcp import budget as B
+        from crewforeman_mcp import budget as B
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         ledger = B.CostLedger(str(Path(tmp.name) / "ledger"))
@@ -746,7 +746,7 @@ class TestR4A4CostGates(_DispatchRoot):
         estimate = H._mixed_builder_estimate(
             {"mimo_default_model": "mimo-v2.6-flash"},
             [{"provider": "mimo", "agents": 1, "vendor": "mimo"}], 1, 600)
-        from deepseek_mcp import budget as _B
+        from crewforeman_mcp import budget as _B
         run = {"id": "r4a4-mimo-admit"}
         admission = H._cost_admit(run, {}, ledger, "builder", 1, 600,
                                   budget, estimate=estimate)
@@ -765,7 +765,7 @@ class TestR4A4CostGates(_DispatchRoot):
         self.assertNotEqual(reserved[0].get("estimate"), dsh_only)
 
     def test_live_guard_prices_codex_cache_keys(self):
-        from deepseek_mcp import budget as B
+        from crewforeman_mcp import budget as B
         guard = B.LiveCostGuard(
             limit=100.0, reserved=0.0, model="muse-spark-1.3",
             prices={"muse-spark-1.3": {"miss": 0.5, "hit": 0.05,
@@ -784,7 +784,7 @@ class TestR4A4MusePrompts(_DispatchRoot):
     """BLOCKING NEW: Muse teams get native delegation instructions."""
 
     def _task_text(self, vendor):
-        from deepseek_mcp.quality import build_harness_task
+        from crewforeman_mcp.quality import build_harness_task
         return build_harness_task("Do the thing.", 4, "auto",
                                   quality=False, concurrency=4,
                                   vendor=vendor)
@@ -805,7 +805,7 @@ class TestR4A4MusePrompts(_DispatchRoot):
         # Old code ignored the vendor and returned the dsh text for
         # muse too; the muse variant must differ while the dsh output
         # stays byte-identical.
-        from deepseek_mcp.quality import build_harness_task
+        from crewforeman_mcp.quality import build_harness_task
         self.assertNotEqual(
             self._task_text("muse"), self._task_text("dsh"),
             "muse and dsh prompts must differ (old code sent one "

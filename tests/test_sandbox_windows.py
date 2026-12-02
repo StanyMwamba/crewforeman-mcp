@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from deepseek_mcp import sandbox_windows as sw
+from crewforeman_mcp import sandbox_windows as sw
 
 
 def _diag_lines(text):

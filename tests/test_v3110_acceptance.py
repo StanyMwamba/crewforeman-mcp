@@ -10,8 +10,8 @@ import re
 import unittest
 from pathlib import Path
 
-import deepseek_mcp
-from deepseek_mcp import config, events, observability, status
+import crewforeman_mcp
+from crewforeman_mcp import config, events, observability, status
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +40,7 @@ FEATURE_KEYS = (
 
 class VersionTests(unittest.TestCase):
     def test_version_is_3110_everywhere(self):
-        self.assertEqual(deepseek_mcp.__version__, "3.15.1")
+        self.assertEqual(crewforeman_mcp.__version__, "3.15.1")
         self.assertEqual(config.SERVER_VERSION, "3.15.1")
         self.assertEqual(observability.SERVICE_VERSION, "3.15.1")
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

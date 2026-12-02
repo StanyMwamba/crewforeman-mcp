@@ -27,14 +27,14 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 try:  # the two new modules are P1 deliverables from other builders
-    from deepseek_mcp import events, harness, jobs, server, store, work
+    from crewforeman_mcp import events, harness, jobs, server, store, work
     HAS_P1_MODULES = True
 except Exception:  # pragma: no cover - pre-merge checkout
     events = harness = jobs = store = work = None
     HAS_P1_MODULES = False
 
 try:
-    from deepseek_mcp import events as _events  # noqa: F401
+    from crewforeman_mcp import events as _events  # noqa: F401
     HAS_EVENTS = True
 except Exception:  # pragma: no cover
     HAS_EVENTS = False

@@ -11,7 +11,7 @@ to graceful unknown (never $0, never an exception).
 
 import unittest
 
-from deepseek_mcp import budget as B
+from crewforeman_mcp import budget as B
 
 _ROW = {"hit": 1.0, "miss": 2.0, "out": 3.0}
 

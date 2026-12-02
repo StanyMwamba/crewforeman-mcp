@@ -1,6 +1,6 @@
 """Generic desktop/CLI MCP client helpers (v3.6.0 wave 1, task 3).
 
-Copy-ready candidate for ``deepseek_mcp/clients.py``.  Standard library only,
+Copy-ready candidate for ``crewforeman_mcp/clients.py``.  Standard library only,
 Python 3.9 compatible, no network access and no personal paths.
 
 Public API::
@@ -201,7 +201,7 @@ def restart_client_app(args, cfg=None, system=None, runner=None, which=None):
     """Quit and reopen a named MCP client app and return a clear message.
 
     The close is best-effort and runs in the detached helper together with the
-    reopen and verification (see :mod:`deepseek_mcp.restart_helper`), so it
+    reopen and verification (see :mod:`crewforeman_mcp.restart_helper`), so it
     survives the client exiting.  Progress is written to
     ``restart_status_path`` (default ``<state_dir>/restart-status.json``).
 
@@ -330,20 +330,20 @@ def client_config_snippets():
     """
     stdio = {
         "command": "python3",
-        "args": ["-m", "deepseek_mcp"],
+        "args": ["-m", "crewforeman_mcp"],
         "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"},
     }
     desktop = {"mcpServers": {"deepseek": dict(stdio)}}
     vscode = {"servers": {"deepseek": dict(stdio, type="stdio")}}
     claude_code = ("claude mcp add deepseek "
                    "--env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY -- "
-                   "python3 -m deepseek_mcp")
+                   "python3 -m crewforeman_mcp")
     gemini_cli = ("gemini mcp add --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY "
-                  "deepseek python3 -m deepseek_mcp")
+                  "deepseek python3 -m crewforeman_mcp")
     codex_toml = (
         '[mcp_servers.deepseek]\n'
         'command = "python3"\n'
-        'args = ["-m", "deepseek_mcp"]\n'
+        'args = ["-m", "crewforeman_mcp"]\n'
         'env = { DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY" }\n'
     )
     return {

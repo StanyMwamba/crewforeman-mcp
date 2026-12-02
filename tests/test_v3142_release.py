@@ -11,8 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import deepseek_mcp
-from deepseek_mcp import config, observability, server
+import crewforeman_mcp
+from crewforeman_mcp import config, observability, server
 
 
 def _read(relative):
@@ -21,7 +21,7 @@ def _read(relative):
 
 class VersionTests(unittest.TestCase):
     def test_package_versions(self):
-        self.assertEqual(deepseek_mcp.__version__, "3.15.1")
+        self.assertEqual(crewforeman_mcp.__version__, "3.15.1")
         self.assertEqual(config.SERVER_VERSION, "3.15.1")
         self.assertEqual(observability.SERVICE_VERSION, "3.15.1")
 
@@ -125,7 +125,7 @@ class SchemaTests(unittest.TestCase):
 
 class ResumeSurfaceTests(unittest.TestCase):
     def test_crosscheck_surface_is_replayed(self):
-        from deepseek_mcp.harness import _resume_job_args
+        from crewforeman_mcp.harness import _resume_job_args
         saved = {
             "mode": "crosscheck",
             "crosscheck_config": {
@@ -148,7 +148,7 @@ class ResumeSurfaceTests(unittest.TestCase):
         self.assertEqual(out["risk_paths"], ["billing/**"])
 
     def test_checkpoint_spec_replays_when_run_record_is_missing(self):
-        from deepseek_mcp.harness import _resume_job_args
+        from crewforeman_mcp.harness import _resume_job_args
         spec = {
             "mode": "crosscheck",
             "crosscheck_config": {
@@ -163,12 +163,12 @@ class ResumeSurfaceTests(unittest.TestCase):
         self.assertEqual(out["subagents"], 8)
 
     def test_crosscheck_without_frozen_config_fails_closed(self):
-        from deepseek_mcp.harness import _resume_job_args
+        from crewforeman_mcp.harness import _resume_job_args
         with self.assertRaises(RuntimeError):
             _resume_job_args({"mode": "crosscheck"}, {})
 
     def test_parallel_surface_is_replayed_from_spec(self):
-        from deepseek_mcp.harness import _resume_job_args
+        from crewforeman_mcp.harness import _resume_job_args
         out = _resume_job_args(
             {"auto_parallel": False},
             {"auto_parallel_min_confidence": 0.7,

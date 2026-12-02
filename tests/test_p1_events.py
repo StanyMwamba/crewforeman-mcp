@@ -1,4 +1,4 @@
-"""Contract tests for ``deepseek_mcp.events`` (P1-1/P1-3, INTERFACES.md section B).
+"""Contract tests for ``crewforeman_mcp.events`` (P1-1/P1-3, INTERFACES.md section B).
 
 These tests are intentionally behaviour-level: they exercise the public surface
 described in the integration contract, not private helpers.  Everything runs in
@@ -20,15 +20,15 @@ from unittest import mock
 # copied into ./repo/tests.
 _HERE = Path(__file__).resolve().parent
 for _candidate in (_HERE, _HERE.parent / "repo"):
-    if (_candidate / "deepseek_mcp" / "events.py").exists() or (
-            _candidate / "deepseek_mcp" / "__init__.py").exists():
+    if (_candidate / "crewforeman_mcp" / "events.py").exists() or (
+            _candidate / "crewforeman_mcp" / "__init__.py").exists():
         if str(_candidate) not in sys.path:
             sys.path.insert(0, str(_candidate))
         break
 
-from deepseek_mcp import events  # noqa: E402
-from deepseek_mcp import jobs, work  # noqa: E402
-from deepseek_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp import events  # noqa: E402
+from crewforeman_mcp import jobs, work  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
 from tests.fakes import base_env  # noqa: E402
 
 

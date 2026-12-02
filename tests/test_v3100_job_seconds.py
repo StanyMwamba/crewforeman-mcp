@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import authority
-from deepseek_mcp.config import (DEFAULTS, ENV_MAP, PATH_KEYS,
+from crewforeman_mcp import authority
+from crewforeman_mcp.config import (DEFAULTS, ENV_MAP, PATH_KEYS,
                                  SERVER_VERSION, Config, load_config)
 
 

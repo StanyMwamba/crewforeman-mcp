@@ -1,4 +1,4 @@
-"""Unit tests for the F1 deterministic gate (deepseek_mcp.gate)."""
+"""Unit tests for the F1 deterministic gate (crewforeman_mcp.gate)."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import gate, review_context, safety
+from crewforeman_mcp import gate, review_context, safety
 
 
 def make_cfg(state_dir, **overrides):

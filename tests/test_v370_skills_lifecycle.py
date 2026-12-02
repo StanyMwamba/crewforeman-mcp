@@ -3,8 +3,8 @@
 import copy
 import unittest
 
-from deepseek_mcp import skill_auto, skills
-from deepseek_mcp.skill_registry import SkillRegistry
+from crewforeman_mcp import skill_auto, skills
+from crewforeman_mcp.skill_registry import SkillRegistry
 from tests import v370_support as support
 
 
@@ -143,7 +143,7 @@ class LifecycleTests(unittest.TestCase):
                  "text": "Verify the RSS feed resolves before announcing."}],
             "lessons": [], "rationale": "Three runs missed the feed check."}
         preview = skill_author_refresh_preview(self.registry, refresh)
-        from deepseek_mcp import skill_author
+        from crewforeman_mcp import skill_author
         original_author = skill_author.author_draft
         original_gate = skill_author.gate_refresh
 
@@ -172,7 +172,7 @@ class LifecycleTests(unittest.TestCase):
 
 
 def skill_author_refresh_preview(registry, refresh):
-    from deepseek_mcp import skill_author
+    from crewforeman_mcp import skill_author
     return skill_author.refresh_preview(registry.content("podcast-launch"),
                                         refresh)
 

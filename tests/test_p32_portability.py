@@ -93,8 +93,8 @@ class TempDirPortabilityTests(unittest.TestCase):
         spurious errors in the signed run.  The unit suite must resolve the OS
         wrapper off; the dedicated sandbox tests opt in explicitly.
         """
-        from deepseek_mcp import safety
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import safety
+        from crewforeman_mcp.config import load_config
         from tests.fakes import base_env
 
         root = self._base()

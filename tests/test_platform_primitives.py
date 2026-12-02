@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import platforms
+from crewforeman_mcp import platforms
 
 
 class FakeKernel32:
@@ -405,7 +405,7 @@ class PathAndCommandTests(unittest.TestCase):
         self.assertEqual(win["temp_dir"], r"C:\Temp")
 
     def test_restart_client_command_delegates(self):
-        with mock.patch("deepseek_mcp.restart_helper.resolve_commands",
+        with mock.patch("crewforeman_mcp.restart_helper.resolve_commands",
                         return_value={"close": ["close"], "open": ["open"],
                                       "verify": ["verify"],
                                       "expected_executable": "/x"}) as resolve:

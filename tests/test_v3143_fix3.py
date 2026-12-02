@@ -17,8 +17,8 @@ _REPO = os.environ.get("CF_REPO") or str(_HERE.parents[1])
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from deepseek_mcp import authority, budget, harness  # noqa: E402
-from deepseek_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp import authority, budget, harness  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
 from tests.fakes import base_env, write_fake_dsh  # noqa: E402
 
 
@@ -136,7 +136,7 @@ class ZeroJobDeadlineAuthorityTest(unittest.TestCase):
             authority._strict_budget(-1, "job_max_seconds", unlimited_zero=True)
 
     def test_negative_config_is_rejected(self):
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp.config import load_config
         with self.assertRaises(ValueError):
             load_config(env={"DSH_JOB_MAX_SECONDS": "-1"},
                         include_file=False)

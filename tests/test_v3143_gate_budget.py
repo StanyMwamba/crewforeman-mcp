@@ -14,7 +14,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from deepseek_mcp import config, gate
+from crewforeman_mcp import config, gate
 
 # The suite has taken 230-300 s on this host.  900 s keeps >3x headroom while
 # still bounding a hung test run, and every explicit config value still wins.
@@ -153,7 +153,7 @@ class RetrySleepBudgetTests(unittest.TestCase):
     """The suite caps real retry backoff so it fits the gate on slow hosts."""
 
     def test_real_retry_backoff_is_capped_but_policy_and_injected_sleeper_are_not(self):
-        from deepseek_mcp import health
+        from crewforeman_mcp import health
 
         policy = health.RetryPolicy("reviewer")
         started = time.monotonic()

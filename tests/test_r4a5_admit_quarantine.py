@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from deepseek_mcp import harness  # noqa: E402
+from crewforeman_mcp import harness  # noqa: E402
 
 
 def _read(rel):
@@ -55,7 +55,7 @@ class ConfigOnlyRoutingTests(unittest.TestCase):
         call_args["builder_provider"]/["provider"], so a config-routed job
         held NO vendor slot and bypassed saturation accounting.
         """
-        src = _read("deepseek_mcp/jobs.py")
+        src = _read("crewforeman_mcp/jobs.py")
         anchor = 'queue_pipeline["vendor"] = single'
         self.assertIn(anchor, src, "queue vendor stamping block missing")
         block_start = src.rindex("single = (call_args.get", 0, src.index(anchor))
@@ -75,7 +75,7 @@ class ConfigOnlyRoutingTests(unittest.TestCase):
         precedence in admission while execution resumes the saved unfinished
         subset -> admission/execution split.
         """
-        src = _read("deepseek_mcp/jobs.py")
+        src = _read("crewforeman_mcp/jobs.py")
         self.assertIn("resume workers restore skipped", src)
         probe = "Explicit workers on the resume call win"
         self.assertIn(probe, src)
@@ -104,7 +104,7 @@ class FocusedResumeTests(unittest.TestCase):
         jobs.py must narrow via the same unfinished-slice logic the executor
         uses (harness._mixed_resume_args), not the full saved/configured list.
         """
-        src = _read("deepseek_mcp/jobs.py")
+        src = _read("crewforeman_mcp/jobs.py")
         self.assertTrue(
             "_mixed_resume_args" in src,
             "FAIL(a3): admission never narrows to the unfinished subset; "
@@ -120,7 +120,7 @@ class FocusedResumeTests(unittest.TestCase):
         self.assertEqual([w["vendor"] for w in parsed], ["muse"])
         # Admission must resolve that same narrowed set, else the admitted
         # vendor slot and the launched binary disagree (fails pre-patch).
-        src = _read("deepseek_mcp/jobs.py")
+        src = _read("crewforeman_mcp/jobs.py")
         self.assertIn(
             "_mixed_resume_args", src,
             "FAIL(a4): admission does not narrow to the unfinished subset, "
@@ -154,7 +154,7 @@ class VendorQuarantineTests(unittest.TestCase):
 
     def test_rescue_revision_quarantine_is_vendor_keyed(self):
         """No unkeyed rescue/revision health bucket may remain."""
-        src = _read("deepseek_mcp/harness.py")
+        src = _read("crewforeman_mcp/harness.py")
         for lit in ('quarantine_block("rescue")', 'quarantine_block("revision")',
                     '_health_record(\n                health_board, "rescue"',
                     "'rescue', finisher_health", "'revision', revision_health",
@@ -168,7 +168,7 @@ class VendorQuarantineTests(unittest.TestCase):
         """Force a dsh rescue quarantine; the muse rescue phase must launch."""
         import tempfile
 
-        from deepseek_mcp import health as health_mod
+        from crewforeman_mcp import health as health_mod
 
         board_cls = getattr(health_mod, "HealthBoard", None)
         if board_cls is None:
@@ -231,7 +231,7 @@ class VendorNormalizationBreakerTests(unittest.TestCase):
     """Breaker: meta/muse/codex/dsh aliases share one bucket per vendor."""
 
     def test_meta_aliases_unify_to_muse(self):
-        from deepseek_mcp.concurrency import normalise_vendor as n
+        from crewforeman_mcp.concurrency import normalise_vendor as n
         for raw in ("Meta", "META", "meta", "meta-muse", "meta_muse",
                     "muse"):
             self.assertEqual(
@@ -243,7 +243,7 @@ class VendorNormalizationBreakerTests(unittest.TestCase):
         self.assertNotEqual(n("Claude"), n("muse"))
 
     def test_dsh_codex_unknown_buckets(self):
-        from deepseek_mcp.concurrency import normalise_vendor as n
+        from crewforeman_mcp.concurrency import normalise_vendor as n
         self.assertEqual(n("deepseek"), "dsh")
         self.assertEqual(n("DSH"), "dsh")
         self.assertEqual(n("codex"), "codex")
@@ -252,7 +252,7 @@ class VendorNormalizationBreakerTests(unittest.TestCase):
         self.assertEqual(n("acme-9"), "acme-9")
 
     def test_empty_vendor_is_none(self):
-        from deepseek_mcp.concurrency import normalise_vendor as n
+        from crewforeman_mcp.concurrency import normalise_vendor as n
         self.assertIsNone(n(""))
         self.assertIsNone(n(None))
         self.assertIsNone(n("   "))
@@ -263,7 +263,7 @@ class VendorNormalizationBreakerTests(unittest.TestCase):
         Without normalisation, call_args spellings ("Meta" vs "muse")
         stamp different queue keys and saturation accounting splits.
         """
-        src = _read("deepseek_mcp/jobs.py")
+        src = _read("crewforeman_mcp/jobs.py")
         anchor = 'queue_pipeline["vendor"] = single'
         self.assertIn(anchor, src)
         block_start = src.rindex("single = (call_args.get", 0,
@@ -317,7 +317,7 @@ class RevisionQuarantineBreakerTests(unittest.TestCase):
     def test_dsh_revision_quarantine_does_not_block_muse(self):
         import tempfile
 
-        from deepseek_mcp import health as health_mod
+        from crewforeman_mcp import health as health_mod
 
         board_cls = getattr(health_mod, "HealthBoard", None)
         if board_cls is None:
@@ -408,8 +408,8 @@ class PublicSaturationAndResumeBinaryTests(unittest.TestCase):
         import tempfile
         from unittest import mock
 
-        from deepseek_mcp import jobs as J
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import jobs as J
+        from crewforeman_mcp.config import load_config
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -494,9 +494,9 @@ class PublicSaturationAndResumeBinaryTests(unittest.TestCase):
             from fakes import write_fake_dsh
             from mimo_fakes import base_env as mimo_base_env
             from mimo_fakes import write_fake_mimo
-        from deepseek_mcp import checkpoints as cp_mod
-        from deepseek_mcp.config import load_config
-        from deepseek_mcp import server as server_mod
+        from crewforeman_mcp import checkpoints as cp_mod
+        from crewforeman_mcp.config import load_config
+        from crewforeman_mcp import server as server_mod
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

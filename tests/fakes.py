@@ -7,7 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from deepseek_mcp import harness
+from crewforeman_mcp import harness
 
 
 class _Handler(BaseHTTPRequestHandler):

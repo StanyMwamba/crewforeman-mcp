@@ -2,7 +2,7 @@ import os
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import reviewer_backup as rb
+from crewforeman_mcp import reviewer_backup as rb
 
 
 def cfg(**overrides):

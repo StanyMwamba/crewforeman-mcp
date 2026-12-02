@@ -19,16 +19,16 @@ from unittest import mock
 _HERE = Path(__file__).resolve().parent
 for _base in (_HERE, _HERE.parent, _HERE.parent.parent,
               _HERE.parent.parent / "repo"):
-    if ((_base / "deepseek_mcp" / "health.py").exists()
-            or (_base / "deepseek_mcp" / "__init__.py").exists()):
+    if ((_base / "crewforeman_mcp" / "health.py").exists()
+            or (_base / "crewforeman_mcp" / "__init__.py").exists()):
         if str(_base) not in sys.path:
             sys.path.insert(0, str(_base))
         break
 
-from deepseek_mcp import harness  # noqa: E402
-from deepseek_mcp import health  # noqa: E402
-from deepseek_mcp import safety  # noqa: E402
-from deepseek_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp import harness  # noqa: E402
+from crewforeman_mcp import health  # noqa: E402
+from crewforeman_mcp import safety  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
 import tests  # noqa: E402
 from tests.fakes import base_env, write_fake_dsh, write_fake_script  # noqa: E402
 
@@ -285,7 +285,7 @@ class ReviewerRetryTests(TempDirTestCase):
 
 
 def _process_failures(state_dir, count):
-    from deepseek_mcp import health as child_health
+    from crewforeman_mcp import health as child_health
     board = child_health.HealthBoard(state_dir)
     for _ in range(count):
         board.record_failure("builder", child_health.FailureClass.NETWORK,
@@ -484,7 +484,7 @@ class QuarantineGateTests(unittest.TestCase):
         self.assertFalse((self.root / "fake-dsh-state.json").exists(),
                          "a quarantined component must not spawn")
 
-        from deepseek_mcp import server
+        from crewforeman_mcp import server
         cleared = server.tool_maintenance(
             {"action": "clear_health", "component": "builder"}, self.cfg)
         self.assertIn("Health cleared", cleared)
@@ -499,7 +499,7 @@ class QuarantineGateTests(unittest.TestCase):
         for _ in range(3):
             board.record_failure("reviewer", health.FailureClass.RATE_LIMIT,
                                  retry_after=5)
-        from deepseek_mcp import server
+        from crewforeman_mcp import server
         text = server.tool_maintenance({"action": "health"}, self.cfg)
         self.assertIn("reviewer=quarantined", text)
         self.assertIn("retry_after=5", text)

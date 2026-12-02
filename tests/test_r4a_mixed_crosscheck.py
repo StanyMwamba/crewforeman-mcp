@@ -22,8 +22,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import crosscheck as C
-from deepseek_mcp import harness as H
+from crewforeman_mcp import crosscheck as C
+from crewforeman_mcp import harness as H
 
 
 def _slice(name, writes):
@@ -100,7 +100,7 @@ class TestVendorGroups(unittest.TestCase):
     def test_group_targets_resolve_per_vendor(self):
         # The fix round for each group resolves its OWN worker target:
         # mimo parts never fix on the dsh binary and vice versa.
-        from deepseek_mcp import model_policy
+        from crewforeman_mcp import model_policy
         groups = H._crosscheck_vendor_groups(_record(), _run())
         seen = {}
         for vendor, _agents, _parts, _findings in groups:

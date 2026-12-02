@@ -1,4 +1,4 @@
-"""Contract tests for ``deepseek_mcp.work`` (P1-1 / P1-3, INTERFACES.md section A).
+"""Contract tests for ``crewforeman_mcp.work`` (P1-1 / P1-3, INTERFACES.md section A).
 
 Stdlib unittest only.  Every test uses a temporary directory and an injected
 fake clock where the behaviour under test depends on time.  No sleeps longer
@@ -27,11 +27,11 @@ from unittest import mock
 # package is importable in the normal way.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.join(os.path.dirname(_HERE), "repo")
-if os.path.isdir(os.path.join(_REPO, "deepseek_mcp")) and _REPO not in sys.path:
+if os.path.isdir(os.path.join(_REPO, "crewforeman_mcp")) and _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from deepseek_mcp import checkpoints, events, harness, jobs, store, work  # noqa: E402
-from deepseek_mcp.config import load_config  # noqa: E402
+from crewforeman_mcp import checkpoints, events, harness, jobs, store, work  # noqa: E402
+from crewforeman_mcp.config import load_config  # noqa: E402
 from tests.fakes import base_env, write_fake_dsh, write_session_log  # noqa: E402
 
 

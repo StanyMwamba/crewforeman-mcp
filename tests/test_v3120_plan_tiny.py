@@ -5,7 +5,7 @@ import tempfile
 import types
 import unittest
 
-from deepseek_mcp import plan_contract
+from crewforeman_mcp import plan_contract
 
 
 def _cfg(**overrides):

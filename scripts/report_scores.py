@@ -14,7 +14,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from deepseek_mcp.score_report import main  # noqa: E402
+from crewforeman_mcp.score_report import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(main())

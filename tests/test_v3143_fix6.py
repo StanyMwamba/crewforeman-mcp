@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import crosscheck
+from crewforeman_mcp import crosscheck
 
 
 def python_command(code):

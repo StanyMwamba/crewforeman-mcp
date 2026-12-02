@@ -2,7 +2,7 @@
 
 import unittest
 
-from deepseek_mcp.loop_guard import (
+from crewforeman_mcp.loop_guard import (
     SIGNAL_NOCHANGE,
     SIGNAL_PINGPONG,
     SIGNAL_REPEAT,

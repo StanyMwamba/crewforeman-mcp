@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from deepseek_mcp import harness, mimo_worker  # noqa: E402
+from crewforeman_mcp import harness, mimo_worker  # noqa: E402
 
 try:
     from tests import fakes as _fakes

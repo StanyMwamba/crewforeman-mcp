@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 
-from deepseek_mcp import gate
+from crewforeman_mcp import gate
 
 # Synthetic material is assembled at runtime so this test file never contains
 # a contiguous credential-shaped literal (the repository-wide scan checks it).

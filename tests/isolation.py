@@ -29,7 +29,7 @@ environment is unaffected.  ``DSH_SESSIONS_DIR`` is instead redirected to the
 case (B1: sessions are no longer derived from ``state_root``).
 
 While a case is active the store write guard additionally monkeypatches the
-``deepseek_mcp.store`` write entry points so a run record aimed at the real
+``crewforeman_mcp.store`` write entry points so a run record aimed at the real
 home state root or the ``<repo>/runs`` fallback raises
 :class:`IsolationViolation` instead of polluting the operator's data (see the
 guard section below).  The store module is imported lazily at guard install
@@ -182,7 +182,7 @@ def _rmtree_robust(path):
 
 
 # ---------------------------------------------------------------------------
-# Store write guard: while a case is active, any deepseek_mcp.store write
+# Store write guard: while a case is active, any crewforeman_mcp.store write
 # whose resolved target is the real home state root (``~/DeepSeek-MCP`` /
 # ``%LOCALAPPDATA%\\DeepSeek-MCP``) or the store's ``<repo>/runs`` fallback
 # raises IsolationViolation *before* anything touches the filesystem.  The
@@ -304,12 +304,12 @@ def _cfg_hint(directory=None):
 
 
 def _install_store_guard():
-    """Patch deepseek_mcp.store write entry points (re-entrant)."""
+    """Patch crewforeman_mcp.store write entry points (re-entrant)."""
     global _GUARD_REFCOUNT
     if _GUARD_REFCOUNT:
         _GUARD_REFCOUNT += 1
         return
-    from deepseek_mcp import store
+    from crewforeman_mcp import store
     del _EXTRA_FORBIDDEN_ROOTS[:]
     extra = _norm_target(getattr(store, "FALLBACK_LOG_DIR", None))
     if extra and extra != _norm_target(repo_runs_dir()):

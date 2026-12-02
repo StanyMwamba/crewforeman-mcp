@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from deepseek_mcp import budget, harness, jobs, safety
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import budget, harness, jobs, safety
+from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_dsh, write_fake_script
 
 
@@ -162,8 +162,8 @@ class DailyCommittedTests(CostTestCase):
         with self.assertRaises(budget.CostUnknown):
             real.reserve("run-next", "builder", 0.1, daily_limit=1.0,
                          spent_today=0.0)
-        from deepseek_mcp import spend
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import spend
+        from crewforeman_mcp.config import load_config
         from tests.fakes import base_env
         root = self.state_dir.parent
         cfg = load_config(config_path=root / "config.json",
@@ -228,8 +228,8 @@ class UnknownCostTests(CostTestCase):
 
 class DailyPreflightTests(CostTestCase):
     def test_daily_preflight_counts_active_reservations(self):
-        from deepseek_mcp import spend
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import spend
+        from crewforeman_mcp.config import load_config
         from tests.fakes import base_env
 
         root = self.state_dir.parent

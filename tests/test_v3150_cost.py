@@ -8,8 +8,8 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from deepseek_mcp import api, spend, status, waste_report
-from deepseek_mcp.model_usage import (
+from crewforeman_mcp import api, spend, status, waste_report
+from crewforeman_mcp.model_usage import (
     ModelUsage, build_model_usage, by_vendor_of, label_for,
     _norm_prices, usage_cost_by_vendor)
 
@@ -547,7 +547,7 @@ class JobsVendorSplitTests(unittest.TestCase):
     """3.15.1 A.3: usage_by_vendor / cost_by_vendor on job payloads."""
 
     def test_split_fields_derived_from_model_usage(self):
-        from deepseek_mcp import jobs
+        from crewforeman_mcp import jobs
         usage = _run([
             _exec("xiaomi/mimo-v2.6-flash", tokens_in=5000, cache=2500,
                   out=2500, total=10000),
@@ -572,7 +572,7 @@ class JobsVendorSplitTests(unittest.TestCase):
             usage["totals"]["estimated_cost_usd"], places=4)
 
     def test_explicit_run_fields_win_over_derivation(self):
-        from deepseek_mcp import jobs
+        from crewforeman_mcp import jobs
         usage = _run([_exec("xiaomi/mimo-v2.6-flash", tokens_in=5)])
         run = {"model_usage": usage,
                "usage_by_vendor": {"mimo": {"input": 10, "output": 2}},
@@ -582,7 +582,7 @@ class JobsVendorSplitTests(unittest.TestCase):
         self.assertEqual(cost_by, {"mimo": 0.5, "deepseek": 0.25})
 
     def test_old_record_without_split_yields_empty(self):
-        from deepseek_mcp import jobs
+        from crewforeman_mcp import jobs
         usage_by, cost_by = jobs._vendor_split_fields({"run_id": "r1"})
         self.assertEqual(usage_by, {})
         self.assertEqual(cost_by, {})
@@ -591,7 +591,7 @@ class JobsVendorSplitTests(unittest.TestCase):
         self.assertEqual(cost_by, {})
 
     def test_unknown_vendor_cost_is_none_not_zero(self):
-        from deepseek_mcp import jobs
+        from crewforeman_mcp import jobs
         usage = _run([
             _exec("xiaomi/mimo-v2.6-flash", tokens_in=5),
             _exec("acme/widget-9000", tokens_in=7, out=3, total=10),

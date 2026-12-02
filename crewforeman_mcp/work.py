@@ -14,7 +14,7 @@ Layout under ``<state_dir>/work``::
 
 All mutating operations take the per-work ``.lock``; readers tolerate a
 truncated final JSONL line.  The module only depends on the standard library
-and :mod:`deepseek_mcp.platforms` (for cross-platform ``pid_alive``).
+and :mod:`crewforeman_mcp.platforms` (for cross-platform ``pid_alive``).
 """
 
 from __future__ import annotations

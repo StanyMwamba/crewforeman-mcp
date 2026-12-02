@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import quality
-from deepseek_mcp.config import load_config
+from crewforeman_mcp import quality
+from crewforeman_mcp.config import load_config
 
 
 class SizingTests(unittest.TestCase):

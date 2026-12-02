@@ -23,9 +23,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deepseek_mcp import admission as A
-from deepseek_mcp import concurrency as C
-from deepseek_mcp import server as S
+from crewforeman_mcp import admission as A
+from crewforeman_mcp import concurrency as C
+from crewforeman_mcp import server as S
 
 
 class _Cfg(dict):
@@ -265,8 +265,8 @@ class _PublicRoot(unittest.TestCase):
         (self.root / "ws").mkdir()
         (self.root / "jobs").mkdir()
         (self.root / "state").mkdir()
-        from deepseek_mcp import jobs as J
-        from deepseek_mcp.config import load_config
+        from crewforeman_mcp import jobs as J
+        from crewforeman_mcp.config import load_config
         self._J = J
         cfg = load_config(include_file=False)
         cfg._values.update({
@@ -291,7 +291,7 @@ class _PublicRoot(unittest.TestCase):
                                   return_value=proc)
         self.addCleanup(popen.stop)
         popen.start()
-        from deepseek_mcp import admission as _A
+        from crewforeman_mcp import admission as _A
         # The queue root mirrors start_job's store layout
         # (state_dir/queue).
         self._store = _A.AdmissionStore(
@@ -341,12 +341,12 @@ class _PublicRoot(unittest.TestCase):
             providers, ["deepseek", "mimo"],
             "the queue record must carry the resolved mixed worker set "
             "(old code persisted no workers): %r" % (record.get("workers"),))
-        from deepseek_mcp import admission as _A
+        from crewforeman_mcp import admission as _A
         self.assertEqual(sorted(_A._record_vendors(record)),
                          ["dsh", "mimo"])
 
     def test_public_saturation_and_detached_release(self):
-        from deepseek_mcp import admission as _A
+        from crewforeman_mcp import admission as _A
         _text1, run1 = self._submit([{"provider": "mimo", "agents": 1}],
                                        tag="one")
         self.assertEqual(self._status_for_run(run1).get("status"),

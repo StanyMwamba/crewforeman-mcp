@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from deepseek_mcp import mimo_worker  # noqa: E402
+from crewforeman_mcp import mimo_worker  # noqa: E402
 from tests.fakes import write_fake_script  # noqa: E402
 
 

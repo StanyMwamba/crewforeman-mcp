@@ -9,7 +9,7 @@ import tempfile
 from unittest import mock
 import unittest
 
-from deepseek_mcp import (
+from crewforeman_mcp import (
     codex_worker,
     concurrency,
     config as config_mod,

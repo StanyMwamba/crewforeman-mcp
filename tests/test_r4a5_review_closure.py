@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-import deepseek_mcp.harness as harness  # noqa: E402
+import crewforeman_mcp.harness as harness  # noqa: E402
 
 
 class PreexistingLinkTests(unittest.TestCase):
@@ -156,7 +156,7 @@ class MergeRestoreTests(unittest.TestCase):
                 raise IOError("injected disk-full mid-copy")
             return real_copy2(src, dst, *args, **kwargs)
 
-        import deepseek_mcp.harness as hmod
+        import crewforeman_mcp.harness as hmod
         saved = hmod._replace_file_copy
         hmod._replace_file_copy = _faulting_copy2
         try:
