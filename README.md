@@ -91,7 +91,7 @@ Submit a brief and workspace with `crewforeman`. Track the run with `crewforeman
 | [Parallel](docs/PARALLEL.md) | Mixed jobs | [Operations](docs/OPERATIONS.md) | Config & budgets |
 | [`dsh`](docs/INSTALL.md) / [MiMo](docs/MIMO.md) / [Muse](docs/MUSE.md) / [Codex](docs/CODEX.md) | Workers | [Status](docs/STATUS.md) | Status values |
 | [Skills](docs/skills.md) | Auto-skills | [Limitations](docs/LIMITATIONS.md) | Boundaries |
-| [Clients](docs/CLIENTS.md) | Examples | | |
+| [Clients](docs/CLIENTS.md) | Examples | [Architecture](ARCHITECTURE.md) | System design and diagrams |
 
 ## License
 
