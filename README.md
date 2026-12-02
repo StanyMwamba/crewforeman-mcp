@@ -51,15 +51,6 @@ flowchart LR
 
 Check the final status before using the changes. `ok_unreviewed` means review did not finish. Resume a `needs_input` run after answering its question. [Status reference](docs/STATUS.md)
 
-## Review example
-
-One recorded job reached acceptance after the builder fixed a blocking defect.
-
-| Round | What the reviewer checked | Review length | Score | Blocking defects |
-|---:|---|---|---:|---:|
-| 1 | Full review | Long | 7.5 | 1 |
-| 2 | Flagged defects + new changes | Shorter | 8.5 | 0 |
-
 ## Install
 
 Configure a supported worker CLI. From the cloned repository, use Python 3.9 or later to install CrewForeman.
@@ -82,14 +73,6 @@ Register the command in your MCP client.
 ```
 
 Submit a brief and workspace with `crewforeman`. Track the run with `crewforeman_status` and answer pending questions with `crewforeman_resume`.
-
-## Guarantees
-
-CrewForeman tracks job budgets, checks for secrets, and runs detected lint and tests before review. Local run records include findings, token usage, and estimated cost.
-
-## Limits
-
-Workers and reviewers may send code to their model providers. Local run records are plaintext. Filesystem protections vary by platform. [Sandbox limits](docs/LIMITATIONS.md)
 
 ## Documentation
 
