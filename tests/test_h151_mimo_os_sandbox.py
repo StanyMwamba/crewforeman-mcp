@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
     def test_auto_wraps_when_possible(self):
         # A native executable tests the Windows boundary without relying
         # on an additional restricted Python child to allocate a console.
-        launcher = (self._native_windows_launcher() if os.name == "nt"
+        launcher = (self._native_windows_launcher() if sys.platform == "win32"
                     else self._launcher())
         workspace = tempfile.mkdtemp(prefix="h151-ws-")
         cfg = {"mimo_bin": str(launcher), "mimo_os_sandbox": "auto"}
@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
         record = result["os_sandbox"]
         self.assertFalse(record.get("blocked"))
         self.assertEqual(result.get("answer"), "fake done")
-        if os.name == "nt":
+        if sys.platform == "win32":
             self.assertTrue(record["wrapped"], record)
             self.assertEqual(record["kind"], "windows-write-restricted")
         if sys.platform == "darwin":
