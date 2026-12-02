@@ -87,7 +87,7 @@ class DocsCoverage(unittest.TestCase):
         # package constants, pyproject and CHANGELOG must agree instead, so the
         # check survives the version bump owned by other slices.
         version = __version__
-        self.assertRegex(version, r"^3\.15\.\d+$")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         self.assertEqual(config.SERVER_VERSION, version)
         self.assertEqual(observability.SERVICE_VERSION, version)
         pyproject = _read(REPO / "pyproject.toml")

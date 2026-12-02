@@ -1,4 +1,4 @@
-"""CrewForeman MCP server package (3.15.1).
+"""CrewForeman MCP server package.
 
 Public entry point: ``crewforeman_mcp.py`` in the repository root, or
 ``python -m crewforeman_mcp``. Standard library only.

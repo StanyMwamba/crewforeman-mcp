@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live crosscheck acceptance driver for CrewForeman 3.15.1 (stdlib only).
+"""Live crosscheck acceptance driver for CrewForeman (stdlib only).
 
 Drives the checkout launcher over the same stdio protocol as an MCP client:
 
@@ -516,7 +516,7 @@ def _print_record(record, path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Live crosscheck acceptance driver for CrewForeman 3.15.1")
+        description="Live crosscheck acceptance driver for CrewForeman")
     parser.add_argument("--connector", default=CONNECTOR)
     parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
     parser.add_argument("--result-name", default=RESULT_NAME)
