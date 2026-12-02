@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 426" width="360" height="426" role="img" aria-labelledby="title description"><title id="title">Technical architecture</title><desc id="description">The Python entry point starts server dispatch. Job management invokes the detached orchestrator, which uses dedicated modules for build, validation, policy and state.</desc><defs>
+<marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#54677b"/></marker>
+<marker id="green-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#168154"/></marker>
+</defs><style>text{font-family:system-ui,-apple-system,sans-serif}</style><rect width="360" height="426" rx="12" fill="#fff"/>
+<rect x="60.0" y="8" width="240" height="44" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="26.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="64.0" data-right="296.0">Python entry points</text>
+<text x="180.0" y="41.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="64.0" data-right="296.0">Console command, script or python -m</text>
+<path d="M180 52 V63" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="58.0" y="64" width="244" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="82.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="62.0" data-right="298.0">server.py</text>
+<text x="180.0" y="97.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="62.0" data-right="298.0">stdio, dispatch and MCP tasks</text>
+<path d="M180 108 V119" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="58.0" y="120" width="244" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="138.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="62.0" data-right="298.0">jobs.py · admission.py</text>
+<text x="180.0" y="153.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="62.0" data-right="298.0">Queue, leases and detached --job</text>
+<path d="M180 164 V175" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="58.0" y="176" width="244" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="194.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="62.0" data-right="298.0">harness.py</text>
+<text x="180.0" y="209.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="62.0" data-right="298.0">run_harness() · resume_harness()</text>
+<path d="M180 220 V233" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 233 H298" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 233 V245" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M180 233 V245" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M298 233 V245" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="8" y="246" width="108" height="61" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="62.0" y="265.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="12" data-right="112">Workers</text>
+<text x="62.0" y="280.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="12" data-right="112">model_policy</text>
+<text x="62.0" y="295.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="12" data-right="112">vendor adapters</text>
+<rect x="126" y="246" width="108" height="61" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="265.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="130" data-right="230">Verification</text>
+<text x="180.0" y="280.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="130" data-right="230">gate · crosscheck</text>
+<text x="180.0" y="295.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="130" data-right="230">reviewer_vendor</text>
+<rect x="244" y="246" width="108" height="61" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="298.0" y="265.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="248" data-right="348">Safety</text>
+<text x="298.0" y="280.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="248" data-right="348">authority</text>
+<text x="298.0" y="295.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="248" data-right="348">safety · platforms</text>
+<path d="M58 198 H5 V323 H87 V342" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<path d="M302 198 H355 V323 H273 V342" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<rect x="12" y="343" width="150" height="55" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="87.0" y="367.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="16" data-right="158">Workspaces</text>
+<text x="87.0" y="382.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="16" data-right="158">pipeline · writesets</text>
+<rect x="198" y="343" width="150" height="55" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="273.0" y="359.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="202" data-right="344">Persistence</text>
+<text x="273.0" y="374.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="202" data-right="344">work · events · store</text>
+<text x="273.0" y="389.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="202" data-right="344">checkpoints · tasks</text>
+<text x="180" y="417" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Python standard library · worker CLIs are external</text>
+</svg>
