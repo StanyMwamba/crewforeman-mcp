@@ -80,11 +80,11 @@ class FeatureConfigDocTests(unittest.TestCase):
 
 class ReadmeClaimTests(unittest.TestCase):
     def test_trace_claim_is_scoped_to_harness_runs(self):
-        text = _flat(README)
-        self.assertIn(
-            "Local run records include findings, token usage, and estimated cost.",
-            text)
-        self.assertNotIn("every paid call gets a run record", text)
+        operations = _flat(OPERATIONS)
+        self.assertIn("Reviewer token usage is written to each `review_rounds` entry", operations)
+        self.assertIn("Cost is included when", operations)
+        for document in (README, OPERATIONS):
+            self.assertNotIn("every paid call gets a run record", _flat(document))
 
 
 class ChangelogClaimTests(unittest.TestCase):
