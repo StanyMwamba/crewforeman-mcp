@@ -5,7 +5,7 @@
 <style>text{font-family:system-ui,-apple-system,sans-serif;fill:#172337}.title{font-size:14px;font-weight:650}.subtitle{font-size:11px;fill:#45566e}.group{font-size:11px;font-weight:650;fill:#6039a1}</style>
 <rect width="420" height="438" rx="12" fill="#fff"/>
 <rect x="79" y="14" width="262" height="49" rx="8" fill="#3b82f6" fill-opacity=".11" stroke="#3b82f6"/><text x="210.0" y="36.5" text-anchor="middle" class="title">CrewForeman MCP</text><text x="210.0" y="52.5" text-anchor="middle" class="subtitle">Local stdio · provider and model routing</text>
-<rect x="12" y="84" width="396" height="133" rx="10" fill="#8b5ac9" fill-opacity=".035" stroke="#8b5ac9" stroke-opacity=".65" stroke-dasharray="4 4"/><text x="210" y="103" text-anchor="middle" class="group">BUILDER RUNTIMES</text>
+<rect x="12" y="84" width="396" height="133" rx="10" fill="#8b5ac9" fill-opacity=".035" stroke="#8b5ac9" stroke-opacity=".65" stroke-dasharray="4 4"/><text x="27" y="103" class="group">BUILDER RUNTIMES</text>
 <path d="M210 63 V113 M67 113 H353" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M67 113 V132" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <rect x="24" y="132" width="86" height="50" rx="8" fill="#8b5ac9" fill-opacity=".11" stroke="#8b5ac9"/><text x="67.0" y="155.0" text-anchor="middle" class="title">MiMo</text><text x="67.0" y="171.0" text-anchor="middle" class="subtitle">Code CLI</text>
