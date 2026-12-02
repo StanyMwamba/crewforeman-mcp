@@ -50,7 +50,7 @@ Source — [crosscheck evaluation](crewforeman_mcp/crosscheck.py#L1350), [defaul
 
 ![Project checks precede independent review, scoring, and bounded revision](docs/architecture/06-quality.svg)
 
-The deterministic gate applies the checks it can resolve for the workspace, including secret scanning and applicable lint and test commands. The review phase evaluates scoped changes and evidence in a separate session. Acceptance depends on the configured score threshold and absence of blocking defects. When revisions are allowed, the builder can correct the result and repeat checks. Read `review_passed` alongside the run status to distinguish accepted work from a run with an incomplete or unsuccessful review.
+The deterministic gate applies the checks it can resolve for the workspace, including secret scanning and applicable lint and test commands. The review phase evaluates scoped changes and evidence in a separate session. Acceptance requires the configured score threshold, which defaults to 8.5/10, and zero blocking defects. When revisions are allowed, the builder can correct the result and repeat checks. Read `review_passed` alongside the run status to distinguish accepted work from a run with an incomplete or unsuccessful review. If the run reports `needs_input`, answer the pending question and resume. [Status reference](docs/STATUS.md)
 
 Source — [deterministic gate](crewforeman_mcp/gate.py#L1316), [quality policy](crewforeman_mcp/quality.py), [review scope](crewforeman_mcp/review_scope.py), [final scoring](crewforeman_mcp/score_report.py).
 
@@ -58,7 +58,7 @@ Source — [deterministic gate](crewforeman_mcp/gate.py#L1316), [quality policy]
 
 ![Two illustrative running job slots, a queued job, and supervision controls](docs/architecture/07-supervision.svg)
 
-The diagram uses a two-slot example. The shipped maximum setting is four jobs. Admission also evaluates detected capacity, vendor limits, budget, workspace conflicts, and eligibility for extra pipeline work. The supervisor tracks progress and can back off, quarantine, replan, or rescue where the selected path supports it. These are bounded policies whose actions depend on configuration and evidence.
+The diagram uses a two-slot example. The shipped maximum setting is four jobs. Admission also evaluates detected capacity, vendor limits, budget, workspace conflicts, and eligibility for extra pipeline work. The supervisor tracks progress and can back off, quarantine, or replan. When the selected path supports rescue, the supervisor can attempt it if a stalled builder leaves usable work. These are bounded policies whose actions depend on configuration and evidence.
 
 Source — [job limit](crewforeman_mcp/config.py#L155), [admission](crewforeman_mcp/admission.py#L90), [vendor capacity](crewforeman_mcp/admission.py#L343), [pipeline](crewforeman_mcp/pipeline.py), [loop guard](crewforeman_mcp/loop_guard.py#L177), [budgets](crewforeman_mcp/budget.py), [health](crewforeman_mcp/health.py).
 
