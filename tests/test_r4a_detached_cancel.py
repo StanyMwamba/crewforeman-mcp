@@ -622,7 +622,7 @@ import time
 
 REAL_FAKE = __REAL__
 MODE_ENV = "__MODE_ENV__"
-GRANDCHILD_PIDFILE = "__PIDFILE__"
+GRANDCHILD_PIDFILE = __PIDFILE__
 
 blob = " ".join(sys.argv[1:])
 if "Reply with exactly READY" in blob:
@@ -668,7 +668,7 @@ def _write_slow_vendor(path, real_fake, mode_env, pidfile):
     path = Path(path)
     source = (_SLOW_WRAPPER.replace("__REAL__", repr(str(real_fake)))
               .replace("__MODE_ENV__", mode_env)
-              .replace("__PIDFILE__", str(pidfile)))
+              .replace("__PIDFILE__", repr(str(pidfile))))
     path.write_text(source, encoding="utf-8")
     try:
         path.chmod(path.stat().st_mode | 0o111)
