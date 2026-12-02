@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Live crosscheck acceptance driver for CrewForeman 3.15.1 (stdlib only).
 
-Drives the INSTALLED connector exactly as an MCP client would:
+Drives the checkout launcher over the same stdio protocol as an MCP client:
 
-    python3 ~/DeepSeek-MCP/crewforeman_mcp.py
+    python3 crewforeman_mcp.py
 
 over JSON-RPC stdio: initialize -> notifications/initialized -> tools/list ->
 tools/call harness_deepseek (mode="crosscheck") -> poll deepseek_job_status
@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 _HOME = os.path.expanduser("~")
-CONNECTOR = os.path.join(_HOME, "DeepSeek-MCP", "crewforeman_mcp.py")
+CONNECTOR = str(Path(__file__).resolve().parent.parent / "crewforeman_mcp.py")
 DEFAULT_WORKSPACE = os.path.join(
     _HOME, "DeepSeek-MCP", "harness-workspace", "crosscheck-live-test")
 RESULT_NAME = "crosscheck-result.json"
