@@ -22,6 +22,7 @@ class ReadmeContract(unittest.TestCase):
     def setUpClass(cls):
         cls.text = _read(README)
         cls.lines = cls.text.splitlines()
+        cls.architecture = _read(REPO / "ARCHITECTURE.md")
         cls.fixture = json.loads(_read(FIXTURE))
 
     def _section(self, heading):
@@ -56,29 +57,37 @@ class ReadmeContract(unittest.TestCase):
         self.assertIn(self.fixture["reviewer_role"], self.text)
 
     def test_readme_omits_extended_sections(self):
-        for heading in ("## Review example", "## Guarantees", "## Limits"):
+        for heading in ("## Review example", "## Guarantees", "## Limits",
+                        "## Method", "## Outcomes"):
             self.assertNotIn(heading, self.lines)
 
-    def test_mermaid_blocks_match_fixture(self):
-        self.assertEqual(self.text.count("```mermaid"),
-                         len(self.fixture["mermaid"]))
-        for block in self.fixture["mermaid"]:
-            self.assertIn(block, self.text, block.splitlines()[1])
+    def test_architecture_diagrams_exist(self):
+        paths = re.findall(r"\]\((docs/architecture/[^)]+\.svg)\)",
+                           self.architecture)
+        self.assertEqual(len(paths), 10)
+        self.assertEqual(len(set(paths)), 10)
+        for path in paths:
+            self.assertTrue((REPO / path).is_file(), path)
+        self.assertNotIn("```mermaid", self.text)
 
     def test_worker_facts(self):
         for marker in ("mimo", "muse", "dsh", "codex", "crewforeman",
-                       "needs_input", "different vendor"):
+                       "different vendor"):
             self.assertIn(marker, self.text, marker)
+        self.assertIn("needs_input", self.architecture)
 
     def test_gate_honesty(self):
-        self.assertIn("Project checks and final review", self._section("## Method"))
-        self.assertIn("8.5/10 and zero blocking defects", self._section("## Outcomes"))
+        outcomes = self.architecture.split("### Outcomes", 1)[1].split("\n## ", 1)[0]
+        for detail in ("deterministic gate", "separate session", "8.5/10",
+                       "zero blocking defects"):
+            self.assertIn(detail, outcomes)
         self.assertIn("secrets -> lint -> tests", _read(REPO / "docs/OPERATIONS.md"))
 
     def test_parallel_feature_documented(self):
         for link in ("docs/CROSSCHECK.md", "docs/PARALLEL.md"):
             self.assertIn(link, self.text, link)
-        self.assertIn('crosscheck mode', self.text)
+        self.assertIn("### Method", self.architecture)
+        self.assertIn("crosscheck mode", self.architecture)
 
     def test_docs_index_complete(self):
         section = self._section("## Documentation")
