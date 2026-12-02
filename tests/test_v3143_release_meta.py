@@ -58,7 +58,7 @@ class ReadmeContractTests(unittest.TestCase):
     def test_mermaid_blocks_and_sections_preserved(self):
         self.assertEqual(self.text.count("```mermaid"), 2)
         self.assertRegex(self.text, r"(?im)^## (workers|roles)\b")
-        self.assertIn("## Review example", self.text)
+        self.assertIn("## Outcomes", self.lines)
 
     def test_first_line_is_the_tagline(self):
         # Section G shape: the line under the title is the origin/main

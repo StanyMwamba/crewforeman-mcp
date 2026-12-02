@@ -49,13 +49,8 @@ class ReadmeTests(unittest.TestCase):
                           "README must not quote prices")
 
     def test_protected_blocks_stay(self):
-        # Section G restored the origin/main README and the LEAD owns its
-        # final wording.  The guards below protect the blocks that shape
-        # keeps: the two mermaid flows, the Convergence section, the roles
-        # table and the bold cross-vendor line.
         self.assertEqual(
             len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
-        self.assertIn("## Review example", self.text)
         self.assertIn("| Builder | `mimo`, `muse`, `dsh`, or `codex` |",
                       self.text)
         self.assertIn("A review model from a different vendor than the builder", self.text)

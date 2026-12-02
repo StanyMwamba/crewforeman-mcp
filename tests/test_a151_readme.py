@@ -55,8 +55,9 @@ class ReadmeContract(unittest.TestCase):
     def test_independent_reviewer_role(self):
         self.assertIn(self.fixture["reviewer_role"], self.text)
 
-    def test_convergence_table_matches_fixture(self):
-        self.assertIn(self.fixture["convergence"], self.text)
+    def test_readme_omits_extended_sections(self):
+        for heading in ("## Review example", "## Guarantees", "## Limits"):
+            self.assertNotIn(heading, self.lines)
 
     def test_mermaid_blocks_match_fixture(self):
         self.assertEqual(self.text.count("```mermaid"),
@@ -70,8 +71,8 @@ class ReadmeContract(unittest.TestCase):
             self.assertIn(marker, self.text, marker)
 
     def test_gate_honesty(self):
-        self.assertIn("checks for secrets", self.text)
-        self.assertIn("runs detected lint and tests before review", self.text)
+        self.assertIn("Pre-review gate<br/>secrets · lint · tests", self._section("## Method"))
+        self.assertIn("secrets -> lint -> tests", _read(REPO / "docs/OPERATIONS.md"))
 
     def test_parallel_feature_documented(self):
         for link in ("docs/CROSSCHECK.md", "docs/PARALLEL.md"):
