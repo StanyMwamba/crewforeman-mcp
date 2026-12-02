@@ -28,6 +28,8 @@ flowchart LR
     F --> G[Project checks and final review]
 ```
 
+[Crew coordination in the architecture guide](ARCHITECTURE.md#3-crews-delegation-and-waves)
+
 ## Outcomes
 
 A successful review requires at least 8.5/10 and zero blocking defects. CrewForeman can attempt a rescue when a stalled builder leaves usable work.
@@ -56,6 +58,8 @@ flowchart LR
 ```
 
 Check the run’s review status before using the changes. When the run reports `needs_input`, answer its question and resume it. [Status reference](docs/STATUS.md)
+
+[Quality control in the architecture guide](ARCHITECTURE.md#6-quality-control)
 
 ## Install
 
