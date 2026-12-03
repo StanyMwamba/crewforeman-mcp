@@ -1,6 +1,6 @@
 # Connecting MCP clients
 
-`crewforeman-mcp` 3.15.0 is a local **stdio** MCP server. The client starts the
+`crewforeman-mcp` is a local **stdio** MCP server. The client starts the
 process and speaks newline-delimited JSON-RPC 2.0 over stdin/stdout; there is no
 network listener.
 
@@ -24,14 +24,14 @@ shared config file. Model selection is covered in [INSTALL.md](INSTALL.md).
 
 ## Native command
 
-3.15.0 installs the `crewforeman-mcp` console script and the shorter alias
+CrewForeman installs the `crewforeman-mcp` console script and the shorter alias
 `deepseek-mcp`. Check the command before configuring a client:
 
 ```bash
 /path/to/crewforeman-mcp --version
 ```
 
-It prints `crewforeman-mcp 3.15.0`. If that fails, fix the install first
+It prints the installed CrewForeman version. If that fails, fix the install first
 (see [INSTALL.md](INSTALL.md)); a client snippet cannot repair a missing
 executable. A client that accepts the common `mcpServers` shape can use this
 minimal entry:

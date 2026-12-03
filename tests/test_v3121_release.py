@@ -16,7 +16,7 @@ from crewforeman_mcp import config, observability, server
 ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = ROOT / "pyproject.toml"
 SMOKE = ROOT / "scripts" / "smoke_mcp.py"
-EXPECTED = "3.15.1"
+EXPECTED = "4.0.0"
 
 
 class VersionIdentityTests(unittest.TestCase):

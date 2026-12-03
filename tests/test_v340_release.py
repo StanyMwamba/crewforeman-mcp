@@ -29,12 +29,12 @@ class ReleaseMetadataTests(unittest.TestCase):
         })
 
     def test_version_is_current_everywhere(self):
-        self.assertEqual(__version__, "3.15.1")
-        self.assertEqual(config.SERVER_VERSION, "3.15.1")
+        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(config.SERVER_VERSION, "4.0.0")
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"},
                                    cfg=self.cfg())
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "3.15.1")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         self.assertIn("progress", instructions)
@@ -45,7 +45,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         # 3.15.1: no version in prose outside the intro line.
         readme = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
                         readme, count=1)
-        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", readme),
+        self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", readme),
                           "README must not hard-code a version in prose")
 
     def test_server_tool_text_describes_v34(self):
