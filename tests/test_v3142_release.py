@@ -21,19 +21,19 @@ def _read(relative):
 
 class VersionTests(unittest.TestCase):
     def test_package_versions(self):
-        self.assertEqual(crewforeman_mcp.__version__, "3.15.1")
-        self.assertEqual(config.SERVER_VERSION, "3.15.1")
-        self.assertEqual(observability.SERVICE_VERSION, "3.15.1")
+        self.assertEqual(crewforeman_mcp.__version__, "4.0.0")
+        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(observability.SERVICE_VERSION, "4.0.0")
 
     def test_pyproject_version(self):
         text = _read("pyproject.toml")
         match = re.search(r'^version = "([^"]+)"$', text, re.MULTILINE)
-        self.assertEqual(match.group(1), "3.15.1")
+        self.assertEqual(match.group(1), "4.0.0")
 
     def test_changelog_top_section(self):
         text = _read("CHANGELOG.md")
         self.assertEqual(re.search(r"^## (\d+\.\d+\.\d+)", text, re.MULTILINE).group(1),
-                         "3.15.1")
+                         "4.0.0")
         self.assertIn("crosscheck", text.lower())
         self.assertIn("audit", text.lower())
 

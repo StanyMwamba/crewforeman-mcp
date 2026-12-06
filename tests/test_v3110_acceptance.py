@@ -40,13 +40,13 @@ FEATURE_KEYS = (
 
 class VersionTests(unittest.TestCase):
     def test_version_is_3110_everywhere(self):
-        self.assertEqual(crewforeman_mcp.__version__, "3.15.1")
-        self.assertEqual(config.SERVER_VERSION, "3.15.1")
-        self.assertEqual(observability.SERVICE_VERSION, "3.15.1")
+        self.assertEqual(crewforeman_mcp.__version__, "4.0.0")
+        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(observability.SERVICE_VERSION, "4.0.0")
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         match = re.search(r'^version = "([^"]+)"', pyproject, re.M)
-        self.assertEqual(match.group(1), "3.15.1")
-        self.assertIn('"version": "3.15.1"', SMOKE.read_text(encoding="utf-8"))
+        self.assertEqual(match.group(1), "4.0.0")
+        self.assertIn('"version": "4.0.0"', SMOKE.read_text(encoding="utf-8"))
 
 
 class ConfigContractTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class DocsContractTests(unittest.TestCase):
         # outside the intro line.
         text = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
                       text, count=1)
-        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", text),
+        self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", text),
                           "README must not hard-code a version in prose")
         # The short front door links to docs/; feature detail lives there.
         docs = "\n".join(path.read_text(encoding="utf-8")

@@ -1,4 +1,4 @@
-# Installing crewforeman-mcp 3.15.1
+# Installing crewforeman-mcp
 
 `crewforeman-mcp` is a Python 3.9+ package with **zero runtime dependencies**.
 It ships a local MCP stdio server and five skill checklists (`code`, `data`,
@@ -34,21 +34,24 @@ Run these from the repository root (the directory containing `pyproject.toml`).
 
 | Goal | One command |
 | --- | --- |
-| Run without installing (uv) | `uvx crewforeman-mcp` |
+| Run without installing (uv) | `uvx --from . crewforeman-mcp` |
 | Isolated user install (pipx) | `pipx install .` |
 | Install into the active interpreter | `python -m pip install .` |
 
-`uvx crewforeman-mcp` resolves the package from the configured index;
-`uvx --from . crewforeman-mcp` runs a local checkout before it is published.
-Pin this release for a reproducible install with
-`uvx crewforeman-mcp==3.15.1`. After a `pipx` or `pip` install, both
-`crewforeman-mcp` and the shorter alias `deepseek-mcp` are on `PATH`.
+To run the tagged release directly from GitHub with uv:
+
+```sh
+uvx --from "git+https://github.com/StanyMwamba/crewforeman-mcp.git@v4.0.0" crewforeman-mcp --version
+```
+
+After a `pipx` or `pip` install, both `crewforeman-mcp` and the shorter alias
+`deepseek-mcp` are on `PATH`.
 
 ### macOS
 
 ```sh
 # Option A: no persistent install
-uvx crewforeman-mcp --help
+uvx --from . crewforeman-mcp --help
 
 # Option B: isolated user-level install
 brew install pipx
@@ -69,7 +72,7 @@ install they live inside the pipx environment for `crewforeman-mcp`.
 
 ```sh
 # Option A: ephemeral run
-uvx crewforeman-mcp
+uvx --from . crewforeman-mcp
 
 # Option B: isolated user install
 python3 -m pip install --user pipx
@@ -100,7 +103,7 @@ Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build.
 Use PowerShell; `py -3` selects the launcher's Python 3.
 
 ```powershell
-uvx crewforeman-mcp
+uvx --from . crewforeman-mcp
 py -3 -m pip install --user pipx
 py -3 -m pipx ensurepath
 pipx install .
@@ -153,7 +156,7 @@ python -m crewforeman_mcp --help
 python -m pip show -f crewforeman-mcp | grep crewforeman-mcp/skills
 ```
 
-Expected: the version prints `3.15.1`, each `--help` exits 0, and the file
+Expected: the version prints `4.0.0`, each `--help` exits 0, and the file
 listing shows the five `.md` skill files. On Windows replace the last line with
 `python -m pip show -f crewforeman-mcp | Select-String crewforeman-mcp/skills`.
 If the files exist but a run says skills are missing, set `DSH_SKILLS_DIR` to
