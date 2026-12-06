@@ -333,15 +333,15 @@ def client_config_snippets():
         "args": ["-m", "crewforeman_mcp"],
         "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"},
     }
-    desktop = {"mcpServers": {"deepseek": dict(stdio)}}
-    vscode = {"servers": {"deepseek": dict(stdio, type="stdio")}}
-    claude_code = ("claude mcp add deepseek "
+    desktop = {"mcpServers": {"crewforeman": dict(stdio)}}
+    vscode = {"servers": {"crewforeman": dict(stdio, type="stdio")}}
+    claude_code = ("claude mcp add crewforeman "
                    "--env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY -- "
                    "python3 -m crewforeman_mcp")
     gemini_cli = ("gemini mcp add --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY "
-                  "deepseek python3 -m crewforeman_mcp")
+                  "crewforeman python3 -m crewforeman_mcp")
     codex_toml = (
-        '[mcp_servers.deepseek]\n'
+        '[mcp_servers.crewforeman]\n'
         'command = "python3"\n'
         'args = ["-m", "crewforeman_mcp"]\n'
         'env = { DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY" }\n'
