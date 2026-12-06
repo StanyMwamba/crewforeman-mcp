@@ -1,9 +1,8 @@
 """Documentation invariants for the current release plus 3.10.0 Part B.
 
 The README checks encode the origin/main shape (Section G; the brief-D
-rewrite was cancelled): the title and intro line, the roles table, the bold
-vendor line, the mermaid flows, no version outside
-the intro, and a complete docs index. The checked-in fixture is the source
+rewrite was cancelled): the title and intro line, the roles table, no
+version outside the intro, and a complete docs index. The checked-in fixture is the source
 of truth. Nothing here shells out to version control, so the checks hold in
 a full checkout, an exported tarball and CI alike.
 """
@@ -75,9 +74,7 @@ class ReadmeInvariants(unittest.TestCase):
         self.assertIn("reviewer_provider", reviewer_docs)
         self.assertIn("reviewer_same_vendor_policy", reviewer_docs)
 
-    def test_mermaid_kept_and_docs_index_complete(self):
-        for block in self.fixture["mermaid"]:
-            self.assertIn(block, self.text)
+    def test_docs_index_complete(self):
         section = self.text.split("## Documentation", 1)[1].split("## ", 1)[0]
         for page in self.fixture["docs_pages"]:
             self.assertIn("](" + page + ")", section, page)

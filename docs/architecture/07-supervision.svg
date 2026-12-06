@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 470" width="360" height="470" role="img" aria-labelledby="title description"><title id="title">Supervision architecture</title><desc id="description">A two-slot base admission example runs Harness jobs A and B while job C queues. The controller enforces worker capacity, budget and supervision rules.</desc><defs>
+<marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#54677b"/></marker>
+<marker id="green-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#168154"/></marker>
+</defs><style>text{font-family:system-ui,-apple-system,sans-serif}</style><rect width="360" height="470" rx="12" fill="#fff"/>
+<rect x="45.0" y="7" width="270" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="25.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="49.0" data-right="311.0">CrewForeman scheduler</text>
+<text x="180.0" y="40.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="49.0" data-right="311.0">Queue, leases and worker capacity</text>
+<rect x="8" y="71" width="344" height="126" rx="9" fill="#3b82f6" fill-opacity=".035" stroke="#3b82f6" stroke-opacity=".60" stroke-dasharray="4 4" stroke-width="1"/>
+<text x="180.0" y="87" text-anchor="middle" font-size="11.5" font-weight="650" fill="#3b82f6" data-left="13" data-right="347">TWO BASE JOB SLOTS · EXAMPLE</text>
+<path d="M180 51 V69" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M62 98 H298" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 98 V110" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M180 98 V110" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M298 98 V110" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="10" y="111" width="104" height="57" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="62.0" y="136.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="14" data-right="110">Harness A</text>
+<text x="62.0" y="151.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="14" data-right="110">Running</text>
+<rect x="128" y="111" width="104" height="57" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="136.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="132" data-right="228">Harness B</text>
+<text x="180.0" y="151.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="132" data-right="228">Running</text>
+<rect x="246" y="111" width="104" height="57" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="298.0" y="136.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="250" data-right="346">Harness C</text>
+<text x="298.0" y="151.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="250" data-right="346">Queued</text>
+<path d="M62 168 V174" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 174 H180 V228" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M180 168 V174" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="40.0" y="229" width="280" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="247.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="44.0" data-right="316.0">Supervise running jobs</text>
+<text x="180.0" y="262.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="44.0" data-right="316.0">Monitor time, spend and worker progress</text>
+<path d="M180 273 V288" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 288 H298" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 288 V302" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M180 288 V302" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M298 288 V302" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="9" y="303" width="106" height="64" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="62.0" y="324.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="13" data-right="111">Loop guard</text>
+<text x="62.0" y="339.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="13" data-right="111">Nudge, replan</text>
+<text x="62.0" y="354.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="13" data-right="111">or rescue</text>
+<rect x="127" y="303" width="106" height="64" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="324.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="131" data-right="229">Extra waves</text>
+<text x="180.0" y="339.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="131" data-right="229">Within available</text>
+<text x="180.0" y="354.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="131" data-right="229">worker capacity</text>
+<rect x="245" y="303" width="106" height="64" rx="7" fill="#bf4750" fill-opacity=".10" stroke="#bf4750" stroke-opacity=".83" stroke-width="1"/>
+<text x="298.0" y="324.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="249" data-right="347">Health policy</text>
+<text x="298.0" y="339.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="249" data-right="347">Backoff or</text>
+<text x="298.0" y="354.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="249" data-right="347">quarantine</text>
+<text x="180" y="401" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Queued jobs wait for an eligible slot</text>
+<text x="180" y="420" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Shipped setting: 4, clamped to detected capacity</text>
+<text x="180" y="439" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Eligible pipeline extras are accounted for separately</text>
+</svg>

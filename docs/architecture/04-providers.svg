@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 438" width="420" height="438" role="img" aria-labelledby="title description">
+<title id="title">Provider routing, validation, and review</title>
+<desc id="description">CrewForeman can route repository jobs to MiMo, Muse, dsh, and Codex. A mixed job can run all four for disjoint assignments. After validation, the reviewer router checks eligible independent candidates. Direct text calls use separate API tools.</desc>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 7 4 1 7Z" fill="#54677b"/></marker></defs>
+<style>text{font-family:system-ui,-apple-system,sans-serif;fill:#172337}.title{font-size:14px;font-weight:650}.subtitle{font-size:11px;fill:#45566e}.group{font-size:11px;font-weight:650;fill:#6039a1}</style>
+<rect width="420" height="438" rx="12" fill="#fff"/>
+<rect x="79" y="14" width="262" height="49" rx="8" fill="#3b82f6" fill-opacity=".11" stroke="#3b82f6"/><text x="210.0" y="36.5" text-anchor="middle" class="title">CrewForeman MCP</text><text x="210.0" y="52.5" text-anchor="middle" class="subtitle">Local stdio · provider and model routing</text>
+<rect x="12" y="84" width="396" height="133" rx="10" fill="#8b5ac9" fill-opacity=".035" stroke="#8b5ac9" stroke-opacity=".65" stroke-dasharray="4 4"/><text x="27" y="103" class="group">BUILDER RUNTIMES</text>
+<path d="M210 63 V113 M67 113 H353" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M67 113 V132" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="24" y="132" width="86" height="50" rx="8" fill="#8b5ac9" fill-opacity=".11" stroke="#8b5ac9"/><text x="67.0" y="155.0" text-anchor="middle" class="title">MiMo</text><text x="67.0" y="171.0" text-anchor="middle" class="subtitle">Code CLI</text>
+<path d="M67 182 V197" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M163 113 V132" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="120" y="132" width="86" height="50" rx="8" fill="#8b5ac9" fill-opacity=".11" stroke="#8b5ac9"/><text x="163.0" y="155.0" text-anchor="middle" class="title">Muse</text><text x="163.0" y="171.0" text-anchor="middle" class="subtitle">Code CLI</text>
+<path d="M163 182 V197" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M257 113 V132" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="214" y="132" width="86" height="50" rx="8" fill="#8b5ac9" fill-opacity=".11" stroke="#8b5ac9"/><text x="257.0" y="155.0" text-anchor="middle" class="title">dsh</text><text x="257.0" y="171.0" text-anchor="middle" class="subtitle">CLI or SDK</text>
+<path d="M257 182 V197" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M353 113 V132" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="310" y="132" width="86" height="50" rx="8" fill="#8b5ac9" fill-opacity=".11" stroke="#8b5ac9"/><text x="353.0" y="155.0" text-anchor="middle" class="title">Codex</text><text x="353.0" y="171.0" text-anchor="middle" class="subtitle">CLI JSONL</text>
+<path d="M353 182 V197" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M67 197 H353" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M210 197 V231" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="61" y="231" width="298" height="47" rx="8" fill="#ce7d29" fill-opacity=".11" stroke="#ce7d29"/><text x="210.0" y="252.5" text-anchor="middle" class="title">Workspace and project checks</text><text x="210.0" y="268.5" text-anchor="middle" class="subtitle">Deterministic validation of the result</text>
+<path d="M210 278 V294" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="61" y="294" width="298" height="47" rx="8" fill="#ce7d29" fill-opacity=".11" stroke="#ce7d29"/><text x="210.0" y="315.5" text-anchor="middle" class="title">Reviewer router</text><text x="210.0" y="331.5" text-anchor="middle" class="subtitle">Eligibility · preflight when enabled</text>
+<path d="M210 341 V357" fill="none" stroke="#54677b" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="61" y="357" width="298" height="47" rx="8" fill="#258254" fill-opacity=".11" stroke="#258254"/><text x="210.0" y="378.5" text-anchor="middle" class="title">Independent review</text><text x="210.0" y="394.5" text-anchor="middle" class="subtitle">Eligible vendor · separate session</text>
+<text x="210" y="425" text-anchor="middle" class="subtitle">Direct text tools use a separate HTTP API path.</text></svg>

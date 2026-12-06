@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 433" width="360" height="433" role="img" aria-labelledby="title description"><title id="title">Security and trust boundaries</title><desc id="description">Local authority and credentials feed sandboxed worker routes. Connector command runners are a separate execution path. Provider requests can disclose scoped code and context, subject to policy.</desc><defs>
+<marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#54677b"/></marker>
+<marker id="green-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#168154"/></marker>
+</defs><style>text{font-family:system-ui,-apple-system,sans-serif}</style><rect width="360" height="433" rx="12" fill="#fff"/>
+<rect x="8" y="7" width="344" height="139" rx="9" fill="#3b82f6" fill-opacity=".035" stroke="#3b82f6" stroke-opacity=".60" stroke-dasharray="4 4" stroke-width="1"/>
+<text x="180.0" y="23" text-anchor="middle" font-size="11.5" font-weight="650" fill="#3b82f6" data-left="13" data-right="347">LOCAL CONTROL PLANE</text>
+<rect x="45.0" y="31" width="270" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="49.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="49.0" data-right="311.0">Workspace and resume authority</text>
+<text x="180.0" y="64.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="49.0" data-right="311.0">Permissions and approved file roots</text>
+<path d="M180 75 V84" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M88 84 H272" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M88 84 V94" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M272 84 V94" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="13" y="95" width="150" height="44" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="88.0" y="113.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="17" data-right="159">Credential handling</text>
+<text x="88.0" y="128.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="17" data-right="159">Named keys or CLI login</text>
+<rect x="197" y="95" width="150" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="272.0" y="113.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="201" data-right="343">Worker isolation</text>
+<text x="272.0" y="128.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="201" data-right="343">Role and platform rules</text>
+<path d="M272 146 V161" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="8" y="162" width="344" height="93" rx="9" fill="#b96b20" fill-opacity=".035" stroke="#b96b20" stroke-opacity=".60" stroke-dasharray="4 4" stroke-width="1"/>
+<text x="180.0" y="178" text-anchor="middle" font-size="11.5" font-weight="650" fill="#b96b20" data-left="13" data-right="347">EXECUTION BOUNDARY</text>
+<rect x="13" y="186" width="150" height="53" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="88.0" y="209.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="17" data-right="159">Worker processes</text>
+<text x="88.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="17" data-right="159">Vendor CLI permissions</text>
+<rect x="197" y="186" width="150" height="53" rx="7" fill="#b96b20" fill-opacity=".10" stroke="#b96b20" stroke-opacity=".83" stroke-width="1"/>
+<text x="272.0" y="209.0" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="201" data-right="343">Tests and evidence</text>
+<text x="272.0" y="224.0" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="201" data-right="343">Separate local runner</text>
+<path d="M88 255 V270" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="13" y="271" width="150" height="56" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="88.0" y="295.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="17" data-right="159">External providers</text>
+<text x="88.0" y="310.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="17" data-right="159">Selected code and brief</text>
+<path d="M272 255 V270" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<rect x="197" y="271" width="150" height="56" rx="7" fill="#bf4750" fill-opacity=".10" stroke="#bf4750" stroke-opacity=".83" stroke-width="1"/>
+<text x="272.0" y="295.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="201" data-right="343">Containment gap</text>
+<text x="272.0" y="310.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="201" data-right="343">Outside worker wrapper</text>
+<path d="M88 327 V348 H179 V357" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<path d="M272 327 V348 H181 V357" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)" stroke-dasharray="4 3"/>
+<rect x="26.5" y="358" width="307" height="44" rx="7" fill="#64748b" fill-opacity=".10" stroke="#64748b" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="376.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="30.5" data-right="329.5">Operator trust boundary</text>
+<text x="180.0" y="391.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="30.5" data-right="329.5">Egress, data access and provider terms</text>
+<text x="180" y="421" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Provider quotas and terms still apply</text>
+</svg>

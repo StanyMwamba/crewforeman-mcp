@@ -92,10 +92,11 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("[![CI](https://github.com/StanyMwamba/crewforeman-mcp/actions/workflows/ci.yml/badge.svg?branch=main)]", lines[0])
         text = README.read_text(encoding="utf-8")
         self.assertLessEqual(len(lines), 220, "README must stay a short front door")
-        for heading in ("## Roles", "## Method", "## Outcomes",
-                        "## Install", "## Documentation", "## License"):
+        for heading in ("## Roles", "## Install", "## Documentation",
+                        "## License"):
             self.assertIn(heading, lines)
         self.assertIn("MCP server", text)
+        self.assertIn("](ARCHITECTURE.md)", text)
 
     def test_readme_and_docs_document_the_shipped_surface(self):
         text = README.read_text(encoding="utf-8")
