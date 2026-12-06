@@ -1485,6 +1485,15 @@ gate over the pushed range on the push event and fails the run on a bypass —
 that is post-push detection, not prevention; the connector's `push_with_gate`
 is what prevents the push. Release/publish tooling must call
 `push_with_gate` rather than a bare `git push`.
+
+For a release PR, review and test the proposed commits on GitHub. Land the
+verified tip with a fast-forward through `scripts/ship_push.py`. GitHub's
+merge buttons can create commits with different author or committer metadata,
+even when the PR's commits pass the identity gate. If the branch needs a
+merge commit, create it locally with the repository's required identity,
+verify it, and push it through the same gate. Tag the release after CI passes
+on the resulting `main` commit.
+
 The installed hook and the checked-in `scripts/hooks/pre-push` use the same
 range rule for each pushed ref: the advertised destination sha from git's
 stdin when supplied, and the full pushed history (bounded by
