@@ -85,10 +85,11 @@ class ReleaseMetadataTests(unittest.TestCase):
     def test_readme_documents_the_current_sections(self):
         text = README.read_text(encoding="utf-8")
         for heading in ("## Install", "## Documentation", "## License",
-                        "## Roles", "## Method", "## Outcomes"):
+                        "## Roles"):
             self.assertIn(heading, text)
         self.assertIn("docs/LIMITATIONS.md", text)
         self.assertIn("docs/CLIENTS.md", text)
+        self.assertIn("](ARCHITECTURE.md)", text)
         # Historical detail lives in the changelog, not the ~150-line README.
         changelog = CHANGELOG.read_text(encoding="utf-8")
         section = changelog[changelog.index("## 3.4.0"):changelog.index("## 3.3.0")]

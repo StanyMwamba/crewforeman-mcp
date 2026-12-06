@@ -48,9 +48,8 @@ class ReadmeTests(unittest.TestCase):
         self.assertIsNone(re.search(r"\$\d", self.text),
                           "README must not quote prices")
 
-    def test_protected_blocks_stay(self):
-        self.assertEqual(
-            len(re.findall(r"^```mermaid$", self.text, re.MULTILINE)), 2)
+    def test_roles_and_docs_index_stay(self):
+        self.assertIn("](ARCHITECTURE.md)", self.text)
         self.assertIn("| Builder | `mimo`, `muse`, `dsh`, or `codex` |",
                       self.text)
         self.assertIn("A separate reviewer, from a different vendor by default", self.text)

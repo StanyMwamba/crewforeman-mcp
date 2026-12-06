@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 421" width="360" height="421" role="img" aria-labelledby="title description"><title id="title">Multi-agent architecture</title><desc id="description">The lead takes a planned vendor partition, delegates work to native agents in waves, and combines the checked outputs. Three assignments are shown as an example.</desc><defs>
+<marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#54677b"/></marker>
+<marker id="green-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0.6 0.6 L7 4 L0.6 7.4 Z" fill="#168154"/></marker>
+</defs><style>text{font-family:system-ui,-apple-system,sans-serif}</style><rect width="360" height="421" rx="12" fill="#fff"/>
+<rect x="45.0" y="8" width="270" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="26.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="49.0" data-right="311.0">CrewForeman plans and sizes the job</text>
+<text x="180.0" y="41.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="49.0" data-right="311.0">Select workers, parts and capacity</text>
+<path d="M180 52 V65" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="38.0" y="66" width="284" height="44" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="84.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="42.0" data-right="318.0">Lead builder</text>
+<text x="180.0" y="99.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="42.0" data-right="318.0">Uses the selected vendor’s native delegation</text>
+<rect x="8" y="131" width="344" height="121" rx="9" fill="#8b5ac9" fill-opacity=".035" stroke="#8b5ac9" stroke-opacity=".60" stroke-dasharray="4 4" stroke-width="1"/>
+<text x="180.0" y="147" text-anchor="middle" font-size="11.5" font-weight="650" fill="#8b5ac9" data-left="13" data-right="347">ONE WAVE · THREE ILLUSTRATIVE ASSIGNMENTS</text>
+<path d="M180 110 V155" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 155 H298" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 155 V170" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M180 155 V170" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M298 155 V170" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="10" y="171" width="104" height="54" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="62.0" y="194.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="14" data-right="110">Agent A</text>
+<text x="62.0" y="209.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="14" data-right="110">Part A</text>
+<rect x="128" y="171" width="104" height="54" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="194.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="132" data-right="228">Agent B</text>
+<text x="180.0" y="209.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="132" data-right="228">Part B</text>
+<rect x="246" y="171" width="104" height="54" rx="7" fill="#8b5ac9" fill-opacity=".10" stroke="#8b5ac9" stroke-opacity=".83" stroke-width="1"/>
+<text x="298.0" y="194.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="250" data-right="346">Agent C</text>
+<text x="298.0" y="209.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="250" data-right="346">Part C</text>
+<path d="M62 225 V237" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M180 225 V237" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M298 225 V237" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M62 237 H298" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M180 237 V266" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="57.0" y="267" width="246" height="44" rx="7" fill="#3b82f6" fill-opacity=".10" stroke="#3b82f6" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="285.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="61.0" data-right="299.0">Collect wave results</text>
+<text x="180.0" y="300.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="61.0" data-right="299.0">Lead combines candidate work</text>
+<path d="M180 311 V324" fill="none" stroke="#54677b" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="50.0" y="325" width="260" height="44" rx="7" fill="#168154" fill-opacity=".10" stroke="#168154" stroke-opacity=".83" stroke-width="1"/>
+<text x="180.0" y="343.5" text-anchor="middle" font-size="13.4" font-weight="650" fill="#172337" data-left="54.0" data-right="306.0">Verify and integrate</text>
+<text x="180.0" y="358.5" text-anchor="middle" font-size="11.5" font-weight="450" fill="#45566e" data-left="54.0" data-right="306.0">Check mixed-worker file boundaries</text>
+<text x="180" y="392" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">A bounded extra wave can run when headroom allows</text>
+<text x="180" y="408" text-anchor="middle" font-size="11.25" font-weight="500" fill="#52637a" data-left="10" data-right="350">Mixed jobs run eligible vendor partitions concurrently</text>
+</svg>
