@@ -509,7 +509,7 @@ def _privacy_patterns():
 class TomlFallbackSelfTest(unittest.TestCase):
     VALID = """\
 # comment
-[mcp_servers.crewforeman-mcp]
+[mcp_servers.crewforeman]
 command = "/path/to/crewforeman-mcp"
 args = ["--config", "/path/to/config.json"]
 env = { DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY" }
@@ -526,7 +526,7 @@ items = [
 
     def test_valid_toml_subset_parses_to_dict(self):
         parsed = parse_toml_fallback(self.VALID)
-        server = parsed["mcp_servers"]["crewforeman-mcp"]
+        server = parsed["mcp_servers"]["crewforeman"]
         self.assertEqual(server["command"], "/path/to/crewforeman-mcp")
         self.assertEqual(server["args"], ["--config", "/path/to/config.json"])
         self.assertEqual(
