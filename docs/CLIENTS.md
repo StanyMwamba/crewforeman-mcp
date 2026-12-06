@@ -1,6 +1,6 @@
 # Connecting MCP clients
 
-`crewforeman-mcp` 3.15.0 is a local **stdio** MCP server. The client starts the
+`crewforeman-mcp` is a local **stdio** MCP server. The client starts the
 process and speaks newline-delimited JSON-RPC 2.0 over stdin/stdout; there is no
 network listener.
 
@@ -24,14 +24,14 @@ shared config file. Model selection is covered in [INSTALL.md](INSTALL.md).
 
 ## Native command
 
-3.15.0 installs the `crewforeman-mcp` console script and the shorter alias
+CrewForeman installs the `crewforeman-mcp` console script and the shorter alias
 `deepseek-mcp`. Check the command before configuring a client:
 
 ```bash
 /path/to/crewforeman-mcp --version
 ```
 
-It prints `crewforeman-mcp 3.15.0`. If that fails, fix the install first
+It prints the installed CrewForeman version. If that fails, fix the install first
 (see [INSTALL.md](INSTALL.md)); a client snippet cannot repair a missing
 executable. A client that accepts the common `mcpServers` shape can use this
 minimal entry:
@@ -39,7 +39,7 @@ minimal entry:
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
     }
@@ -63,7 +63,7 @@ is required for a local server.
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "type": "stdio",
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
@@ -76,7 +76,7 @@ is required for a local server.
 `MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Harness users can omit these
 entries because 3.15.0 reads the names from the Harness credentials file.
 
-**Confirm.** Open **Customize** in the sidebar and check the `crewforeman-mcp`
+**Confirm.** Open **Customize** in the sidebar and check the `crewforeman`
 toggle; its tools appear under **Available Tools**. Startup errors are in
 **Output > MCP Logs** (`Cmd+Shift+U`).
 
@@ -97,7 +97,7 @@ than constructing one. `type: "stdio"` is required.
 ```json
 {
   "servers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "type": "stdio",
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
@@ -136,7 +136,7 @@ file if it does not exist. Use a top-level `mcpServers` object.
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
     }
@@ -150,7 +150,7 @@ entries because 3.15.0 reads the names from the Harness credentials file.
 
 **Confirm.** Fully quit and reopen Claude Desktop, then click the **+** button
 at the bottom of the chat box and open **Connectors** (or **Manage
-connectors**) to select `crewforeman-mcp` and inspect its tools. Newer builds
+connectors**) to select `crewforeman` and inspect its tools. Newer builds
 also list local servers under **Settings > Desktop app > Extensions > Local MCP
 servers**.
 
@@ -171,7 +171,7 @@ to write `.mcp.json`, or `--scope user` for every project.
 
 ```bash
 claude mcp add --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY \
-  --transport stdio crewforeman-mcp \
+  --transport stdio crewforeman \
   -- /path/to/crewforeman-mcp
 ```
 
@@ -183,7 +183,7 @@ after it is passed to the server. Keep at least one other option between
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
     }
@@ -198,7 +198,7 @@ Harness credentials file. Claude Code also expands `${VAR}` in `.mcp.json`, so
 `${DEEPSEEK_API_KEY}` is an alternative to the literal placeholder.
 
 **Confirm.** `claude mcp list` prints a health status per server (`Connected`
-when healthy); `claude mcp get crewforeman-mcp` shows its scope, command and
+when healthy); `claude mcp get crewforeman` shows its scope, command and
 environment. Inside a session, `/mcp` shows each server's status and tools.
 
 **Pitfall.** A project-scoped `.mcp.json` server shows
@@ -218,17 +218,17 @@ read only in projects Codex trusts. Each server is a
 key.
 
 ```toml
-[mcp_servers.crewforeman-mcp]
+[mcp_servers.crewforeman]
 command = "/path/to/crewforeman-mcp"
 
-[mcp_servers.crewforeman-mcp.env]
+[mcp_servers.crewforeman.env]
 DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY"
 ```
 
 The same entry can be added from the CLI:
 
 ```bash
-codex mcp add crewforeman-mcp \
+codex mcp add crewforeman \
   --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY \
   -- /path/to/crewforeman-mcp
 ```
@@ -262,7 +262,7 @@ names, which change between releases:
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "/path/to/crewforeman-mcp",
       "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
     }
@@ -293,7 +293,7 @@ every MiMo child, so a client never configures MiMo permissions by hand.
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "/path/to/crewforeman-mcp",
       "env": {
         "DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY",

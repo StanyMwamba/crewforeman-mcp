@@ -13,7 +13,7 @@ import crewforeman_mcp
 from crewforeman_mcp import config, harness, observability
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "3.15.1"
+VERSION = "4.0.0"
 
 
 class VersionTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class VersionTests(unittest.TestCase):
         # hard-coded version.
         stripped = re.sub(r"CrewForeman \d+\.\d+\.\d+", "CrewForeman",
                           text, count=1)
-        self.assertIsNone(re.search(r"\b3\.\d+\.\d+\b", stripped),
+        self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", stripped),
                           "README must not hard-code a version outside "
                           "the intro")
 

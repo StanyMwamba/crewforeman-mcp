@@ -29,7 +29,7 @@ Register the command in your [MCP client](docs/CLIENTS.md).
 ```json
 {
   "mcpServers": {
-    "crewforeman-mcp": {
+    "crewforeman": {
       "command": "crewforeman-mcp"
     }
   }

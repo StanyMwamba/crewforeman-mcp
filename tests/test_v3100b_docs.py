@@ -22,7 +22,7 @@ RUN_ID_RE = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{6}\b")
 RUN_PREFIX_RE = re.compile(r"\brun_[0-9a-f]{8,}\b")
 CURRENCY_RE = re.compile(r"\$\d")
 INTRO_RE = re.compile(r"CrewForeman \d+\.\d+\.\d+")
-VERSION_RE = re.compile(r"\b3\.\d+\.\d+\b")
+VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 
 
 def _read(path):

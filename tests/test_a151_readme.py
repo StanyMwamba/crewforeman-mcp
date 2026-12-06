@@ -9,7 +9,7 @@ REPO = Path(__file__).resolve().parents[1]
 README = REPO / "README.md"
 FIXTURE = REPO / "tests" / "fixtures" / "readme_invariants.json"
 
-VERSION_RE = re.compile(r"\b3\.\d+\.\d+\b")
+VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 INTRO_RE = re.compile(r"CrewForeman \d+\.\d+\.\d+")
 
 
