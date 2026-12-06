@@ -41,7 +41,7 @@ Run these from the repository root (the directory containing `pyproject.toml`).
 To run the tagged release directly from GitHub with uv:
 
 ```sh
-uvx --from "git+https://github.com/StanyMwamba/crewforeman-mcp.git@v4.0.0" crewforeman-mcp --version
+uvx --from "https://github.com/StanyMwamba/crewforeman-mcp/archive/refs/tags/v4.0.0.tar.gz" crewforeman-mcp --version
 ```
 
 After a `pipx` or `pip` install, both `crewforeman-mcp` and the shorter alias
