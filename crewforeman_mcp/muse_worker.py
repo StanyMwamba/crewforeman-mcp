@@ -85,8 +85,10 @@ MUSE_ALIASES = ("muse",)
 # provider id and an accepted builder_provider alias.
 MUSE_PROVIDER_ALIASES = ("meta",)
 
-# Models named by `muse exec --list-models` (1.4.24).
-KNOWN_MODELS = ("muse-wonder-1.0", "muse-ember-1.0", "muse-spark-1.3",
+# Models named by `muse exec --list-models` (1.4.24; 1.4.28 adds
+# muse-ember-1.1).  Fallback only: list_models() asks the installed CLI.
+KNOWN_MODELS = ("muse-wonder-1.0", "muse-ember-1.0", "muse-ember-1.1",
+                "muse-spark-1.3",
                 "muse-spark-1.3-contributor", "muse-spark-1.2",
                 "muse-spark-1.2-contributor")
 
@@ -816,6 +818,53 @@ def _muse_version(muse_bin=DEFAULT_MUSE_BIN, timeout=10.0):
     except Exception:
         pass
     return None
+
+
+# Automatic model discovery: the installed Muse CLI is the source of
+# truth for its own catalog, so a Muse release newer than CrewForeman's
+# static KNOWN_MODELS fallback still resolves.  Results are cached per
+# binary for a few minutes; any failure returns [] (callers fall back
+# to the static list) and never raises into model resolution.
+_MODEL_LIST_CACHE = {}
+_MODEL_LIST_TTL = 300.0
+_MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+
+
+def list_models(cfg=None, muse_bin=None, timeout=10.0):
+    """Return model ids from ``muse exec --list-models`` (cached, best effort).
+
+    The real CLI prints one model id per line on stdout; warnings go to
+    stderr and are ignored.  Returns [] on any failure.
+    """
+    binary = str(muse_bin or _cfg_text(cfg, "muse_bin", "")
+                 or DEFAULT_MUSE_BIN)
+    now = time.time()
+    cached = _MODEL_LIST_CACHE.get(binary)
+    if cached is not None and now - cached[0] < _MODEL_LIST_TTL:
+        return list(cached[1])
+    try:
+        proc = subprocess.run(
+            [binary, "exec", "--list-models"],
+            env=worker_env.child_env("muse"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=timeout)
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    models = []
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if name and _MODEL_LINE_RE.match(name) and name not in models:
+            models.append(name)
+    if models:
+        _MODEL_LIST_CACHE[binary] = (now, tuple(models))
+    return models
+
+
+def is_discovered_model(cfg, model, muse_bin=None):
+    """True when the installed Muse CLI itself lists *model*."""
+    return str(model or "") in list_models(cfg, muse_bin=muse_bin)
 
 
 def _muse_probe_prompt(n):

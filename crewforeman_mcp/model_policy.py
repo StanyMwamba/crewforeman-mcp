@@ -279,7 +279,11 @@ def _builtin_muse(cfg):
     ``muse auth set`` / ``muse login``, never from argv.
 
     Lists the full real ``muse exec --list-models`` catalog (Muse Code
-    1.4.24).  ``-contributor`` models may share prompts with Meta
+    1.4.24, plus ``muse-ember-1.1`` from 1.4.28).  A model missing here is
+    not refused outright: ``resolve_target`` asks the installed Muse CLI
+    via ``muse_worker.list_models`` before refusing, so newer Muse
+    releases work without a CrewForeman update.  ``-contributor`` models
+    may share prompts with Meta
     (privacy): they are refused by default and run only with explicit
     opt-in (``muse_contributor_ok: true`` per job or config).
     """
@@ -289,6 +293,7 @@ def _builtin_muse(cfg):
         "muse-spark-1.3",
         DEFAULT_MUSE_PROBE_MODEL,
         "muse-ember-1.0",
+        "muse-ember-1.1",
         "muse-wonder-1.0",
         "muse-spark-1.3-contributor",
         "muse-spark-1.2",
@@ -407,6 +412,24 @@ def _find_provider(cfg, name):
     return None
 
 
+def _muse_discovered(cfg, model):
+    """Ask the installed Muse CLI whether it lists *model* (best effort).
+
+    Automatic discovery for Muse releases newer than the static catalog
+    above: ``muse exec --list-models`` is the CLI's own source of truth.
+    Any failure (no binary, timeout, import problem) simply means "not
+    discovered" and the static allow-list decides, as before.
+    """
+    try:
+        from . import muse_worker
+    except Exception:
+        return False
+    try:
+        return bool(muse_worker.is_discovered_model(cfg, model))
+    except Exception:
+        return False
+
+
 def _infer_provider_optional(cfg, model):
     matches = []
     for item in _provider_entries(cfg):
@@ -416,6 +439,9 @@ def _infer_provider_optional(cfg, model):
         raise BuilderModelError(
             "builder_model_provider_ambiguous",
             "multiple providers list model %s; set builder_provider" % model)
+    if not matches and _text(model, 128).lower().startswith("muse-") \
+            and _muse_discovered(cfg, model):
+        return MUSE_PROVIDER
     return matches[0] if matches else ""
 
 
@@ -558,7 +584,9 @@ def resolve_target(cfg, provider="", model="", source="config", allow_legacy=Fal
     chosen_provider = entry.get("name") or chosen_provider
 
     if not bool(_cfg_get(cfg, "builder_allow_unlisted_models", False)):
-        if chosen_model not in entry["models"]:
+        if chosen_model not in entry["models"] and not (
+                chosen_provider == MUSE_PROVIDER
+                and _muse_discovered(cfg, chosen_model)):
             raise BuilderModelError(
                 "builder_model_unlisted",
                 "model %s is not listed by provider %s; add it to providers[].models "

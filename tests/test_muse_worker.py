@@ -595,10 +595,12 @@ class MuseWorkerTest(unittest.TestCase):
 class MuseModelPolicyCatalogTest(unittest.TestCase):
     """Every real `muse exec --list-models` entry resolves for provider muse."""
 
-    # Real catalog from `muse exec --list-models` on Muse Code 1.4.24.
+    # Real catalog from `muse exec --list-models` on Muse Code 1.4.24
+    # (1.4.28 adds muse-ember-1.1).
     REAL_CATALOG = (
         "muse-wonder-1.0",
         "muse-ember-1.0",
+        "muse-ember-1.1",
         "muse-spark-1.3",
         "muse-spark-1.3-contributor",
         "muse-spark-1.2",
@@ -629,6 +631,30 @@ class MuseModelPolicyCatalogTest(unittest.TestCase):
                 via_builder = model_policy.resolve_target(cfg)
                 self.assertEqual((via_builder.provider, via_builder.model),
                                  ("muse", model))
+
+    def test_unlisted_muse_model_resolves_via_discovery(self):
+        # A future Muse model that is not in the static catalog yet must
+        # resolve automatically when the installed CLI lists it, both via
+        # an explicit provider and via bare-model inference.
+        discovered = ("muse-ember-9.9",)
+        with mock.patch.object(
+                muse_worker, "list_models", return_value=list(discovered)):
+            target = model_policy.resolve_target(
+                Config({}), provider="muse", model="muse-ember-9.9")
+            self.assertEqual((target.provider, target.model),
+                             ("muse", "muse-ember-9.9"))
+            via_builder = model_policy.resolve_target(
+                Config({"builder_model": "muse-ember-9.9"}))
+            self.assertEqual((via_builder.provider, via_builder.model),
+                             ("muse", "muse-ember-9.9"))
+
+    def test_unlisted_muse_model_still_refused_without_discovery(self):
+        with mock.patch.object(
+                muse_worker, "list_models", return_value=[]):
+            with self.assertRaises(model_policy.BuilderModelError) as caught:
+                model_policy.resolve_target(
+                    Config({}), provider="muse", model="muse-ember-9.9")
+            self.assertEqual(caught.exception.code, "builder_model_unlisted")
 
     def test_contributor_privacy_warning_stays_documented(self):
         doc = model_policy._builtin_muse.__doc__ or ""
