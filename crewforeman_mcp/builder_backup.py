@@ -10,6 +10,11 @@ Provider derivation is best-effort: an explicit ``backup_builder_provider``
 wins, then a future :mod:`crewforeman_mcp.model_policy` target, then a small
 model/prefix table.  When nothing matches the provider is ``"unknown"``; no
 network or catalog probe is made here.
+
+Cap semantics: there is no default dollar cap.  A missing/``None``
+``backup_builder_max_cost_usd`` is uncapped (``None`` here); an explicit
+positive value is respected exactly; ``0`` or a negative value disables the
+backup builder.
 """
 
 from __future__ import annotations
@@ -35,12 +40,14 @@ except Exception:  # pragma: no cover - defensive only
         return str(text or "")
 
 
-DEFAULT_MAX_COST_USD = 1.0
+# No default dollar cap: None means uncapped. Only an explicit positive
+# user value (config file or DSH_BACKUP_BUILDER_MAX_COST_USD) sets a ceiling.
+DEFAULT_MAX_COST_USD = None
 DEFAULT_MIN_ATTEMPTS = 2
 SKIP_REASONS = frozenset(("side_effects", "disabled", "cost_unknown", "budget"))
 _SWITCH_IMMEDIATELY = frozenset(("credit/budget", "auth"))
 _RETRY_AFTER_MIN = frozenset(("service unavailable (5xx)", "stream dropped"))
-_DEFAULT_CEILING = 1.0
+_DEFAULT_CEILING = None
 
 _PROVIDER_HINTS = (
     ("deepseek", "deepseek"),
@@ -100,6 +107,24 @@ def _number(value, default):
         return float(default)
 
 
+def _cap_value(value):
+    """Normalise a backup cost cap.
+
+    Missing/``None`` is uncapped (``None``); an explicit positive number is
+    respected exactly; ``0``, a negative, a boolean, or an unparseable value
+    is disabled (``0.0``).  NaN is not > 0, so it also lands on disabled.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number > 0 else 0.0
+
+
 def _expand(value):
     text = _text(value).strip()
     if not text:
@@ -131,10 +156,9 @@ def _settings_from_cfg(cfg):
     if not model:
         return None
     provider = _text(_get(cfg, "backup_builder_provider", "")).strip()
-    cap = _number(_get(cfg, "backup_builder_max_cost_usd",
-                        DEFAULT_MAX_COST_USD), DEFAULT_MAX_COST_USD)
-    if cap < 0:
-        cap = 0.0
+    # _get maps a stored None onto its default, so pass None as the default:
+    # missing and explicit-None both mean uncapped, never a numeric fallback.
+    cap = _cap_value(_get(cfg, "backup_builder_max_cost_usd", None))
     try:
         min_attempts = int(_get(cfg, "backup_builder_min_attempts",
                                 DEFAULT_MIN_ATTEMPTS))
@@ -227,21 +251,26 @@ def probe_model(settings, cfg=None):
 def effective_ceiling(backup_cap, whole_remaining=None, cost_known=True):
     """Return the backup's own cap, reduced by a positive whole-job remainder.
 
-    ``0`` disables the backup and is preserved.  A known whole-job remainder of
-    zero (or less) also leaves no room.  Unknown cost returns ``None``: an
-    unpriced backup cannot be proven below a ceiling.
+    ``0`` (or a negative) disables the backup and is preserved as ``0.0``.
+    ``None``/missing is uncapped, so only a whole-job remainder can tighten
+    it: with no remainder the result stays ``None`` (no ceiling).  Unknown
+    cost returns ``None`` only when a ceiling exists to prove against (a
+    positive backup cap, or a whole-job remainder); unknown cost never
+    blocks a fully uncapped backup.
     """
-    if not cost_known:
-        return None
-    cap = max(0.0, _number(backup_cap, DEFAULT_MAX_COST_USD))
-    if cap == 0:
+    cap = _cap_value(backup_cap)
+    if cap is not None and cap == 0:
         return 0.0
     if whole_remaining is None:
-        return cap
+        if cap is None:
+            return None
+        return cap if cost_known else None
+    if not cost_known:
+        return None
     remaining = _number(whole_remaining, 0.0)
     if remaining <= 0:
         return 0.0
-    return min(cap, remaining)
+    return remaining if cap is None else min(cap, remaining)
 
 
 def _decision(switch, reason_class):
@@ -269,8 +298,9 @@ def switch_decision(execution, cfg, attempts=1, writes=False, used=False,
     timeouts, cancellation, low or missing score) never switch; ``credit/budget``
     and ``auth`` switch immediately; 5xx and dropped streams only after
     ``backup_builder_min_attempts`` and only when ``RetryPolicy.should_retry``
-    allows it.  Writes always skip with ``side_effects``; a zero cap is
-    ``disabled``; unknown cost is ``cost_unknown``; an already-used backup (or a
+    allows it.  Writes always skip with ``side_effects``; a zero/negative cap
+    is ``disabled`` while a missing/``None`` cap is uncapped; unknown cost is
+    ``cost_unknown`` only under a user ceiling; an already-used backup (or a
     spent whole-job ceiling) never switches twice.
     """
     try:
@@ -286,9 +316,13 @@ def switch_decision(execution, cfg, attempts=1, writes=False, used=False,
     settings = _settings_from_cfg(cfg)
     if settings is None:
         return _decision(False, "disabled")
-    if settings["max_cost_usd"] <= 0:
+    # None is uncapped, not disabled; only an explicit 0/negative caps at 0.0.
+    if settings["max_cost_usd"] is not None and settings["max_cost_usd"] <= 0:
         return _decision(False, "disabled")
-    if not cost_known:
+    # Unknown cost fails closed only under a user ceiling (the backup's own
+    # positive cap or a whole-job ceiling); it never blocks an uncapped backup.
+    if not cost_known and (settings["max_cost_usd"] is not None
+                            or ceiling is not None):
         return _decision(False, "cost_unknown")
     if ceiling is not None and spent is not None:
         if _number(spent, 0.0) >= _number(ceiling, 0.0):

@@ -11,7 +11,10 @@ _SYSTEM = frozenset("""
 _KEYS = {
     "git": set(),
     "codex": {"CODEX_HOME"},
-    "dsh": {"DEEPSEEK_API_KEY"},
+    # dsh is keyless by default: native saved auth (credentials file / own
+    # home state) is resolved explicitly in harness._child_env, not forwarded
+    # automatically from the process env.  Keeps secret filtering tight.
+    "dsh": set(),
     "mimo": {"MIMO_API_KEY", "MIMOCODE_SERVER_USERNAME"},
     "muse": {"MUSE_API_KEY"},
 }

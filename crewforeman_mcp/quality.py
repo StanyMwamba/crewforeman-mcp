@@ -12,12 +12,65 @@ from pathlib import Path
 
 from .builder_practices import block as builder_practice_block, record as builder_practice_record
 
+try:
+    from . import capacity as _capacity
+except Exception:  # pragma: no cover - broken install only
+    _capacity = None
+
 
 DEFAULT_QUALITY_TARGET = 8.5
 DEFAULT_QUALITY_ROUNDS = 3
+# Legacy defaults, used only when a caller omits a cap (or capacity is
+# unavailable).  "auto"/None/garbage caps are resolved host-derived via
+# capacity.effective_* (see _resolve_cap) and never fall back to these.
 DEFAULT_SUBAGENTS = 16
 DEFAULT_SOFT_CAP = 32
 DEFAULT_CONCURRENCY = 8
+
+
+def _resolve_cap(value, kind, cfg=None):
+    """Resolve a cap/concurrency value to an int (never raises).
+
+    ``kind`` is ``"soft_cap"``, ``"default_subagents"`` or
+    ``"concurrency"``.  Explicit ints (and digit strings) are returned
+    as-is via ``capacity.normalised_cap`` — including ``0``, which
+    keeps its disable semantics for soft/default caps.  ``"auto"``,
+    ``None`` and any other garbage resolve host-derived through
+    ``capacity.effective_soft_cap`` / ``effective_default_subagents``
+    / ``fallback_concurrency`` with ``cfg`` (default ``{}``; a cfg
+    carrying ``capacity_resources`` injects tiny-host resources in
+    tests).  For concurrency, ``0`` also resolves host-derived (a
+    zero concurrency is meaningless; callers clamp with ``max(1,
+    ...)``).  The ``DEFAULT_*`` constants survive only as the
+    last-resort fallback when the capacity module is unavailable.
+    """
+    legacy = {"soft_cap": DEFAULT_SOFT_CAP,
+              "default_subagents": DEFAULT_SUBAGENTS,
+              "concurrency": DEFAULT_CONCURRENCY}.get(
+                  kind, DEFAULT_SOFT_CAP)
+    if _capacity is None:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return legacy
+    try:
+        norm = _capacity.normalised_cap(value)
+    except Exception:
+        norm = "auto"
+    if norm != "auto":
+        if kind == "concurrency" and norm == 0:
+            norm = "auto"
+        else:
+            return int(norm)
+    view = cfg if isinstance(cfg, dict) else {}
+    try:
+        if kind == "soft_cap":
+            return max(0, int(_capacity.effective_soft_cap(view)))
+        if kind == "default_subagents":
+            return max(0, int(_capacity.effective_default_subagents(view)))
+        return max(1, int(_capacity.fallback_concurrency(view)))
+    except Exception:
+        return legacy
 
 # Automatic starting counts per task type.  The size estimate only raises the
 # code count; creative/research work starts at one full default wave.
@@ -791,10 +844,7 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
     task_type = classification["task_type"]
     size = classification["size"]
     signals = classification["signals"]
-    try:
-        concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
-    except (TypeError, ValueError):
-        concurrency = DEFAULT_CONCURRENCY
+    concurrency = max(1, _resolve_cap(concurrency, "concurrency"))
     worker_tag = ""
     if worker and str(worker).strip().lower() not in ("", "dsh", "deepseek", "harness"):
         w_name = str(worker).strip().lower()
@@ -832,15 +882,12 @@ def choose_agents(prompt, files=None, explicit=None, soft_cap=DEFAULT_SOFT_CAP,
             "worker": worker or "dsh", "limit_source": limit_source,
         }
 
-    try:
-        soft = max(0, int(soft_cap if soft_cap is not None else DEFAULT_SOFT_CAP))
-    except (TypeError, ValueError):
-        soft = DEFAULT_SOFT_CAP
-    try:
-        default = max(0, int(default_subagents
-                             if default_subagents is not None else DEFAULT_SUBAGENTS))
-    except (TypeError, ValueError):
-        default = DEFAULT_SUBAGENTS
+    # "auto"/None/garbage caps resolve host-derived via capacity;
+    # explicit ints (incl. 0 = disabled) are kept exactly.  Omitted
+    # args keep the signature DEFAULT_* ints, so legacy calls are
+    # byte-identical.
+    soft = max(0, _resolve_cap(soft_cap, "soft_cap"))
+    default = max(0, _resolve_cap(default_subagents, "default_subagents"))
 
     if task_type == "simple":
         reason = ("Simple single-step question (%d words, no deliverable or file): "
@@ -1050,16 +1097,13 @@ def plan_escalation(task_type, current_subagents, score, blocking_defects=0,
         current = max(0, int(current_subagents or 0))
     except (TypeError, ValueError):
         current = 0
-    try:
-        cap = max(1, int(concurrency or DEFAULT_CONCURRENCY))
-    except (TypeError, ValueError):
-        cap = DEFAULT_CONCURRENCY
+    cap = max(1, _resolve_cap(concurrency, "concurrency"))
     ceilings = [cap]
-    for raw in (soft_cap, default_subagents):
-        try:
-            value = int(raw or 0)
-        except (TypeError, ValueError):
-            value = 0
+    # "auto"/None/garbage ceilings resolve host-derived via capacity;
+    # explicit 0 keeps the legacy meaning here (no ceiling added).
+    for raw, kind in ((soft_cap, "soft_cap"),
+                      (default_subagents, "default_subagents")):
+        value = _resolve_cap(raw, kind)
         if value > 0:
             ceilings.append(value)
     limit = min(ceilings)

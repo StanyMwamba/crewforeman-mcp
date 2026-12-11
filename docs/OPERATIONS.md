@@ -675,10 +675,12 @@ but that is not the same as an elevated process token; the probe records
 is a file-write boundary, not a container, VM, network firewall or malware
 sandbox.
 
-The child environment is scrubbed: only `DEEPSEEK_API_KEY` and the key
-variables named by configured providers survive, and keys are never written to
-run records or checkpoints. No API key is stored in a run record, checkpoint or
-trace.
+The child environment is scrubbed: keyless by default; only the key
+variables named by configured providers (`api_key_env` names, resolved from
+the credentials file) survive when explicitly needed, and keys are never
+written to run records or checkpoints. No API key is stored in a run
+record, checkpoint or trace. Direct API tools still require
+`DEEPSEEK_API_KEY`; CLI builders use native auth.
 
 ### Restart per OS (3.14.1)
 
@@ -1275,7 +1277,7 @@ argument. This table is the operator-facing summary of the registry in
 | `failure_notes_model_min_runs` | `2` | Model note floor |
 | `backup_builder_model` | `""` | Backup builder model; empty disables |
 | `backup_builder_provider` | `""` | Optional provider; empty derives |
-| `backup_builder_max_cost_usd` | `1.0` | Independent backup ceiling; `0` disables |
+| `backup_builder_max_cost_usd` | `null` (uncapped) | Independent backup ceiling; `0` disables |
 | `backup_builder_min_attempts` | `2` | Attempts before a 5xx/stream switch |
 | `reviewers` | `[]` | Ordered reviewer candidates (see REVIEWER.md) |
 | `reviewer_provider` | `""` | Reviewer provider for `reviewer_model` |

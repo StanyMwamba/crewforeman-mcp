@@ -9,18 +9,21 @@ Placeholders in the snippets:
 - `/path/to/crewforeman-mcp` - absolute path to the installed console script.
   Replace it everywhere. A bare `crewforeman-mcp` works when the command is on
   `PATH`; on Windows the script may be `crewforeman-mcp.exe`.
-- `YOUR_DEEPSEEK_API_KEY` - the default DeepSeek key placeholder.
+- `YOUR_DEEPSEEK_API_KEY` - optional. Only for direct API tools (`ask_deepseek`/`consult_deepseek`), which require `DEEPSEEK_API_KEY` in the server environment, or a `providers[]` entry whose `api_key_env` names it. Keyless by default: CLI builders use native auth.
 - `YOUR_ANTHROPIC_API_KEY`, `YOUR_MOONSHOT_API_KEY` (or `YOUR_KIMI_API_KEY`) -
   optional, only for those vendors.
 - `YOUR_MIMO_API_KEY`, `MIMO_BIN` - optional. `MIMO_API_KEY` is a documented fallback key variable for MiMo Code workers (primary auth is `mimo providers login`); `MIMO_BIN` names the binary.
 
-3.15.0 looks each key up by variable **name**: first the connector's process
-environment is checked, then the Harness credentials file
-(`~/.dsh/.credentials.yaml` by default). If your jobs run through the Harness,
-its credentials file normally already holds the keys, so the `env` entries in
-the snippets can be omitted. Otherwise put the variables in the `env` block or
-export them in the shell that starts the client. Never commit a real key to a
-shared config file. Model selection is covered in [INSTALL.md](INSTALL.md).
+CLI-first keyless setup: builders authenticate via native CLI state
+(`mimo providers login`, `muse login`, `codex login`, dsh native saved auth
+via `~/.dsh/.credentials.yaml`). Snippets below carry no `env` block by
+default. 3.15.0 looks each key up by variable **name**: first the
+connector's process environment is checked, then the Harness credentials
+file. Add an `env` entry only for direct API tools or explicitly configured
+`providers[]` entries with `api_key_env`. Direct API tools require
+`DEEPSEEK_API_KEY` in the server environment. Never commit a real key to a
+shared config file.
+Model selection is covered in [INSTALL.md](INSTALL.md).
 
 ## Native command
 
@@ -40,8 +43,7 @@ minimal entry:
 {
   "mcpServers": {
     "crewforeman": {
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
@@ -51,6 +53,24 @@ Existing entries that use the `deepseek` server name, the
 `deepseek-harness-mcp` command or `python3 -m crewforeman_mcp` keep working.
 Clients differ in the wrapper key (`mcpServers` or `servers`) and in where the
 file lives.
+
+Optional env entry, only for direct API tools (`ask_deepseek` /
+`consult_deepseek`) or an explicitly configured `providers[]` entry. The
+default snippets above stay keyless; replace the placeholder locally and
+never commit a real key:
+
+```json
+{
+  "mcpServers": {
+    "crewforeman": {
+      "command": "/path/to/crewforeman-mcp",
+      "env": {
+        "DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"
+      }
+    }
+  }
+}
+```
 
 ## Cursor
 
@@ -65,16 +85,13 @@ is required for a local server.
   "mcpServers": {
     "crewforeman": {
       "type": "stdio",
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
 ```
 
-**Env.** Put `DEEPSEEK_API_KEY` in the `env` object; add `ANTHROPIC_API_KEY`,
-`MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Harness users can omit these
-entries because 3.15.0 reads the names from the Harness credentials file.
+**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Open **Customize** in the sidebar and check the `crewforeman`
 toggle; its tools appear under **Available Tools**. Startup errors are in
@@ -99,16 +116,13 @@ than constructing one. `type: "stdio"` is required.
   "servers": {
     "crewforeman": {
       "type": "stdio",
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
 ```
 
-**Env.** Put `DEEPSEEK_API_KEY` in the `env` object; add `ANTHROPIC_API_KEY`,
-`MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Harness users can omit these
-entries because 3.15.0 reads the names from the Harness credentials file.
+**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Run **MCP: List Servers**: the server appears with start, restart
 and **Show Output** actions. **MCP: Show Installed Servers** confirms it is
@@ -137,16 +151,13 @@ file if it does not exist. Use a top-level `mcpServers` object.
 {
   "mcpServers": {
     "crewforeman": {
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
 ```
 
-**Env.** Put `DEEPSEEK_API_KEY` in the `env` object; add `ANTHROPIC_API_KEY`,
-`MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Harness users can omit these
-entries because 3.15.0 reads the names from the Harness credentials file.
+**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Fully quit and reopen Claude Desktop, then click the **+** button
 at the bottom of the chat box and open **Connectors** (or **Manage
@@ -170,32 +181,24 @@ user scope live in `~/.claude.json`: macOS `~/.claude.json`, Linux
 to write `.mcp.json`, or `--scope user` for every project.
 
 ```bash
-claude mcp add --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY \
-  --transport stdio crewforeman \
+claude mcp add --transport stdio crewforeman \
   -- /path/to/crewforeman-mcp
 ```
 
 The `--` is required: Claude Code's own options go before it, and everything
-after it is passed to the server. Keep at least one other option between
-`--env` and the server name; otherwise the CLI reads the name as another
-`KEY=value` pair. For a team-shared `.mcp.json`:
+after it is passed to the server. Add `--env KEY=value` only for direct API or custom providers (optional). For a team-shared `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "crewforeman": {
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
 ```
 
-**Env.** Put `DEEPSEEK_API_KEY` in the `env` object (or pass `--env`); add
-`ANTHROPIC_API_KEY`, `MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`).
-Harness users can omit these entries because 3.15.0 reads the names from the
-Harness credentials file. Claude Code also expands `${VAR}` in `.mcp.json`, so
-`${DEEPSEEK_API_KEY}` is an alternative to the literal placeholder.
+**Env.** Keyless by default (native CLI auth). Add `env` (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** `claude mcp list` prints a health status per server (`Connected`
 when healthy); `claude mcp get crewforeman` shows its scope, command and
@@ -220,24 +223,17 @@ key.
 ```toml
 [mcp_servers.crewforeman]
 command = "/path/to/crewforeman-mcp"
-
-[mcp_servers.crewforeman.env]
-DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY"
+# Add [mcp_servers.crewforeman.env] only for direct API or custom providers.
 ```
 
 The same entry can be added from the CLI:
 
 ```bash
 codex mcp add crewforeman \
-  --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY \
   -- /path/to/crewforeman-mcp
 ```
 
-**Env.** Put `DEEPSEEK_API_KEY` in the `.env` table (or pass `--env`); add
-`ANTHROPIC_API_KEY`, `MOONSHOT_API_KEY` only for the vendors a job uses; `MIMO_API_KEY` is an optional fallback for MiMo when `mimo providers login` has no stored credential (primary auth is `mimo providers login`).
-Harness users can omit these entries because 3.15.0 reads the names from the
-Harness credentials file. `env_vars = ["DEEPSEEK_API_KEY"]` forwards a variable
-from Codex's own environment instead of writing a literal value.
+**Env.** Keyless by default (native CLI auth). Add `.env` table (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** `codex mcp list` shows the configured server; `codex mcp --help`
 lists the MCP subcommands. In the `codex` TUI, `/mcp` lists active MCP servers.
@@ -263,8 +259,7 @@ names, which change between releases:
 {
   "mcpServers": {
     "crewforeman": {
-      "command": "/path/to/crewforeman-mcp",
-      "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"}
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
@@ -273,7 +268,7 @@ names, which change between releases:
 Equivalent command line:
 
 ```bash
-DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY /path/to/crewforeman-mcp
+/path/to/crewforeman-mcp
 ```
 
 ## MiMo Code worker
@@ -294,12 +289,7 @@ every MiMo child, so a client never configures MiMo permissions by hand.
 {
   "mcpServers": {
     "crewforeman": {
-      "command": "/path/to/crewforeman-mcp",
-      "env": {
-        "DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY",
-        "MIMO_BIN": "mimo",
-        "MIMO_API_KEY": "YOUR_MIMO_API_KEY"
-      }
+      "command": "/path/to/crewforeman-mcp"
     }
   }
 }
@@ -341,3 +331,12 @@ working. `ask_deepseek` and `consult_deepseek` keep their names: they really
 call the DeepSeek API. A job that runs on a non-Harness worker is reported as
 "CrewForeman job ... (worker: ..., model: ...)"; Harness-worker jobs keep the
 historical "DeepSeek job" wording.
+
+Agent clients can also list models without starting a job: the read-only
+`list_models` tool takes `provider`/`format` arguments and returns the
+visible catalog for that provider. Discovery runs only when the tool is
+called, under the same offline/CI/test gates as builder discovery; the
+CLI `--list-models <provider>` form is unchanged (the `deepseek`/`dsh`
+listing includes the official-endpoint probe when gated on). Operators
+can also run `crewforeman-mcp --capacity` offline to print the
+host-derived capacity values for this machine.

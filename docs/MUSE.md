@@ -31,7 +31,11 @@ never passes keys on argv. Point CrewForeman at the binary with
 
 `muse exec --list-models` lists what the CLI knows (`muse-wonder-1.0`,
 `muse-ember-1.0`, `muse-spark-1.3[-contributor]`,
-`muse-spark-1.2[-contributor]`); provider `meta`.
+`muse-spark-1.2[-contributor]`); provider `meta`. Banner/header lines in
+the output are rejected; only validated model ids are kept. Operators can
+list the same catalog through the connector:
+`crewforeman-mcp --list-models muse` (discovery runs
+`muse exec --list-models`).
 
 Routing to Muse is per seat, never global: `builder_provider: "muse"`
 sends the build, `reviewer_provider: "muse"` sends the independent
@@ -51,10 +55,13 @@ effective limit.
 ## Permissions
 
 Headless runs use `muse exec --json --workspace <dir> --model <id>` with
-`--prompt-file` for long prompts (never a huge argv). Approval and the OS
-sandbox stay ON: `--yolo`, `--disable-sandbox` and `--disable-approval`
-are never passed. Delegation needs a trusted workspace
-(`--trust-workspace`, the builder default); without it the CLI reports
+`--prompt-file` for long prompts (never a huge argv). The default
+approval mode is `on-request` with the approval judge on; an explicit
+`muse_approval_mode` may set `--approval-mode` instead. Approval and the
+OS sandbox stay ON: CrewForeman never passes `--yolo`,
+`--disable-sandbox` or `--disable-approval`. `--trust-workspace` (the
+builder default) loads local workspace rules so delegation can run; it
+does not disable approvals or the sandbox. Without it the CLI reports
 "Agent delegation: auto unavailable: workspace is untrusted".
 
 - `read-only` (reviewer default) - inspection only: `--disable-write` plus
@@ -79,10 +86,21 @@ reaped too; `terminate_tree` on Windows).
 
 ## Cost
 
-No dollar cost appears in the JSONL events: cost is priced from the
-configurable Muse price table (`muse_prices` overrides any row; unknown
-models stay unpriced - unknown cost, never a false zero). Run records and
-status carry per-vendor token and cost rows.
+No dollar cost appears in the JSONL events: a genuine native reported
+charge wins first (including a valid zero), then `muse_prices` overrides,
+then a fresh exact catalog row, then the built-in table (see
+[PRICES.md](PRICES.md)). There is no `muse-ember-1.1` exclusion: it is
+priced only by a fresh exact row, never prefix-derived, and unknown
+models stay unpriced - unknown cost, never a false zero, and never
+blocking an uncapped job. Run records and status carry per-vendor token
+and cost rows.
+
+Repeated `run.usage` events are treated as cumulative snapshots and are
+never summed twice. The cost cap is enforced at the first usage event
+whose cumulative priced total crosses it. Honest limit: `muse` emits
+`run.usage` at run end, so mid-run enforcement depends on an event
+arriving early; subsequent phases are refused once settled spend crosses
+the cap.
 
 ## Privacy
 

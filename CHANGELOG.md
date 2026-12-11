@@ -5,6 +5,50 @@ All notable changes to CrewForeman are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Wire automatic host-derived capacity through sizing, authority, quality,
+  crosscheck, and harness paths (no fixed 16/32 defaults); add the offline
+  `--capacity` CLI printing resolved values. Wire the official-endpoint
+  DeepSeek model probe into `dsh`/`deepseek` discovery (key-gated, custom
+  endpoints never probed). Auto-refresh the price catalog from
+  `https://models.dev/api.json` on missing/stale real use and reload a
+  changed local catalog without re-parsing unchanged files. Remove all
+  `muse-ember-1.1` special cases (fresh exact row only, never prefix-guessed;
+  unknown never invents a rate or blocks an uncapped job). Make the backup
+  builder uncapped by default; explicit dollar caps only.
+
+## 4.1.0
+
+- Add a stdlib-only models.dev price catalog (`crewforeman_mcp/price_catalog.py`):
+  exact vendor+model lookup from the local models.dev cache, with a private
+  crewforeman cache fallback, TTL staleness reporting, and an env-only refresh
+  (`CREWFOREMAN_PRICE_CATALOG_REFRESH`) that never runs in tests or CI.
+- Price precedence is now operator override, then a fresh exact catalog row,
+  then the builtin pinned tables. Catalog lookups are exact only: no prefix,
+  fuzzy, or case-insensitive guesses, and `muse-ember-1.1` stays unknown
+  without an operator override.
+- Codex subscription runs are never priced with `openai` API rates; only
+  explicit API-billed `openai` targets use the `openai` catalog rows.
+- Add config keys `price_catalog_path`, `price_catalog_ttl_seconds`, and
+  `price_catalog_enabled` (with `CREWFOREMAN_PRICE_CATALOG_*` env aliases),
+  and a `--list-prices PROVIDER` CLI showing model, price source, freshness,
+  and USD-per-1M rates. `--list-models` output is unchanged.
+- Automatic team sizing from detected host resources
+  (`crewforeman_mcp/resources.py`, `crewforeman_mcp/capacity.py`): reserve
+  2 CPUs and 1 GiB RAM, budget 768 MiB per concurrent agent, clamp
+  concurrency to [1, 64] and total capacity to 256, with a
+  concurrency-2 / total-8 fallback when resources are unknown. Vendor
+  readers fall back to the derived concurrency (`inferred_capacity`)
+  when no real limit is known.
+- `default_subagents`, `subagent_soft_cap`, and
+  `max_explicit_subagents` now default to `auto` (host-derived) instead
+  of fixed 16/32/32. A positive int remains valid as an operator ceiling
+  that only tightens the derived value, and `0` still disables automatic
+  sizing for the first two. Add a probe-free `--capacity` CLI that prints
+  detected resources, resolved caps, sources, and reasons offline. See
+  [docs/TEAMS.md](docs/TEAMS.md).
+
 ## 4.0.0
 
 - Rename the Python package to `crewforeman_mcp` and the source launcher to

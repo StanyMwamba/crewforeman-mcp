@@ -41,7 +41,7 @@ Run these from the repository root (the directory containing `pyproject.toml`).
 To run the tagged release directly from GitHub with uv:
 
 ```sh
-uvx --from "https://github.com/StanyMwamba/crewforeman-mcp/archive/refs/tags/v4.0.0.tar.gz" crewforeman-mcp --version
+uvx --from "https://github.com/StanyMwamba/crewforeman-mcp/archive/refs/tags/v4.1.0.tar.gz" crewforeman-mcp --version
 ```
 
 After a `pipx` or `pip` install, both `crewforeman-mcp` and the shorter alias
@@ -156,7 +156,7 @@ python -m crewforeman_mcp --help
 python -m pip show -f crewforeman-mcp | grep crewforeman-mcp/skills
 ```
 
-Expected: the version prints `4.0.0`, each `--help` exits 0, and the file
+Expected: the version prints `4.1.0`, each `--help` exits 0, and the file
 listing shows the five `.md` skill files. On Windows replace the last line with
 `python -m pip show -f crewforeman-mcp | Select-String crewforeman-mcp/skills`.
 If the files exist but a run says skills are missing, set `DSH_SKILLS_DIR` to
@@ -197,24 +197,31 @@ key value and is safe to commit. The connector never writes a key to a run
 record, checkpoint or trace, and the generated provider/model overlay carries
 `apiKeyEnv` (a name) only.
 
-- `DEEPSEEK_API_KEY` - the default DeepSeek provider; needed for DeepSeek
-  builders or reviewers.
+- `DEEPSEEK_API_KEY` - optional. Only for direct API tools
+  (`ask_deepseek`/`consult_deepseek`) or custom providers. CLI builders are
+  keyless: `mimo providers login`, `muse login`, `codex login`, dsh native
+  saved auth via `~/.dsh/.credentials.yaml`.
 - `ANTHROPIC_API_KEY` - Anthropic (Claude) builders or reviewers.
 - `MOONSHOT_API_KEY` - Kimi/Moonshot; some setups name it `KIMI_API_KEY`.
   Use whichever name your provider entry puts in `api_key_env`.
 - `OPENAI_API_KEY` - OpenAI models.
 - `MIMO_API_KEY` - optional fallback for the MiMo Code `xiaomi` provider, read only when `mimo providers login` has no stored credential (primary auth is `mimo providers login`). Token Plan `tp-` keys are UNTESTED with `mimo`; `mimo providers login` is the verified instruction and this project documents no key formats or base URLs. Optional `mimo serve` mode starts a loopback-only server bound to 127.0.0.1 with a per-server password (`MIMOCODE_SERVER_PASSWORD`); the connector itself is stdio-only and opens no port.
 
-Add only the variables for vendors you actually use. If you run jobs through
-the Harness, its credentials file normally already holds them, so you can
-omit these keys from the editor's MCP `env` block. Otherwise set them in that
-block (see [CLIENTS.md](CLIENTS.md)) or export them in the shell that starts
-the client:
+CLI-first keyless setup is the default: run `mimo providers login`,
+`muse login` and `codex login` for those vendors; dsh uses native saved
+auth via `~/.dsh/.credentials.yaml` (Harness credentials file is the
+fallback). Never instruct to `export DEEPSEEK_API_KEY` as a default step.
+
+Only for direct API tools (`ask_deepseek`/`consult_deepseek`) or custom
+providers that need an explicit key, add the variable to the client's
+`env` block (see [CLIENTS.md](CLIENTS.md)):
 
 ```sh
+# optional: direct API only
 export DEEPSEEK_API_KEY="YOUR_DEEPSEEK_API_KEY"
-export ANTHROPIC_API_KEY="YOUR_ANTHROPIC_API_KEY"
 ```
+
+Add only the variables for vendors you actually use.
 
 **Never put a key value in `config.json`.** Use the variable name only. If a
 provider entry names `api_key_env` and neither the environment nor the
@@ -242,7 +249,7 @@ inherit the next level.
 | `model_candidates` | per-job only | Slice name to 2..N model specs; at most 3 extra candidates per job. |
 | `backup_builder_model` | config | Second builder model; empty disables. |
 | `backup_builder_provider` | config | Optional provider for the backup builder; empty derives it. |
-| `backup_builder_max_cost_usd` | config | Independent backup ceiling; default `1.0`, `0` disables. |
+| `backup_builder_max_cost_usd` | config | Independent backup ceiling; uncapped by default (`null`), `0` disables. |
 | `providers[]` | config | Provider entries with `name`, `vendor`, `base_url`, `api`, `api_key_env`, `models`. |
 
 A model must appear in its provider's `models` list unless

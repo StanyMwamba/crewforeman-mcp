@@ -95,15 +95,15 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_version_is_current(self):
-        self.assertEqual(__version__, "4.0.0")
-        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(config.SERVER_VERSION, "4.1.0")
 
         cfg = load_config(config_path=self.root / "missing.json",
                           env=_isolated_env(self.root))
         response = server.dispatch(
             "initialize", {"protocolVersion": "2025-06-18"}, cfg=cfg)
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
 
         readme = README.read_text(encoding="utf-8")
         self.assertIn("# CrewForeman", readme.splitlines()[0])

@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 SERVER_NAME = "crewforeman-mcp"
-SERVER_VERSION = "4.0.0"
+SERVER_VERSION = "4.1.0"
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18",
                                "2025-03-26", "2024-11-05")
@@ -157,12 +157,16 @@ DEFAULTS = {
     "admission_heartbeat_seconds": 30.0,
     "admission_lease_seconds": 90.0,
     "wait_seconds": 45.0,
-    "default_subagents": 16,
-    "subagent_soft_cap": 32,
-    # Hard ceiling for an explicit ``subagents`` value. Automatic sizing is
+    "default_subagents": "auto",
+    "subagent_soft_cap": "auto",
+    # Hard ceiling for an explicit ``subagents`` value. ``"auto"`` means the
+    # host-derived capacity (crewforeman_mcp.capacity); a positive int is an
+    # operator ceiling that only tightens that capacity. Automatic sizing is
     # already bounded by subagent_soft_cap; an explicit count is not a licence
-    # to launch an unbounded team.
-    "max_explicit_subagents": 32,
+    # to launch an unbounded team. For ``default_subagents`` and
+    # ``subagent_soft_cap``, ``0`` disables automatic subagents (legacy). For
+    # ``max_explicit_subagents``, ``0`` and ``"auto"`` both mean auto.
+    "max_explicit_subagents": "auto",
     # None means auto-detect from the installed Harness (cached in state_dir).
     "max_concurrent_children": None,
     # Count child-session log growth as progress while a workflow wave waits.
@@ -396,16 +400,25 @@ DEFAULTS = {
     # Generic per-model rates for builders and reviewer fallback:
     # {"provider/model": {"input": 0.0, "cache_read": 0.0, "output": 0.0}}.
     "model_prices": {},
+    # Local models.dev price catalog (see price_catalog); empty path auto-discovers.
+    "price_catalog_path": "",
+    "price_catalog_ttl_seconds": 2592000,
+    "price_catalog_enabled": True,
+    "price_catalog_auto_refresh": None,
+    "deepseek_models_enabled": True,
+    "deepseek_models_ttl_seconds": 3600,
     "model_usage_max_models": 8,
     "history_model_min_runs": 2,
     "history_model_max": 6,
     "failure_notes_models": "on",
     "failure_notes_max_models": 6,
     "failure_notes_model_min_runs": 2,
-    # v3.12.0 backup builder. Empty model disables it; 0 disables its ceiling.
+    # v3.12.0 backup builder. Empty model disables it; None (the default)
+    # leaves it uncapped -- there is no default dollar cap; an explicit
+    # positive value is its ceiling and explicit 0 disables the backup.
     "backup_builder_model": "",
     "backup_builder_provider": "",
-    "backup_builder_max_cost_usd": 1.0,
+    "backup_builder_max_cost_usd": None,
     "backup_builder_min_attempts": 2,
     # v3.12.0 reviewer selection and gate scope.
     "reviewers": [],
@@ -834,6 +847,12 @@ ENV_MAP = {
     "DEEPSEEK_CROSSCHECK_CREW_PROVIDER": "crosscheck_crew_provider",
     "DSH_CROSSCHECK_CREW_MODEL": "crosscheck_crew_model",
     "DEEPSEEK_CROSSCHECK_CREW_MODEL": "crosscheck_crew_model",
+    "CREWFOREMAN_PRICE_CATALOG_PATH": "price_catalog_path",
+    "CREWFOREMAN_PRICE_CATALOG_TTL_SECONDS": "price_catalog_ttl_seconds",
+    "CREWFOREMAN_PRICE_CATALOG_ENABLED": "price_catalog_enabled",
+    "CREWFOREMAN_PRICE_CATALOG_AUTO_REFRESH": "price_catalog_auto_refresh",
+    "CREWFOREMAN_DEEPSEEK_MODELS_ENABLED": "deepseek_models_enabled",
+    "CREWFOREMAN_DEEPSEEK_MODELS_TTL_SECONDS": "deepseek_models_ttl_seconds",
 }
 
 BOOL_KEYS = {"builder_practices", "builder_allow_unlisted_models", "quality", "independent_review", "child_progress",
@@ -849,10 +868,11 @@ BOOL_KEYS = {"builder_practices", "builder_allow_unlisted_models", "quality", "i
              "pipeline_require_disjoint", "auto_parallel",
              "loop_guard_enabled", "loop_guard_confirm",
              "mimo_skip_permissions", "mimo_use_serve"}
-INT_KEYS = {"max_parallel", "max_harness_jobs", "default_subagents", "subagent_soft_cap",
+AUTO_CAP_KEYS = {"default_subagents", "subagent_soft_cap", "max_explicit_subagents"}
+INT_KEYS = {"max_parallel", "max_harness_jobs",
              "restart_helper_attempts",
             "quality_max_rounds", "max_file_chars", "max_concurrent_children",
-            "task_ttl", "max_explicit_subagents",
+            "task_ttl",
             "live_scaling_max_extra_waves", "retention_days", "keep_runs",
             "keep_jobs",
             "auto_skills_cluster_min", "auto_skills_cluster_min_severe",
@@ -949,6 +969,12 @@ PATH_KEYS = {"state_root", "log_dir", "jobs_dir", "pid_file", "skills_dir",
              "dsh_sessions_dir", "state_dir", "chrome_bin", "restart_status_path",
              "failure_notes_store", "pipeline_worktree_root",
              "pipeline_patch_dir", "credentials_file", "mimo_bin", "muse_bin", "codex_bin"}
+BOOL_KEYS.add("price_catalog_enabled")
+BOOL_KEYS.add("price_catalog_auto_refresh")
+BOOL_KEYS.add("deepseek_models_enabled")
+FLOAT_KEYS.add("price_catalog_ttl_seconds")
+FLOAT_KEYS.add("deepseek_models_ttl_seconds")
+PATH_KEYS.add("price_catalog_path")
 
 # P3.4a: the four connector-owned keys derived from a non-empty state_root
 # (env CREWFOREMAN_STATE_DIR or config file state_root). This sits below
@@ -1012,6 +1038,54 @@ def _as_bool(value):
 
 
 def _coerce(key, value):
+    if key in AUTO_CAP_KEYS:
+        _msg = "%s must be a positive integer, 0, or 'auto'" % key
+        if value is None:
+            return "auto"
+        if isinstance(value, bool):
+            raise ValueError(_msg)
+        if isinstance(value, str):
+            _t = value.strip().lower()
+            if _t in ("", "auto", "none"):
+                return "auto"
+            try:
+                _number = int(_t)
+            except ValueError:
+                try:
+                    _f = float(_t)
+                except ValueError:
+                    raise ValueError(_msg)
+                if _f != int(_f):
+                    raise ValueError(_msg)
+                _number = int(_f)
+        elif isinstance(value, float):
+            if value != int(value):
+                raise ValueError(_msg)
+            _number = int(value)
+        elif isinstance(value, int):
+            _number = value
+        else:
+            raise ValueError(_msg)
+        if _number < 0:
+            raise ValueError("%s must be >= 0 (positive integer, 0, or 'auto')"
+                             % key)
+        if _number == 0:
+            return "auto" if key == "max_explicit_subagents" else 0
+        return _number
+    # Nullable auto/cap keys keep None instead of collapsing to a boolean
+    # or float default: price_catalog_auto_refresh None means auto on real
+    # use (also via ""/"auto"/"none" from file or env), and
+    # backup_builder_max_cost_usd None means uncapped. The generic None
+    # return below would already preserve both; spell them out so no
+    # BOOL/FLOAT coercion can turn None into False/0.0 for these keys.
+    if key == "price_catalog_auto_refresh":
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip().lower() in ("", "auto", "none"):
+            return None
+        return _as_bool(value)
+    if key == "backup_builder_max_cost_usd" and value is None:
+        return None
     if value is None:
         return None
     if key in ENUM_KEYS:
@@ -1228,6 +1302,8 @@ def vendor_agent_limits(cfg):
     ``0`` means auto-detect the vendor's own limit at run time (MiMo's
     ``workflow.maxConcurrentAgents`` for ``mimo``, the dsh detected limit
     for ``deepseek``).  Non-int or negative values fall back to ``0``.
+    A ``0`` or absent value means the vendor reader substitutes the
+    host-derived computed concurrency (capacity) at run time.
     """
     def _limit(name):
         try:

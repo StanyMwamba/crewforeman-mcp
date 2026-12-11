@@ -10,9 +10,14 @@ key:
 
 Both are strictly read-only here: this module never creates or modifies them.
 When both configure a positive value the larger one wins ("use the max by
-default"); when neither does, the MiMo documented default
-``min(16, 2 * cpu)`` applies.  A CrewForeman override
-(``cfg.mimo_max_concurrent_agents``) wins over everything.  A ``0`` in
+default"); a real value (config override or vendor config) is then tightened
+to ``min(real, computed)`` where ``computed`` is the host capacity inferred
+from detected resources (:func:`crewforeman_mcp.capacity.fallback_concurrency`).
+When no real value exists, that computed capacity is the default (source
+``"inferred_capacity"``); the MiMo documented formula ``min(16, 2 * cpu)``
+(:func:`DEFAULT_LIMIT`) is only the fallback when capacity detection itself
+fails.  A CrewForeman override (``cfg.mimo_max_concurrent_agents``) wins over
+vendor config files.  A ``0`` in
 ``mimocode.jsonc`` means "MiMo picks its own default" per the MiMo docs; it
 is treated as absent and still reported in ``values_seen``.
 
@@ -45,9 +50,25 @@ def DEFAULT_LIMIT(cpu):
     return min(16, 2 * cpu)
 
 
-def default_limit():
-    """Built-in default for this machine: ``DEFAULT_LIMIT`` of the CPU count."""
+def _computed_limit(cfg=None):
+    """Computed host capacity concurrency, MiMo-formula fallback on failure."""
+    try:
+        from . import capacity
+        value = capacity.fallback_concurrency(cfg)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+            return int(value)
+        # capacity may return int-like; try coercion before giving up.
+        coerced = int(value)
+        if coerced >= 1:
+            return coerced
+    except Exception:
+        pass
     return DEFAULT_LIMIT(os.cpu_count() or 1)
+
+
+def default_limit(cfg=None):
+    """Default limit: computed host capacity for *cfg* (MiMo formula fallback)."""
+    return _computed_limit(cfg)
 
 
 def _now():
@@ -195,22 +216,26 @@ def read_mimo_limit(cfg=None, *, project_dir=None, global_path=None):
     (``<project_dir or cwd>/mimocode.jsonc``), read-only.  Effective limit:
     the ``cfg.mimo_max_concurrent_agents`` override when positive (source
     ``"config"``), else the largest positive configured value (source
-    ``"global_config"``/``"project_config"``; a tie goes to the project), else
-    the built-in default (source ``"default"``).
+    ``"global_config"``/``"project_config"``; a tie goes to the project); a
+    real value is tightened to ``min(real, computed)``.  With no real value
+    the computed host capacity applies (source ``"inferred_capacity"``).
 
     Returns ``{"limit": int, "source": str, "values_seen": dict}``;
     ``values_seen`` maps each source consulted to the raw value found
     (``0`` values included, so callers can see they were treated as absent)
-    and always includes ``"default"``.
+    and always includes ``"default"`` and ``"inferred_capacity"`` (both the
+    computed capacity).
     """
-    values_seen = {"default": default_limit()}
+    computed = default_limit(cfg)
+    values_seen = {"default": computed, "inferred_capacity": computed}
 
     override_raw = _cfg_value(cfg, "mimo_max_concurrent_agents", None)
     if override_raw is not None:
         values_seen["config"] = override_raw
     override = _positive_int(override_raw)
     if override is not None:
-        return {"limit": override, "source": "config", "values_seen": values_seen}
+        return {"limit": min(override, computed), "source": "config",
+                "values_seen": values_seen}
 
     global_raw = _read_max_concurrent(
         global_path if global_path is not None else GLOBAL_CONFIG_PATH)
@@ -235,8 +260,9 @@ def read_mimo_limit(cfg=None, *, project_dir=None, global_path=None):
             best = value
             best_source = name
     if best is not None:
-        return {"limit": best, "source": best_source, "values_seen": values_seen}
-    return {"limit": values_seen["default"], "source": "default",
+        return {"limit": min(best, computed), "source": best_source,
+                "values_seen": values_seen}
+    return {"limit": computed, "source": "inferred_capacity",
             "values_seen": values_seen}
 
 

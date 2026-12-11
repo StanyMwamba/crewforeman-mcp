@@ -200,6 +200,9 @@ class MuseWorkerTest(unittest.TestCase):
     # -- usage / pricing -----------------------------------------------
 
     def test_usage_pricing_known_model(self):
+        # Hermetic: disable the catalog so the pinned fallback rates are
+        # asserted regardless of the host ~/.cache/mimocode/models.json.
+        self.cfg = {"price_catalog_enabled": False}
         result = self._execute()
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["transport"], "muse")
@@ -572,7 +575,7 @@ class MuseWorkerTest(unittest.TestCase):
 
     def test_concurrency_detection(self):
         info = muse_worker.read_muse_limit({})
-        self.assertIn(info["source"], ("default", "config"))
+        self.assertIn(info["source"], ("default", "config", "inferred_capacity"))
         self.assertGreaterEqual(info["limit"], 1)
         info2 = muse_worker.read_muse_limit(
             {"muse_max_concurrent_agents": 6})

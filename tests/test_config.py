@@ -29,8 +29,9 @@ class ConfigTests(unittest.TestCase):
         cfg = load_config(config_path=self.config_path, env={})
         self.assertEqual(cfg.model, "deepseek-flash")
         self.assertEqual(cfg.reasoning, "max")
-        self.assertEqual(cfg.subagent_soft_cap, 32)
-        self.assertEqual(cfg.default_subagents, 16)
+        self.assertEqual(cfg.subagent_soft_cap, "auto")
+        self.assertEqual(cfg.default_subagents, "auto")
+        self.assertEqual(cfg.max_explicit_subagents, "auto")
         self.assertIsNone(cfg.max_concurrent_children)
         self.assertTrue(cfg.independent_review)
         self.assertEqual(Path(cfg.state_dir).parts[-2:],

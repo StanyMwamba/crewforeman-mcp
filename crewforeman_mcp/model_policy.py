@@ -233,6 +233,13 @@ def _builtin_mimo(cfg):
 
     ``api_key_env_explicit`` stays false like the DeepSeek builtin: MiMo
     credentials may come from ``mimo providers login``, not only from env.
+
+    ``resolve_target`` also asks the installed MiMo CLI via
+    ``mimo_worker.list_models`` (``mimo models --pure`` provider/model
+    lines, cached 300s, best effort) before refusing a model, so newer
+    MiMo releases work without a CrewForeman update. Discovered ids
+    appear in ``visible_catalog`` and are accepted in resolution without
+    guessing.
     """
     models = []
     for value in (
@@ -340,6 +347,13 @@ def _builtin_codex(cfg):
 
     ``api_key_env_explicit`` stays false: Codex credentials come from
     ``codex login`` (ChatGPT subscription), never from argv or env.
+
+    ``resolve_target`` also consults the installed Codex CLI's local
+    cache via ``codex_worker.list_models`` (bounded read of
+    ``$CODEX_HOME/models_cache.json``, no subprocess, cached 300s, best
+    effort) before refusing a model, so newer Codex releases work
+    without a CrewForeman update. Discovered ids appear in
+    ``visible_catalog`` and are accepted without guessing.
     """
     models = []
     for value in ((DEFAULT_CODEX_MODEL, DEFAULT_CODEX_PROBE_MODEL)
@@ -412,6 +426,22 @@ def _find_provider(cfg, name):
     return None
 
 
+# --- Automatic model discovery (muse/mimo/codex/deepseek builders) ---
+# Each helper is best-effort: any failure means "not discovered" and the
+# static allow-list decides. No model ids are guessed — discovery only
+# echoes what the installed CLI itself reports.
+# dsh has NO model-list command: never launch dsh for discovery. The
+# DeepSeek/dsh provider is checked against local config plus the gated
+# deepseek_models.list_models probe (official endpoint + resolved key
+# only; the probe itself gates custom endpoints/offline/CI/test runs
+# and never raises). _DSH_MODEL_LIST_CACHE is kept (unused, always empty)
+# for compatibility with callers/tests that clear it.
+_DSH_MODEL_LIST_CACHE = {}
+_DSH_MODEL_LIST_TTL = 300.0
+_MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_DSH_PROVIDER_NAMES = frozenset((DEFAULT_PROVIDER, "deepseek-official", "dsh", "deepseek"))
+
+
 def _muse_discovered(cfg, model):
     """Ask the installed Muse CLI whether it lists *model* (best effort).
 
@@ -430,6 +460,190 @@ def _muse_discovered(cfg, model):
         return False
 
 
+def _mimo_discovered(cfg, model):
+    """Ask the installed MiMo CLI whether it lists *model* (best effort)."""
+    try:
+        from . import mimo_worker
+    except Exception:
+        return False
+    try:
+        return bool(mimo_worker.is_discovered_model(cfg, model))
+    except Exception:
+        return False
+
+
+def _codex_discovered(cfg, model):
+    """Ask the installed Codex CLI whether it lists *model* (best effort)."""
+    try:
+        from . import codex_worker
+    except Exception:
+        return False
+    try:
+        return bool(codex_worker.is_discovered_model(cfg, model))
+    except Exception:
+        return False
+
+
+def _is_dsh_name(provider):
+    text = _text(provider, 64)
+    return bool(text) and (text in _DSH_PROVIDER_NAMES
+                           or text.lower() in _DSH_PROVIDER_NAMES)
+
+
+def _deepseek_probed_models(cfg):
+    """Ids from the gated DeepSeek probe (dsh/deepseek names only).
+
+    Lazily imports ``deepseek_models`` and calls its ``list_models``
+    attribute at call time (so tests can monkeypatch the module attr).
+    The probe itself gates on the official endpoint, a resolved key
+    and offline/CI/test runs (custom endpoint -> ``[]``) and never
+    raises; this wrapper additionally swallows every failure and
+    returns ``[]``.  Callers must use this only for dsh/deepseek
+    provider names — never for muse/mimo/codex or other providers.
+    """
+    try:
+        from . import deepseek_models
+    except Exception:
+        return []
+    try:
+        probed = deepseek_models.list_models(cfg)
+    except Exception:
+        return []
+    models = []
+    try:
+        items = list(probed or [])
+    except Exception:
+        return []
+    for item in items:
+        text = _text(item, 128)
+        if text and text not in models:
+            models.append(text)
+    return models
+
+
+def _dsh_local_models(cfg):
+    """Locally configured DeepSeek/dsh models (local config).
+
+    Union of the builtin entry's models and the models of any
+    providers[] entry named DEFAULT_PROVIDER / deepseek-official /
+    dsh / deepseek.  dsh has no model-list command, so the other
+    discovery source is the gated ``deepseek_models`` probe (see
+    ``_deepseek_probed_models``); this helper returns the local part.
+    """
+    models = []
+    try:
+        candidates = list(_builtin(cfg).get("models") or [])
+    except Exception:
+        candidates = []
+    try:
+        entries = _provider_entries(cfg)
+    except Exception:
+        entries = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = _text(entry.get("name"), 64)
+        if name in _DSH_PROVIDER_NAMES or name.lower() in _DSH_PROVIDER_NAMES:
+            candidates.extend(entry.get("models") or [])
+    for item in candidates:
+        text = _text(item, 128)
+        if text and text not in models:
+            models.append(text)
+    return models
+
+
+def _dsh_discovered(cfg, model):
+    """True iff *model* is locally configured or probed (never launches dsh).
+
+    dsh has no model-list command, so discovery must not spawn it.
+    Local config counts (the builtin entry's models, or the models of
+    a providers[] entry named DEFAULT_PROVIDER / deepseek-official /
+    dsh / deepseek), and so do ids from the gated
+    ``deepseek_models.list_models`` probe (official endpoint + key
+    only; custom endpoint yields ``[]``).  Never raises.
+    """
+    if not model or not isinstance(model, str):
+        return False
+    try:
+        if model in _dsh_local_models(cfg):
+            return True
+    except Exception:
+        pass
+    try:
+        return model in _deepseek_probed_models(cfg)
+    except Exception:
+        return False
+
+
+def _is_discovered(cfg, provider, model):
+    """Dispatch to the provider worker's discovery helper (never raises).
+
+    Unknown providers return False: no try-all-workers sweep, so a model
+    discovered by one builder CLI never validates under an unrelated
+    provider name.  DEFAULT_PROVIDER (and its dsh/deepseek aliases) use
+    _dsh_discovered (local config plus the gated DeepSeek probe); the
+    DeepSeek probe is never called for muse/mimo/codex/other providers.
+    """
+    if not model:
+        return False
+    try:
+        if provider == MUSE_PROVIDER or _is_muse_name(provider):
+            return _muse_discovered(cfg, model)
+        if provider == MIMO_PROVIDER or _is_mimo_name(provider):
+            return _mimo_discovered(cfg, model)
+        if provider == CODEX_PROVIDER or _is_codex_name(provider):
+            return _codex_discovered(cfg, model)
+        provider_text = _text(provider, 64)
+        if (provider == DEFAULT_PROVIDER
+                or provider_text in _DSH_PROVIDER_NAMES
+                or provider_text.lower() in _DSH_PROVIDER_NAMES):
+            return _dsh_discovered(cfg, model)
+        return False
+    except Exception:
+        return False
+
+
+def visible_catalog(cfg, provider):
+    """Operator-visible catalog: static plus discovered for *provider*.
+
+    Never raises; on any failure returns the static list only.  For the
+    DEFAULT_PROVIDER / deepseek / dsh names the catalog merges the
+    static local config with the gated DeepSeek probe ids (sorted,
+    unique); dsh itself is never launched.  The DeepSeek probe runs
+    only for those names, never for muse/mimo/codex/other providers.
+    """
+    is_dsh_name = _is_dsh_name(provider)
+    try:
+        if is_dsh_name:
+            static = _dsh_local_models(cfg)
+        else:
+            entry = _find_provider(cfg, provider or "")
+            static = list(entry["models"]) if entry else []
+    except Exception:
+        static = []
+    try:
+        if provider == MUSE_PROVIDER or _is_muse_name(provider or ""):
+            from . import muse_worker
+            discovered = list(muse_worker.list_models(cfg))
+        elif provider == MIMO_PROVIDER or _is_mimo_name(provider or ""):
+            from . import mimo_worker
+            discovered = list(mimo_worker.list_models(cfg))
+        elif provider == CODEX_PROVIDER or _is_codex_name(provider or ""):
+            from . import codex_worker
+            discovered = list(codex_worker.list_models(cfg))
+        elif is_dsh_name:
+            discovered = _deepseek_probed_models(cfg)
+        else:
+            discovered = []
+    except Exception:
+        discovered = []
+    merged = list(static)
+    for name in discovered:
+        if name not in merged:
+            merged.append(name)
+    return sorted(merged)
+
+
 def _infer_provider_optional(cfg, model):
     matches = []
     for item in _provider_entries(cfg):
@@ -439,9 +653,32 @@ def _infer_provider_optional(cfg, model):
         raise BuilderModelError(
             "builder_model_provider_ambiguous",
             "multiple providers list model %s; set builder_provider" % model)
-    if not matches and _text(model, 128).lower().startswith("muse-") \
-            and _muse_discovered(cfg, model):
-        return MUSE_PROVIDER
+    if not matches:
+        # Discovery: ask each installed builder CLI (best effort, muse /
+        # mimo / codex / deepseek-official; dsh itself is never launched
+        # and deepseek-official counts only via the gated probe inside
+        # _dsh_discovered).  No guesses: only ids a CLI/probe itself
+        # reports count. Collect every match so an id claimed by two
+        # builders is ambiguous, not silently attributed to whichever
+        # helper ran first.
+        discovered = []
+        for provider, helper in (
+                (MUSE_PROVIDER, _muse_discovered),
+                (MIMO_PROVIDER, _mimo_discovered),
+                (CODEX_PROVIDER, _codex_discovered),
+                (DEFAULT_PROVIDER, _dsh_discovered),
+        ):
+            try:
+                if helper(cfg, model) and provider not in discovered:
+                    discovered.append(provider)
+            except Exception:
+                continue
+        if len(discovered) > 1:
+            raise BuilderModelError(
+                "builder_model_provider_ambiguous",
+                "multiple providers list model %s; set builder_provider" % model)
+        if discovered:
+            return discovered[0]
     return matches[0] if matches else ""
 
 
@@ -525,11 +762,45 @@ def _pair(provider, model, cfg):
     return provider, model
 
 
+def _provider_default_model(cfg, provider):
+    """Default model for a builtin non-dsh provider ("" for others).
+
+    mimo -> ``mimo_default_model`` or DEFAULT_MIMO_MODEL; muse ->
+    ``muse_default_model`` or DEFAULT_MUSE_MODEL; codex ->
+    ``codex_default_model`` or "" (omit ``-m``).  Aliases follow the
+    same _is_*_name checks as _find_provider.  Any other provider
+    (including DEFAULT_PROVIDER/dsh and custom providers[]) has no
+    builtin default here and returns "".
+    """
+    text = _text(provider, 64)
+    if not text:
+        return ""
+    if text == MIMO_PROVIDER or _is_mimo_name(text):
+        return _cfg_text(cfg, "mimo_default_model", "") or DEFAULT_MIMO_MODEL
+    if text == MUSE_PROVIDER or _is_muse_name(text):
+        return _cfg_text(cfg, "muse_default_model", "") or DEFAULT_MUSE_MODEL
+    if text == CODEX_PROVIDER or _is_codex_name(text):
+        return _cfg_text(cfg, "codex_default_model", "") or DEFAULT_CODEX_MODEL
+    return ""
+
+
+def _is_builtin_non_dsh_provider(provider):
+    """True for mimo/muse/codex (and their aliases), never for dsh names."""
+    text = _text(provider, 64)
+    if not text:
+        return False
+    return (text == MIMO_PROVIDER or _is_mimo_name(text)
+            or text == MUSE_PROVIDER or _is_muse_name(text)
+            or text == CODEX_PROVIDER or _is_codex_name(text))
+
+
 def resolve_target(cfg, provider="", model="", source="config", allow_legacy=False):
     """Resolve the effective builder target using §4.1 precedence.
 
     Tool arguments beat ``builder_*``, which beats ``dsh_*`` and the built-ins.
     Empty values inherit.  The returned target never carries a key value.
+    An explicit builtin non-dsh provider (mimo/muse/codex) with no model
+    uses that provider's own default model, never the dsh model.
     """
     provider = _text(provider, 64)
     model = _text(model, 128)
@@ -539,14 +810,32 @@ def resolve_target(cfg, provider="", model="", source="config", allow_legacy=Fal
     dsh_model = _cfg_text(cfg, "dsh_model", "") or DEFAULT_MODEL
 
     if provider or model:
-        chosen_model = model or builder_model or dsh_model
         chosen_provider = provider
+        if model:
+            chosen_model = model
+        elif _is_builtin_non_dsh_provider(provider):
+            # Explicit mimo/muse/codex with no model: that provider's
+            # default, never the (DeepSeek) dsh model.  A builder_model
+            # already listed by this provider still inherits (empty
+            # tool values inherit builder_*); a cross-provider
+            # builder_model does not.
+            chosen_model = ""
+            if builder_model:
+                found_entry = _find_provider(cfg, provider)
+                if found_entry and builder_model in (found_entry.get("models") or []):
+                    chosen_model = builder_model
+            if not chosen_model:
+                chosen_model = _provider_default_model(cfg, provider)
+        else:
+            chosen_model = builder_model or dsh_model
         if not chosen_provider:
             chosen_provider = (_infer_provider_optional(cfg, chosen_model)
                                or builder_provider or dsh_provider)
         chosen_source = _text(source, 20) or "job"
     elif builder_provider or builder_model:
-        chosen_model = builder_model or dsh_model
+        chosen_model = (builder_model
+                        or _provider_default_model(cfg, builder_provider)
+                        or dsh_model)
         chosen_provider = builder_provider
         if not chosen_provider:
             chosen_provider = (_infer_provider_optional(cfg, chosen_model)
@@ -584,9 +873,8 @@ def resolve_target(cfg, provider="", model="", source="config", allow_legacy=Fal
     chosen_provider = entry.get("name") or chosen_provider
 
     if not bool(_cfg_get(cfg, "builder_allow_unlisted_models", False)):
-        if chosen_model not in entry["models"] and not (
-                chosen_provider == MUSE_PROVIDER
-                and _muse_discovered(cfg, chosen_model)):
+        if chosen_model not in entry["models"] and not _is_discovered(
+                cfg, chosen_provider, chosen_model):
             raise BuilderModelError(
                 "builder_model_unlisted",
                 "model %s is not listed by provider %s; add it to providers[].models "

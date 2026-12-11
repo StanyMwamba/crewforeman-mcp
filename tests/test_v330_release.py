@@ -35,15 +35,15 @@ def _isolated_env(root):
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_version_is_current_everywhere(self):
-        self.assertEqual(__version__, "4.0.0")
-        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(config.SERVER_VERSION, "4.1.0")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(config_path=Path(tmp) / "missing.json",
                               env=_isolated_env(tmp))
             response = server.dispatch(
                 "initialize", {"protocolVersion": "2025-06-18"}, cfg=cfg)
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         self.assertNotIn("v3.1", instructions)

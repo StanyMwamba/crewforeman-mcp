@@ -130,7 +130,7 @@ class ConfigTests(unittest.TestCase):
         }
 
     def test_server_version(self):
-        self.assertEqual(SERVER_VERSION, "4.0.0")
+        self.assertEqual(SERVER_VERSION, "4.1.0")
 
     def test_builder_practices_default_true(self):
         cfg = load_config(env=dict(self.env), include_file=False)

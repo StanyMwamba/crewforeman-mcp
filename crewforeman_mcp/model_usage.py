@@ -246,7 +246,85 @@ def _is_other_vendor_label(model):
     return _vendor_for(model) not in (_MIMO_VENDOR, "unknown")
 
 
-def _prices_for(model, bare, table, fallback=None, mimo_table=None):
+def _catalog_provider_candidates(label, provider_hint=None):
+    """Exact catalog provider keys to try for ``label``, in order.
+
+    An explicit provider/vendor hint wins; otherwise the label prefix
+    before ``/`` is used, falling back to inference from the bare model
+    id only for the exact known vendors (``deepseek*``, ``muse*`` /
+    ``meta``, ``openai``).  Codex subscription targets yield no
+    candidates, so they are never priced with openai API rates.
+    """
+    hint = str(provider_hint or "").strip().lower()
+    text = str(label or "").strip()
+    prefix = text.split("/", 1)[0].strip().lower() if "/" in text else ""
+    bare = text.rsplit("/", 1)[-1].strip().lower() if text else ""
+    if hint == "codex" or hint.startswith("codex") or prefix == "codex":
+        return []
+    candidates = []
+
+    def add(value):
+        value = str(value or "").strip().lower()
+        if value and value not in candidates:
+            candidates.append(value)
+
+    if hint:
+        if "mimo" in hint or "xiaomi" in hint:
+            add("xiaomi")
+        elif hint.startswith("deepseek"):
+            add("deepseek")
+        else:
+            add(hint)
+        return candidates
+    if prefix and prefix != "unknown":
+        add(prefix)
+        return candidates
+    if bare.startswith("deepseek"):
+        add("deepseek")
+    elif prefix == "meta" or bare.startswith("muse"):
+        add("muse")
+    elif prefix == "openai" or bare.startswith("openai"):
+        add("openai")
+    elif bare.startswith("mimo") or bare.startswith("xiaomi"):
+        add("xiaomi")
+    return candidates
+
+
+def _catalog_prices(label, provider_hint, cfg):
+    """Fresh exact catalog prices for ``label`` in miss/hit/out shape.
+
+    Returns ``None`` for a missing/stale/corrupt catalog or an ambiguous
+    target.  A fresh exact row prices any model (including
+    ``muse-ember-1.1`` when the catalog carries it); an absent/stale row
+    stays unknown and is never derived from another model's tiers.
+    """
+    if cfg is None:
+        return None
+    text = str(label or "")
+    bare = text.rsplit("/", 1)[-1] if text else ""
+    providers = _catalog_provider_candidates(text, provider_hint)
+    if not providers:
+        return None
+    try:
+        from . import price_catalog
+    except Exception:
+        return None
+    for provider in providers:
+        for candidate in (text, bare):
+            if not candidate:
+                continue
+            try:
+                row = price_catalog.catalog_row(cfg, provider, candidate)
+            except Exception:
+                return None
+            found = _norm_prices(row, cache_default_to_input=False)
+            if found is not None:
+                return found
+    return None
+
+
+def _prices_for(model, bare, table, fallback=None, mimo_table=None,
+                catalog_cfg=None, provider_hint=None):
     """Resolve price rows from the right table per provider/vendor.
 
     MiMo labels are priced from the MiMo sources only (config ``mimo_prices``,
@@ -274,6 +352,12 @@ def _prices_for(model, bare, table, fallback=None, mimo_table=None):
                                         and candidate is mimo_table))
             if found is not None:
                 return found
+    # Fresh exact catalog row: after the configured operator tables,
+    # before the builtin pinned tables (operator > catalog > builtin).
+    if catalog_cfg is not None:
+        found = _catalog_prices(model or bare, provider_hint, catalog_cfg)
+        if found is not None:
+            return found
     if not other:
         builtin_mimo = getattr(api, "MIMO_PRICES", {}) if api is not None else {}
         for prefix in (False, True):
@@ -380,11 +464,24 @@ def _successful(execution):
 
 
 def _cost_source(execution):
+    # Spellings actually emitted by the workers/harness: mimo "vendor" /
+    # "price_table", muse "price_table", codex "subscription", dsh
+    # "session_logs" / "sdk_usage" (plus legacy "mimo_events").  Anything
+    # else stays "unknown" and is never treated as a reported charge.
     value = execution.get("cost_source")
     if value in ("session_logs", "sdk_usage", "mimo_events", "vendor",
-                 "price_table", "unknown"):
+                 "price_table", "subscription", "unknown"):
         return value
     return "unknown"
+
+
+def _is_subscription_execution(execution):
+    """True for a Codex-subscription execution (never numerically priced)."""
+    if not isinstance(execution, dict):
+        return False
+    if str(execution.get("cost_source") or "").strip().lower() == "subscription":
+        return True
+    return execution.get("estimated_cost_usd") == "subscription"
 
 
 def _add_cost(row, amount):
@@ -401,12 +498,14 @@ class ModelUsage:
     """
 
     def __init__(self, max_models=8, prices=None, reviewer_prices=None,
-                 mimo_prices=None):
+                 mimo_prices=None, catalog_cfg=None):
         self.max_models = max(0, _int(max_models, 8))
         self.prices = prices if isinstance(prices, dict) else {}
         self.reviewer_prices = (reviewer_prices
                                 if isinstance(reviewer_prices, dict) else {})
         self.mimo_prices = _price_table(mimo_prices)
+        self._catalog_cfg = catalog_cfg
+        self.catalog_cfg = catalog_cfg
         self._rows = {}
         self._scores = []
         self._unattributed = 0
@@ -506,10 +605,13 @@ class ModelUsage:
             score = None
         if not labels:
             estimate = execution.get("estimated_cost_usd")
-            self._add_other(
-                tokens, estimate if estimate is not None
-                else execution.get("priced_cost_subtotal_usd"),
-                bool(execution.get("cost_known")) and estimate is not None)
+            if _is_subscription_execution(execution):
+                self._add_other(tokens, None, False)
+            else:
+                self._add_other(
+                    tokens, estimate if estimate is not None
+                    else execution.get("priced_cost_subtotal_usd"),
+                    bool(execution.get("cost_known")) and estimate is not None)
             return self
 
         # A multi-model dict can carry a token bucket per model.  A bare list
@@ -517,9 +619,12 @@ class ModelUsage:
         models_dict = isinstance(execution.get("models"), dict)
         per_model = models_dict and len(labels) > 1
         if len(labels) > 1 and not per_model:
-            self._add_other(tokens, execution.get("estimated_cost_usd"),
-                            bool(execution.get("cost_known")) and
-                            execution.get("estimated_cost_usd") is not None)
+            if _is_subscription_execution(execution):
+                self._add_other(tokens, None, False)
+            else:
+                self._add_other(tokens, execution.get("estimated_cost_usd"),
+                                bool(execution.get("cost_known")) and
+                                execution.get("estimated_cost_usd") is not None)
         attributed = []
         for label in labels:
             entry = (_entry_for(execution, names_by_label.get(label, label))
@@ -544,9 +649,20 @@ class ModelUsage:
             if source not in row["cost_sources"]:
                 row["cost_sources"].append(source)
             bare = label.split("/", 1)[1] if "/" in label else label
+            # Catalog provider key: execution provider/vendor when the
+            # execution carries one, else the label prefix (handled in
+            # _catalog_prices).  Subscription executions are never
+            # catalog-priced; their native/vendor cost handling below is
+            # unchanged and never re-priced from the catalog.
+            provider_hint = execution.get("provider") or execution.get("vendor")
+            catalog_cfg = self._catalog_cfg
+            if str(execution.get("cost_source") or "").strip().lower() == "subscription":
+                catalog_cfg = None
+                provider_hint = None
             resolved = _prices_for(
                 label, bare, table, self.prices if reviewer else None,
-                mimo_table=self.mimo_prices)
+                mimo_table=self.mimo_prices, catalog_cfg=catalog_cfg,
+                provider_hint=provider_hint)
             supplied = (entry.get("estimated_cost_usd")
                         if entry.get("estimated_cost_usd") is not None
                         else execution.get("estimated_cost_usd"))
@@ -557,6 +673,10 @@ class ModelUsage:
                 # missing price row.
                 supplied = None
                 supplied_known = False
+            is_subscription = (
+                source == "subscription"
+                or _is_subscription_execution(entry)
+                or supplied == "subscription")
             if incomplete:
                 row["cost_known"] = False
                 amount = (execution.get("priced_cost_subtotal_usd", 0.0)
@@ -564,7 +684,14 @@ class ModelUsage:
                 _add_cost(row, amount)
                 attributed.append(amount)
                 self._unpriced.add(label)
-            elif (source in ("vendor", "price_table", "sdk_usage")
+            elif is_subscription:
+                # Codex subscription: dollars are not metered per call.
+                # Never catalog/token priced and never numeric (the
+                # "subscription" label must not become a known $0).
+                row["cost_known"] = False
+                self._unpriced.add(label)
+            elif (source in ("vendor", "price_table", "sdk_usage",
+                             "session_logs")
                     and supplied_known and supplied is not None):
                 # The CLI (vendor) or the adapter's own price pass
                 # (price_table) already computed this cost -- use it as-is,
@@ -773,7 +900,8 @@ def build_model_usage(executions, cfg=None, role_map=None):
                        reviewer_prices=(reviewer_prices
                                         if isinstance(reviewer_prices, dict)
                                         else {}),
-                       mimo_prices=_cfg(cfg, "mimo_prices", {}))
+                       mimo_prices=_cfg(cfg, "mimo_prices", {}),
+                       catalog_cfg=cfg)
     if isinstance(executions, dict):
         executions = executions.get("executions") or []
     for execution in executions or []:

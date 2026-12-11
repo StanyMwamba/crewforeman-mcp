@@ -32,7 +32,7 @@ class ServerProtocolTests(unittest.TestCase):
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"}, cfg=self.cfg())
         self.assertEqual(response["result"]["serverInfo"]["name"],
                          "crewforeman-mcp")
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
         instructions = response["result"]["instructions"]
         self.assertIn("checkpoints every phase", instructions)
         self.assertIn("ok_below_gate", instructions)
@@ -70,7 +70,10 @@ class ServerProtocolTests(unittest.TestCase):
         description = tools["harness_deepseek"]["description"]
         self.assertIn("0 agents for a simple question", description)
         self.assertIn("4 for code", description)
-        self.assertIn("never above `default_subagents` (16)", description)
+        self.assertIn("never above the host-derived `default_subagents`", description)
+        self.assertIn("(both `auto` by default; see `--capacity`)", description)
+        self.assertNotIn("(16)", description)
+        self.assertNotIn("(32)", description)
         self.assertNotIn("16+", description)
         self.assertNotIn("soft-capped at 32", description)
         schema = tools["harness_deepseek"]["inputSchema"]["properties"]["subagents"]["description"]

@@ -467,18 +467,36 @@ def keep_awake():
 def _worker_env(cfg):
     """Environment for a detached worker: only the keys it can use.
 
-    The parent server may hold unrelated credentials (GitHub tokens, cloud
-    keys); a worker only needs the DeepSeek key and the env vars named by the
-    configured providers. The base URL is operator config, not a secret.
+    Keyless by default: CLI builders use native auth. Explicit env auth
+    is preserved: only api_key_env/apiKeyEnv names from entries
+    explicitly configured in cfg["providers"] are kept, and those keys
+    are resolved from the credentials file by the worker (via the
+    CREWFOREMAN_CREDENTIALS_FILE pointer set below), never hardcoded
+    here. The implicit builtin deepseek/DEEPSEEK_API_KEY provider that
+    providers.load_providers always adds is not forwarded, so with no
+    explicit providers keep is empty and DEEPSEEK_API_KEY is scrubbed.
+    Direct API calls (api.call_deepseek in the server process) still
+    require the key there; detached workers do not inherit it this way.
+    Non-dsh jobs get no DeepSeek fallback key. The base URL is operator
+    config, not a secret.
     """
-    keep = ["DEEPSEEK_API_KEY"]
+    keep = []
     try:
-        for item in providers.load_providers(cfg):
-            name = item.get("api_key_env")
-            if name:
-                keep.append(name)
+        listed = cfg.get("providers")
     except Exception:
-        pass
+        try:
+            listed = getattr(cfg, "providers", None)
+        except Exception:
+            listed = None
+    if isinstance(listed, (list, tuple)):
+        for entry in listed:
+            if isinstance(entry, dict):
+                for key in ("api_key_env", "apiKeyEnv"):
+                    name = entry.get(key)
+                    if isinstance(name, str):
+                        name = name.strip()
+                        if name and name not in keep:
+                            keep.append(name)
     # The state-root aliases are path configuration, not secrets: keep them
     # in the scrubbed env so a child can never lose the parent's state root
     # to a scrubber rule change.

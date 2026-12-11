@@ -44,6 +44,15 @@ The `workers` job field splits one job's team across MiMo and `dsh` at once
 so a mixed setup can keep DeepSeek defaults and name `mimo` only where
 wanted.
 
+Model discovery runs exactly `mimo models --pure` (one `provider/model`
+per line); no `list` subcommand or `--format` flag is assumed. Banner and
+header lines are rejected. A `--refresh` retry runs only when the pure
+listing is empty **and** the operator opted in (`mimo_models_refresh` /
+`CREWFOREMAN_MIMO_MODELS_REFRESH=1`) **and** the online gates pass
+(offline/CI/test environments block it). Results, failures included, are
+cached for 300s. Operators list the catalog with
+`crewforeman-mcp --list-models mimo`.
+
 ## Concurrency
 
 MiMo caps parallel agents with `workflow.maxConcurrentAgents` in
@@ -101,9 +110,10 @@ Prices are USD per 1M tokens, from the pinned MiMo price table
 | `xiaomi/mimo-v2.6-pro` | $0.435 | $0.0036 | $0.87 |
 | `xiaomi/mimo-v2.6-flash` | $0.14 | $0.0036 | $0.28 |
 
-Cost prefers the CLI-reported step cost (`cost_source: "vendor"`), else the
-price table (`cost_source: "price_table"`), else is reported unknown - never
-a false zero. MiMo jobs are priced from MiMo tables, never from DeepSeek
+Cost prefers the genuine CLI-reported step cost, including a valid zero
+(`cost_source: "vendor"`), else operator/catalog/built-in token pricing
+(`cost_source: "price_table"`), else is reported unknown - never a false
+zero and never blocking an uncapped job. MiMo jobs are priced from MiMo tables, never from DeepSeek
 rates; run records and status carry per-vendor token and cost rows, and
 reasoning tokens count as output unless a price says otherwise.
 

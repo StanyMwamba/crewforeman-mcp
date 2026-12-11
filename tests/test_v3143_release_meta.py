@@ -13,7 +13,7 @@ import crewforeman_mcp
 from crewforeman_mcp import config, harness, observability
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "4.0.0"
+VERSION = "4.1.0"
 
 
 class VersionTests(unittest.TestCase):

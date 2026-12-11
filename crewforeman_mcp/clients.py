@@ -322,29 +322,31 @@ def restart_client_app(args, cfg=None, system=None, runner=None, which=None):
 def client_config_snippets():
     """Return ready-to-use client configuration snippets keyed by client.
 
+    Keyless by default: no ``env`` block is emitted.  CLI builders
+    authenticate natively (``mimo providers login``, ``muse login``,
+    ``codex login``, dsh native saved auth via credentials file).  Users set
+    ``env`` only for direct API tools (``ask_deepseek``/``consult_deepseek``)
+    or custom providers that need an explicit key.
+
     Values are plain strings.  JSON entries are valid JSON; the Codex entry is
     valid TOML.  ``python3`` is a portable placeholder: replace it with the
-    interpreter or absolute command that has this package installed.  Keys are
-    never included; ``YOUR_DEEPSEEK_API_KEY`` is a placeholder for the user's
-    own environment value.
+    interpreter or absolute command that has this package installed.
     """
+    # Keyless default: CLI auth is native; no env block needed.
     stdio = {
         "command": "python3",
         "args": ["-m", "crewforeman_mcp"],
-        "env": {"DEEPSEEK_API_KEY": "YOUR_DEEPSEEK_API_KEY"},
     }
     desktop = {"mcpServers": {"crewforeman": dict(stdio)}}
     vscode = {"servers": {"crewforeman": dict(stdio, type="stdio")}}
-    claude_code = ("claude mcp add crewforeman "
-                   "--env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY -- "
+    claude_code = ("claude mcp add crewforeman -- "
                    "python3 -m crewforeman_mcp")
-    gemini_cli = ("gemini mcp add --env DEEPSEEK_API_KEY=YOUR_DEEPSEEK_API_KEY "
+    gemini_cli = ("gemini mcp add "
                   "crewforeman python3 -m crewforeman_mcp")
     codex_toml = (
         '[mcp_servers.crewforeman]\n'
         'command = "python3"\n'
         'args = ["-m", "crewforeman_mcp"]\n'
-        'env = { DEEPSEEK_API_KEY = "YOUR_DEEPSEEK_API_KEY" }\n'
     )
     return {
         "claude_desktop": _json(desktop),

@@ -530,18 +530,133 @@ def _lookup_price_table(model, table, prefix=False):
     return None, None
 
 
+def _capacity_cfg_view(cfg):
+    """Dict view of the capacity caps on ``cfg`` (Config object or dict).
+
+    Mirrors ``authority._capacity_cfg_view``: caps are normalised via
+    ``capacity.normalised_cap`` so ``"auto"``/None/garbage stay ``"auto"``
+    and explicit ints (including 0) are preserved.  ``cfg`` may be a
+    Config object or a plain dict; missing keys read as ``"auto"``.
+    """
+    def _get(name, default):
+        if cfg is None:
+            return default
+        getter = getattr(cfg, "get", None)
+        if callable(getter):
+            try:
+                value = getter(name, default)
+            except Exception:
+                return default
+            return default if value is None else value
+        value = getattr(cfg, name, default)
+        return default if value is None else value
+    try:
+        from . import capacity as _capacity
+        view = {}
+        for key in ("max_explicit_subagents", "default_subagents",
+                    "subagent_soft_cap"):
+            try:
+                view[key] = _capacity.normalised_cap(_get(key, "auto"))
+            except Exception:
+                view[key] = "auto"
+        view["capacity_resources"] = _get("capacity_resources", None)
+        return view
+    except Exception:
+        return {"max_explicit_subagents": "auto",
+                "default_subagents": "auto", "subagent_soft_cap": "auto",
+                "capacity_resources": None}
+
+
+def _effective_max_explicit(cfg):
+    """Resolved hard maximum for an explicit subagent count (int >= 1).
+
+    ``"auto"``/None/garbage resolve host-derived via
+    ``capacity.effective_max_explicit``; a positive explicit cap only
+    tightens and ``0`` means auto for this key.  ``resources`` is omitted
+    entirely (passing ``None`` explicitly would bypass cfg injection).
+    Never raises.
+    """
+    try:
+        from . import capacity as _capacity
+        return max(1, int(_capacity.effective_max_explicit(
+            _capacity_cfg_view(cfg))))
+    except Exception:
+        pass
+    try:
+        from . import capacity as _capacity
+        return max(1, int(_capacity.effective_max_explicit({})))
+    except Exception:
+        pass
+    try:
+        from . import capacity as _capacity
+        return max(1, int(getattr(_capacity, "FALLBACK_TOTAL_CAPACITY", 1) or 1))
+    except Exception:
+        return 1
+
+
+def _run_max_explicit(run, cfg):
+    """Recorded explicit maximum for ``run``, resolved when absent.
+
+    A positive recorded value wins (resumed runs keep the ceiling they
+    were created with); a missing/zero/garbage value resolves through
+    :func:`_effective_max_explicit` instead of a hardcoded fallback.
+    """
+    try:
+        value = int((run or {}).get("max_explicit_subagents") or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else _effective_max_explicit(cfg)
+
+
+def _catalog_prices_for(model, cfg, provider):
+    """Fresh exact catalog prices (miss/hit/out) for ``model``, or None.
+
+    Exact vendor+model lookup only, never prefix-matched. Codex
+    subscription targets are never priced here. A fresh exact row prices
+    any model (including ``muse-ember-1.1``); an absent/stale row stays
+    unknown -- no prefix derivation from another model's row.
+    """
+    if not provider or str(provider).lower() == "codex":
+        return None
+    name = str(model or "")
+    bare = name.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    try:
+        from . import price_catalog
+    except Exception:
+        return None
+    for candidate in dict.fromkeys((name, bare)):
+        if not candidate:
+            continue
+        try:
+            row = price_catalog.catalog_row(cfg, provider, candidate)
+        except Exception:
+            return None
+        resolved = _normalise_prices(row) if isinstance(row, dict) else None
+        if resolved is not None:
+            return resolved
+    return None
+
+
 def _prices_for(model, prices=None, fallback_prices=None,
-                include_builtin=True):
+                include_builtin=True, catalog_cfg=None,
+                catalog_provider=None):
     """Resolve model prices from up to two maps, then the built-in table.
 
     Exact keys win over prefixes. A partial/invalid row is ignored instead of
     becoming zero, so it falls through to the next map or HARNESS_PRICES.
+    When ``catalog_provider`` is given, a fresh exact catalog row is consulted
+    after the operator maps and before the built-in table (never
+    prefix-matched).
     """
     for prefix in (False, True):
         for table in (prices, fallback_prices):
             resolved, known = _lookup_price_table(model, table, prefix=prefix)
             if resolved is not None:
                 return resolved, known
+    if catalog_provider:
+        resolved = _catalog_prices_for(model, catalog_cfg, catalog_provider)
+        if resolved is not None:
+            return resolved, model or "unknown"
     if not include_builtin:
         return None, model or "unknown"
     for prefix in (False, True):
@@ -558,7 +673,9 @@ def _reviewer_price_table(cfg):
     Reviewer entries are inserted first so a reviewer-only row wins even when
     the two maps spell the same model differently (``model`` vs
     ``provider/model``); invalid reviewer rows never displace a valid generic
-    row.
+    row. Fresh exact deepseek catalog rows fill remaining keys after the
+    operator tables and before the built-in table (reviewers are dsh
+    models); stale/corrupt catalogs serve nothing.
     """
     merged = {}
     for table in (_config_prices(cfg, "reviewer_prices"),
@@ -566,6 +683,27 @@ def _reviewer_price_table(cfg):
         for key, entry in table.items():
             if _normalise_prices(entry) is not None:
                 merged.setdefault(key, entry)
+    try:
+        from . import price_catalog
+        catalog = price_catalog.load_catalog(cfg)
+        # ``_rows`` is vendor->{model->row}.  Only a fresh catalog may be
+        # enumerated: stale/missing/corrupt loads already serve ``{}``,
+        # but guard on state explicitly so a future non-fresh row set can
+        # never leak into reviewer pricing.  Enumeration is required here
+        # (unknown deepseek model ids cannot be looked up one by one), so
+        # the fresh-state guard is the boundary; every fresh exact row
+        # (including ``muse-ember-1.1`` when present) is admitted.
+        if getattr(catalog, "state", None) == "fresh":
+            rows = getattr(catalog, "_rows", None)
+            vendor_rows = rows.get("deepseek") if isinstance(rows, dict) else None
+            if isinstance(vendor_rows, dict):
+                for model_id, raw_row in vendor_rows.items():
+                    if not isinstance(model_id, str) or not model_id:
+                        continue
+                    if _normalise_prices(raw_row) is not None:
+                        merged.setdefault(model_id, raw_row)
+    except Exception:
+        pass
     return merged
 
 
@@ -931,7 +1069,12 @@ def _review_round_usage(record, cfg):
     """Normalise per-round reviewer usage and price it from reviewer_prices.
 
     Every review/revision entry keeps input (uncached), cache read, output and
-    total tokens, the per-model buckets, cost and cost_known. Cost is reported
+    total tokens, the per-model buckets, cost and cost_known. Pricing below
+    (``budget._price_usage``) bills ``input`` at the miss rate and
+    ``cache_read`` at the hit rate with no subtraction, i.e. it assumes worker
+    ``input`` already excludes cached tokens; every repo fixture has
+    cached=0, so the assumption is documented here but not fixture-proven.
+    Cost is reported
     only when every model resolves; otherwise ``cost`` stays None and
     ``cost_known`` is False so callers can say why.
     """
@@ -3007,13 +3150,21 @@ def _sdk_budget_execution(cfg, policy, sandbox_meta, started, raw_usage,
 
 
 def _child_env(cfg, policy, model_spec):
-    """Build the child dsh environment; the resolved key goes here only."""
+    """Build the child dsh environment; the resolved key goes here only.
+
+    Keyless-tolerant: when native CLI auth exists (dsh saved auth,
+    mimo/muse/codex workers) a missing key is not an error here; the env
+    simply omits it and the CLI uses its own saved credential. Direct API
+    callers still require a key (see api.call_deepseek). Never leaks
+    DEEPSEEK_API_KEY to mimo/muse/codex workers (api_key_env empty/other).
+    """
     name = str(getattr(model_spec, "api_key_env", "") or "")
     env = worker_env.child_env("dsh")
-    if name and name != "DEEPSEEK_API_KEY":
+    if name != "DEEPSEEK_API_KEY":
         env = {key: value for key, value in env.items() if key.upper() != "DEEPSEEK_API_KEY"}
     if name:
         value = credentials.resolve_key(name, cfg)
+        # Nil-tolerant: None means "use native saved auth", not failure.
         if value:
             env[name] = value
     env.setdefault("NO_COLOR", "1")
@@ -6258,12 +6409,27 @@ def _worker_price_table(cfg, vendor, model):
                 "input": row.get("input"), "output": row.get("output"),
                 "cache_hit": row.get("input") if cache is None else cache,
             })
+            if prices is None:
+                # Unpriced (no exact row in any table): fail closed as
+                # (model, {}), never invent $0.
+                return selected, {}
         return selected, {selected: prices}
     if vendor == "codex":
         return "codex-subscription", {"codex-subscription": {
             "miss": 0.0, "hit": 0.0, "out": 0.0}}
+    # dsh/deepseek targets consult the fresh exact deepseek catalog after
+    # the operator model_prices and before HARNESS_PRICES; an explicit
+    # openai provider target (never codex subscription) consults openai.
+    if vendor == "openai":
+        catalog_provider = "openai"
+    elif vendor in ("dsh", "deepseek", "deepseek-official", ""):
+        catalog_provider = "deepseek"
+    else:
+        catalog_provider = None
     for cand in candidates:
-        resolved, known = _prices_for(cand, _config_prices(cfg, "model_prices"))
+        resolved, known = _prices_for(
+            cand, _config_prices(cfg, "model_prices"),
+            catalog_cfg=cfg, catalog_provider=catalog_provider)
         if resolved is not None:
             break
     else:
@@ -12013,10 +12179,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # A configurable hard ceiling for an explicit count. It is validated before
     # the first DSH process, so an accidental 400 cannot launch a paid team.
     if explicit is not None:
-        try:
-            hard_max = max(1, int(getattr(cfg, "max_explicit_subagents", 32) or 32))
-        except (TypeError, ValueError):
-            hard_max = 32
+        hard_max = _effective_max_explicit(cfg)
         try:
             requested_agents = int(explicit)
         except (TypeError, ValueError):
@@ -12136,7 +12299,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # spec as a second copy so resume also works if the log dir was unwritable.
     run["status"] = "running"
     run["phase"] = "preparing"
-    run["max_explicit_subagents"] = int(getattr(cfg, "max_explicit_subagents", 32) or 32)
+    run["max_explicit_subagents"] = _effective_max_explicit(cfg)
     _persist(run, cfg, "preparing")
 
     # Durable per-phase manifest. It is best-effort: a state_dir permission
@@ -13105,14 +13268,22 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 decision = {"switch": False,
                             "reason_class": exc.code}
             if decision.get("switch"):
+                backup_cap = backup_settings.get("max_cost_usd")
                 ceiling = builder_backup.effective_ceiling(
-                    backup_settings.get("max_cost_usd"),
-                    whole_remaining, cost_known=known_before)
-                if ceiling is None or ceiling <= 0:
+                    backup_cap, whole_remaining, cost_known=known_before)
+                # A None ceiling on a fully uncapped backup (no backup cap
+                # and no whole-job ceiling) means "no ceiling", never
+                # over-budget: unknown cost must not block it.  None only
+                # fails closed as cost_unknown when a ceiling exists to
+                # prove against (a positive backup cap -- normalised here
+                # to a non-None value -- or a whole-job ceiling).  A 0.0
+                # ceiling (disabled/exhausted) always blocks as budget.
+                if ceiling is not None and ceiling <= 0:
+                    decision = {"switch": False, "reason_class": "budget"}
+                elif ceiling is None and (backup_cap is not None
+                                          or job_budget.max_cost_usd is not None):
                     decision = {"switch": False,
-                                "reason_class": ("cost_unknown"
-                                                 if ceiling is None
-                                                 else "budget")}
+                                "reason_class": "cost_unknown"}
             if decision.get("switch"):
                 _backup_single = _single_worker_for_target(
                     backup_target, max(1, int(run.get("subagents") or 1)))
@@ -13765,7 +13936,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         args.get("live_scaling", getattr(cfg, "live_scaling", True))
         and (quality or independent)
         and int(run.get("subagents") or 0) > 0
-        and int(run.get("subagents") or 0) <= int(run.get("max_explicit_subagents") or 32))
+        and int(run.get("subagents") or 0) <= _run_max_explicit(run, cfg))
     scaling_state = {
         "enabled": scaling_enabled,
         "threshold": threshold,
