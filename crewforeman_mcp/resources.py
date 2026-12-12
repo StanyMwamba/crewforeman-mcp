@@ -240,6 +240,10 @@ def _cpu_count_fallback():
         return None
 
 
+class _CtypesRamFallback(Exception):
+    pass
+
+
 def _macos_ram_bytes():
     # type: () -> Optional[int]
     # Prefer ctypes sysctlbyname("hw.memsize") to avoid spawning a
@@ -271,7 +275,9 @@ def _macos_ram_bytes():
                 rc = func(
                     b"hw.memsize", None, ctypes.byref(size), None, 0
                 )
-                if rc == 0 and size.value > 0:
+                # hw.memsize is one 8-byte word; cap the reported size
+                # so a bogus huge value can never drive a huge allocation.
+                if rc == 0 and 0 < size.value <= 64:
                     buf = (ctypes.c_size_t * 1)()
                     if size.value >= ctypes.sizeof(ctypes.c_size_t):
                         buf = (ctypes.c_size_t * (size.value // ctypes.sizeof(ctypes.c_size_t)))()
@@ -329,10 +335,6 @@ def _macos_ram_bytes():
         return value if value > 0 else None
     except Exception:
         return None
-
-
-class _CtypesRamFallback(Exception):
-    pass
 
 
 def _windows_ram_bytes():
