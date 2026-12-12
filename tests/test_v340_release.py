@@ -56,7 +56,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("render probe", description)
         self.assertIn("one safe retry", description)
         schema = harness_tool["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("strong smaller history bucket", schema)
+        self.assertIn("Omit for automatic sizing", schema)
         self.assertNotIn("rounded up", schema)
         self.assertNotIn("16+", description)
 

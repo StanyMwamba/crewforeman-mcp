@@ -146,7 +146,7 @@ TOOLS = [
                 "Absolute folder the agents work in (default ~/DeepSeek-MCP/harness-workspace). "
                 "Put input files there; outputs are written there.")},
             "subagents": {"type": "integer", "description": (
-                "Omit for automatic sizing. Only the operator can enable manual counts "
+                "Worker subagents (dsh, mimo, muse, codex). Omit for automatic sizing. Only the operator can enable manual counts "
                 "or advisory suggestions. See --capacity for host estimates.")},
             "builder_model": {"type": "string", "description": (
                 "Builder model id for this job (for example "
