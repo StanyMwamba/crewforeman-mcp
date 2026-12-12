@@ -7,9 +7,23 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crewforeman_mcp import harness, store
+from crewforeman_mcp import harness, resources, store
 from crewforeman_mcp.config import load_config
 from tests.fakes import base_env, write_fake_dsh
+
+
+# Ample: cpu bound 14, concurrency 14, total 56.
+# Small: cpu bound 2, concurrency 2, total 8, default 4.
+_AMPLE_RESOURCES = {
+    "effective_cpus": 16, "total_ram_bytes": 64 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
+_SMALL_RESOURCES = {
+    "effective_cpus": 4, "total_ram_bytes": 16 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
 
 
 class SelectionIntegrationTests(unittest.TestCase):
@@ -32,6 +46,11 @@ class SelectionIntegrationTests(unittest.TestCase):
             store, "FALLBACK_LOG_DIR", self.root / "fallback-runs")
         fallback.start()
         self.addCleanup(fallback.stop)
+        _ample = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_AMPLE_RESOURCES))
+        _ample.start()
+        self.addCleanup(_ample.stop)
 
     def cfg(self, **extra):
         env = dict(self.env)
@@ -74,6 +93,26 @@ class SelectionIntegrationTests(unittest.TestCase):
             return []
         return [line for line in self.task_log.read_text(encoding="utf-8").splitlines()
                 if line]
+
+    def test_mcp_fills_first_wave_even_for_one_requested_agent(self):
+        from crewforeman_mcp import server, team_sizing
+        for name in ("crewforeman", "harness_deepseek"):
+            with mock.patch.dict(server.HANDLERS, {name: lambda a, c: a}):
+                result = server.dispatch("tools/call", {
+                    "name": name, "arguments": {
+                        "prompt": "Build one file", "subagents": 1,
+                        "team_sizing_policy": "manual", "_team_sizing": None,
+                        "quality": False, "workspace": str(self.workspace)}},
+                    cfg=self.cfg())
+            args = result["result"]["structuredContent"]
+            self.assertNotIn("subagents", args)
+            with mock.patch.object(team_sizing, "available_memory", return_value=None), \
+                    mock.patch.object(harness, "_detect_worker_concurrency",
+                                      return_value={"limit": 11, "source": "config"}):
+                _, run, _ = self._run(args)
+            self.assertEqual(run["subagent_waves"], [11])
+            self.assertEqual(run["subagent_source"], "automatic")
+            self.assertEqual(run["team_sizing"]["chosen"], 11)
 
     def test_automatic_choice_is_recorded_in_the_run(self):
         _text, run, _path = self._run({
@@ -157,6 +196,20 @@ class SelectionIntegrationTests(unittest.TestCase):
         self.assertEqual(lesson["skill"], "poster")
         text = (self.root / "skills" / "poster.md").read_text(encoding="utf-8")
         self.assertIn("Recurring creative defect (missing required fact)", text)
+
+    def test_low_capacity_small_machine_clamps_automatic_choice(self):
+        _small = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_SMALL_RESOURCES))
+        _small.start()
+        self.addCleanup(_small.stop)
+        _text, run, _path = self._run({
+            "prompt": "Design a print poster with five sections and a QR code",
+            "quality": False, "workspace": str(self.workspace),
+        })
+        self.assertEqual(run["subagents"], 4)
+        self.assertEqual(run["subagent_waves"], [2, 2])
+        self.assertEqual(run["concurrency"], 2)
 
 
 if __name__ == "__main__":

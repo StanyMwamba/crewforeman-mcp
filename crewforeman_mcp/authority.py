@@ -26,6 +26,11 @@ import re
 
 from . import platforms, safety
 
+try:
+    from . import capacity as _capacity
+except Exception:  # pragma: no cover - broken install only
+    _capacity = None
+
 
 def _cfg_explicit(cfg, name):
     """Whether ``name`` came from config file/env, never from DEFAULTS."""
@@ -75,6 +80,101 @@ def _cfg(cfg, name, default=None):
         except Exception:
             return default
     return getattr(cfg, name, default)
+
+
+def _legacy_normalised_cap(value):
+    if isinstance(value, bool):
+        return "auto"
+    if isinstance(value, int):
+        return int(value) if value >= 0 else "auto"
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() == "auto":
+            return "auto"
+        digits = text[1:] if text.startswith("+") else text
+        if digits and digits.isascii() and digits.isdigit():
+            return int(digits)
+    return "auto"
+
+
+def _cap_normalised(cfg, key):
+    raw = _cfg(cfg, key, "auto")
+    if _capacity is not None:
+        try:
+            return _capacity.normalised_cap(raw)
+        except Exception:
+            pass
+    return _legacy_normalised_cap(raw)
+
+
+def _capacity_cfg_view(cfg):
+    return {
+        "max_explicit_subagents": _cap_normalised(
+            cfg, "max_explicit_subagents"),
+        "default_subagents": _cap_normalised(cfg, "default_subagents"),
+        "subagent_soft_cap": _cap_normalised(cfg, "subagent_soft_cap"),
+        "capacity_resources": _cfg(cfg, "capacity_resources", None),
+    }
+
+
+def _eff_max_explicit(cfg):
+    if _capacity is not None:
+        try:
+            return max(1, int(_capacity.effective_max_explicit(
+                _capacity_cfg_view(cfg))))
+        except Exception:
+            pass
+    norm = _cap_normalised(cfg, "max_explicit_subagents")
+    if isinstance(norm, int) and norm > 0:
+        return int(norm)
+    return 32
+
+
+def _eff_soft_cap(cfg, hard):
+    try:
+        hard_int = int(hard)
+    except (TypeError, ValueError):
+        hard_int = 32
+    if hard_int < 0:
+        hard_int = 0
+    norm = _cap_normalised(cfg, "subagent_soft_cap")
+    if norm == 0:
+        # 0 meant no-tightening in authority historically.
+        return hard_int
+    if _capacity is not None:
+        try:
+            return max(0, min(hard_int, int(
+                _capacity.effective_soft_cap(_capacity_cfg_view(cfg)))))
+        except Exception:
+            pass
+    if isinstance(norm, int) and norm > 0:
+        return min(hard_int, int(norm))
+    return min(hard_int, 32) if hard_int else 32
+
+
+def _eff_default(cfg, hard, soft):
+    try:
+        hard_int = int(hard)
+    except (TypeError, ValueError):
+        hard_int = 32
+    try:
+        soft_int = int(soft)
+    except (TypeError, ValueError):
+        soft_int = hard_int
+    soft_or_hard = soft_int if soft_int else hard_int
+    norm = _cap_normalised(cfg, "default_subagents")
+    if norm == 0:
+        return 0
+    if _capacity is not None:
+        try:
+            eff = int(_capacity.effective_default_subagents(
+                _capacity_cfg_view(cfg)))
+            return max(0, min(hard_int, soft_or_hard, eff))
+        except Exception:
+            pass
+    if isinstance(norm, int) and norm > 0:
+        return max(0, min(hard_int, soft_or_hard, int(norm)))
+    return max(0, min(hard_int, soft_or_hard, 16))
 
 
 def _now(now=None):
@@ -321,9 +421,10 @@ def policy_digest(cfg):
         "reviewer_sandbox": _cfg(cfg, "reviewer_sandbox", "read-only"),
         "job_max_seconds": _cfg(cfg, "job_max_seconds", None),
         "job_max_cost_usd": _cfg(cfg, "job_max_cost_usd", None),
-        "max_explicit_subagents": _cfg(cfg, "max_explicit_subagents", 32),
-        "default_subagents": _cfg(cfg, "default_subagents", 16),
-        "subagent_soft_cap": _cfg(cfg, "subagent_soft_cap", 32),
+        "max_explicit_subagents": _cap_normalised(
+            cfg, "max_explicit_subagents"),
+        "default_subagents": _cap_normalised(cfg, "default_subagents"),
+        "subagent_soft_cap": _cap_normalised(cfg, "subagent_soft_cap"),
         "allow_writing_reviewer": bool(_cfg(cfg, "allow_writing_reviewer",
                                             False)),
         "allowed_workspace_roots": _normalise_roots(
@@ -687,15 +788,12 @@ class AuthorityEnvelope:
             _cap(self.job_max_cost_usd, _cfg(cfg, "job_max_cost_usd", None),
                  "job_max_cost_usd")
 
+        hard_agents = _eff_max_explicit(cfg)
         try:
-            agent_cap = max(0, int(_cfg(cfg, "max_explicit_subagents", 32) or 32))
+            agent_cap = max(0, int(min(
+                hard_agents, _eff_soft_cap(cfg, hard_agents))))
         except (TypeError, ValueError):
-            agent_cap = 32
-        try:
-            soft_cap = max(1, int(_cfg(cfg, "subagent_soft_cap", 32) or 32))
-        except (TypeError, ValueError):
-            soft_cap = 32
-        agent_cap = min(agent_cap, soft_cap)
+            agent_cap = max(0, int(hard_agents))
         if self.max_agents > agent_cap:
             updates["max_agents"] = agent_cap
             changed["max_agents"] = [self.max_agents, agent_cap]
@@ -817,11 +915,11 @@ def direct(args, cfg, origin="harness_deepseek", now=None):
     elif cfg_cost is not None:
         requested_cost = min(requested_cost, cfg_cost)
 
-    hard_agents = _cfg(cfg, "max_explicit_subagents", 32)
-    try:
-        hard_agents = max(1, int(hard_agents or 32))
-    except (TypeError, ValueError):
-        hard_agents = 32
+    # Capacity-derived caps: "auto"/None/garbage resolve via
+    # capacity.effective_* (helpers above); explicit subagents wins
+    # min(..., hard) and explicit 0 keeps the helpers' disable
+    # semantics (default 0 disables; soft 0 does not tighten hard).
+    hard_agents = _eff_max_explicit(cfg)
     if args.get("subagents") is not None:
         try:
             max_agents = max(0, int(args.get("subagents")))
@@ -829,14 +927,8 @@ def direct(args, cfg, origin="harness_deepseek", now=None):
             max_agents = hard_agents
         max_agents = min(max_agents, hard_agents)
     else:
-        try:
-            default_agents = max(0, int(_cfg(cfg, "default_subagents", 16) or 0))
-        except (TypeError, ValueError):
-            default_agents = 16
-        try:
-            soft_cap = max(1, int(_cfg(cfg, "subagent_soft_cap", 32) or 32))
-        except (TypeError, ValueError):
-            soft_cap = 32
+        soft_cap = _eff_soft_cap(cfg, hard_agents)
+        default_agents = _eff_default(cfg, hard_agents, soft_cap)
         max_agents = min(default_agents, soft_cap, hard_agents)
 
     created = _now(now)
@@ -986,14 +1078,12 @@ def legacy_default(run, cfg, metadata=None):
         agents = max(0, int(agents or 0))
     except (TypeError, ValueError):
         agents = 0
-    try:
-        agents = min(agents, max(1, int(_cfg(cfg, "max_explicit_subagents", 32) or 32)))
-    except (TypeError, ValueError):
-        pass
-    try:
-        agents = min(agents, max(1, int(_cfg(cfg, "subagent_soft_cap", 32) or 32)))
-    except (TypeError, ValueError):
-        pass
+    # Capacity-derived ceilings ("auto" never raises int() here):
+    # explicit positive caps tighten via the helpers; soft 0 keeps
+    # _eff_soft_cap's no-tightening semantics in this cap context.
+    hard_agents = _eff_max_explicit(cfg)
+    agents = min(agents, hard_agents)
+    agents = min(agents, max(1, _eff_soft_cap(cfg, hard_agents)))
     created = _now()
     return AuthorityEnvelope(
         basis="continuation",

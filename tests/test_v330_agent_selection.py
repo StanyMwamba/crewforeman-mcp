@@ -1,8 +1,23 @@
 """v3.3.0 PART C: classification, history nudging, escalation and lessons."""
 
 import unittest
+from unittest import mock
 
-from crewforeman_mcp import quality
+from crewforeman_mcp import quality, resources
+
+
+# Ample: cpu bound 14, concurrency 14, total 56, default 28.
+# Small: cpu bound 2, concurrency 2, total 8, default 4.
+_AMPLE_RESOURCES = {
+    "effective_cpus": 16, "total_ram_bytes": 64 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
+_SMALL_RESOURCES = {
+    "effective_cpus": 4, "total_ram_bytes": 16 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
 
 
 def run(task_type, subagents, score=8.8, status="ok", cost=0.02, seconds=100,
@@ -172,6 +187,13 @@ class HistoryTests(unittest.TestCase):
 
 
 class EscalationTests(unittest.TestCase):
+    def setUp(self):
+        _ample = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_AMPLE_RESOURCES))
+        _ample.start()
+        self.addCleanup(_ample.stop)
+
     def test_accept_stops_early(self):
         self.assertIsNone(quality.plan_escalation("code", 4, 8.5, 0, 1, 8))
         self.assertIsNone(quality.plan_escalation("creative", 8, 9.2, 0, 1, 8))
@@ -183,6 +205,18 @@ class EscalationTests(unittest.TestCase):
         self.assertEqual(plan["approach"], "more_agents")
         self.assertIn("7.10/10", plan["reason"])
         self.assertIn("2 blocking", plan["reason"])
+
+    def test_low_capacity_escalation_stays_at_ceiling(self):
+        _small = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_SMALL_RESOURCES))
+        _small.start()
+        self.addCleanup(_small.stop)
+        plan = quality.plan_escalation("code", 4, 7.1, 2, 1, 8)
+        self.assertEqual(plan["to"], 4)
+        self.assertEqual(plan["agent_ceiling"], 4)
+        self.assertEqual(plan["approach"], "different_approach")
+        self.assertIn("effective agent ceiling", plan["reason"])
 
     def test_at_concurrency_changes_approach(self):
         plan = quality.plan_escalation("creative", 8, 7.1, 1, 1, 8)

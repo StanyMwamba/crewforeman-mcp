@@ -15,10 +15,12 @@ from crewforeman_mcp import (
     config as config_mod,
     harness as H,
     health,
+    capacity,
     mimo_concurrency,
     model_policy,
     muse_worker,
     quality,
+    resources,
 )
 try:
     from tests.fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
@@ -28,6 +30,19 @@ except ImportError:
     from fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
     from mimo_fakes import base_env as mimo_base_env, write_fake_mimo
     from muse_fakes import write_fake_muse
+
+
+# Ample: cpu bound 14, concurrency 14, total 56; small: cpu bound 2, concurrency 2, total 8.
+_AMPLE_RESOURCES = {
+    "effective_cpus": 16, "total_ram_bytes": 64 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
+_SMALL_RESOURCES = {
+    "effective_cpus": 4, "total_ram_bytes": 16 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
 
 
 def _muse_target(model="muse-ember-1.0"):
@@ -71,6 +86,11 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",
         })
+        _ample = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_AMPLE_RESOURCES))
+        _ample.start()
+        self.addCleanup(_ample.stop)
 
     def _cfg(self, extra_json=None, **extra_env):
         cfg_path = self.root / "config.json"
@@ -182,6 +202,17 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
         self.assertTrue(probe_rec.get("probe_ok"))
         self.assertEqual(probe_rec.get("limit"), 16)
 
+    def test_low_capacity_small_machine_clamps_totals(self):
+        _small = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_SMALL_RESOURCES))
+        _small.start()
+        self.addCleanup(_small.stop)
+        cfg = self._cfg({"dsh_max_concurrent_agents": 8})
+        self.assertEqual(H._effective_max_explicit(cfg), 8)
+        self.assertEqual(capacity.fallback_concurrency(cfg), 2)
+        self.assertEqual(muse_worker.read_muse_limit(cfg)["limit"], 2)
+
     def test_mimo_16_agents_uses_mimo_limit_not_dsh_8(self):
         cfg = self._cfg({
             "dsh_max_concurrent_agents": 8,
@@ -190,16 +221,20 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
         run = {}
         det = H._detect_worker_concurrency(
             cfg, _mimo_target(), run=run, workspace=self.workspace)
-        self.assertEqual(det["limit"], 16)
+        self.assertEqual(det["limit"], min(16, capacity.fallback_concurrency(cfg)))
         self.assertEqual(det["source"], "config")
         self.assertEqual(det["vendor"], "mimo")
         choice = quality.choose_agents(
             "Build 16 modules", None, 16,
             concurrency=det["limit"], worker="mimo",
             limit_source=det["source"])
-        self.assertEqual(choice["waves"], [16])
-        self.assertIn("Waves at concurrency 16 (mimo, config): 16.",
-                      choice["reason"])
+        self.assertEqual(choice["waves"], quality._wave_sizes(16, det["limit"]))
+        self.assertIn(
+            "Waves at concurrency %d (mimo, config): %s." % (
+                det["limit"],
+                " + ".join(str(x) for x in quality._wave_sizes(
+                    16, det["limit"]))),
+            choice["reason"])
 
     def test_mixed_job_uses_per_vendor_wave_limits_without_dsh_leak(self):
         cfg = self._cfg({
@@ -299,15 +334,15 @@ class LiveBugItems9To11Tests(unittest.TestCase):
     def test_item10_codex_thread_limit_error_Adjusts_codex_concurrency(self):
         cfg = {"state_dir": str(self.root)}
         initial = codex_worker.read_codex_limit(cfg)
-        self.assertEqual(initial["limit"], 8)
+        self.assertEqual(initial["limit"], codex_worker._default_agent_limit(cfg))
         self.assertTrue(codex_worker.is_thread_limit_error(
             "collab spawn failed: agent thread limit reached"))
         noted = codex_worker.note_limit_error(
             cfg, source="thread_limit")
-        self.assertEqual(noted["previous"], 8)
-        self.assertEqual(noted["suggested_limit"], 4)
+        self.assertEqual(noted["previous"], initial["limit"])
+        self.assertEqual(noted["suggested_limit"], max(1, initial["limit"] // 2))
         after = codex_worker.read_codex_limit(cfg)
-        self.assertEqual(after["limit"], 4)
+        self.assertEqual(after["limit"], noted["suggested_limit"])
         self.assertEqual(after["source"], "thread_limit")
 
     def test_item11_codex_turn_failed_usage_limit_parsed_and_rate_limit_classified(self):

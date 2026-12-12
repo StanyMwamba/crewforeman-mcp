@@ -279,7 +279,10 @@ def normalise_config(args, cfg):
     if explicit_subagents is None:
         subagents = crews * crew_size
     else:
-        subagents = _as_int(explicit_subagents, crews * crew_size, 2, 64)
+        try:
+            subagents = max(2, int(explicit_subagents))
+        except (TypeError, ValueError, OverflowError):
+            subagents = crews * crew_size
     sizes = split_subagents(subagents, crews)
     audit_review = args.get("audit_review")
     if audit_review is None:

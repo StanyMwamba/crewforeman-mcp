@@ -526,7 +526,7 @@ class StartJobOptOutTests(unittest.TestCase):
                 mock.patch.object(jobs.subprocess, "Popen",
                                   return_value=proc) as popen:
             jobs.start_job("harness_deepseek", dict(args), cfg=cfg, wait=0)
-        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 1)
         specs = list(Path(cfg.jobs_dir).glob("*.job.json"))
         self.assertEqual(len(specs), 1)
         return json.loads(specs[0].read_text(encoding="utf-8"))

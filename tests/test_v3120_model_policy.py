@@ -228,11 +228,11 @@ class PlanTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_new_defaults_and_coercion(self):
-        self.assertEqual(SERVER_VERSION, "4.0.0")
+        self.assertEqual(SERVER_VERSION, "4.1.0")
         self.assertEqual(DEFAULTS["builder_model"], "")
         self.assertIs(DEFAULTS["builder_allow_unlisted_models"], False)
         self.assertEqual(DEFAULTS["builder_model_max_slices"], 8)
-        self.assertEqual(DEFAULTS["backup_builder_max_cost_usd"], 1.0)
+        self.assertIsNone(DEFAULTS["backup_builder_max_cost_usd"])
         self.assertEqual(DEFAULTS["model_plan_enforcement"], "warn")
         self.assertEqual(DEFAULTS["gate_no_product_mode"], "skip")
         self.assertIsInstance(DEFAULTS["gate_noproduct_globs"], list)

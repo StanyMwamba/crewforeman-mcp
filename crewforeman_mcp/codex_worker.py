@@ -64,6 +64,7 @@ normalised paths.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -179,6 +180,164 @@ def is_codex_target(provider="", model="", vendor=""):
     return False
 
 
+# Automatic model discovery: read the bounded local cache Codex itself
+# maintains at ``<CODEX_HOME>/models_cache.json`` (``~/.codex`` by
+# default). No subprocess is spawned: the file is the CLI's own model
+# catalogue, so reading it needs no network and no auth change. Cached
+# per resolved path and content digest (success and failure alike);
+# any failure returns [] so callers fall back to the static allow-list.
+_MODEL_LIST_CACHE = {}
+_MODEL_LIST_TTL = 300.0
+_MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_MODEL_CACHE_MAX_BYTES = 2 * 1024 * 1024
+_MODEL_CACHE_MAX_ENTRIES = 512
+
+
+def _drop_codex_cache_for_path(path, keep_key=None):
+    """Drop cached entries for *path* (stale signatures); never raises."""
+    try:
+        keys = list(_MODEL_LIST_CACHE.keys())
+    except Exception:
+        return
+    for key in keys:
+        try:
+            if key == keep_key:
+                continue
+            if key == path or (isinstance(key, tuple) and key
+                               and key[0] == path):
+                del _MODEL_LIST_CACHE[key]
+        except Exception:
+            continue
+
+
+def list_models(cfg=None, codex_bin=None, timeout=10.0):
+    """Return model ids from ``<CODEX_HOME>/models_cache.json``.
+
+    ``codex_bin`` and ``timeout`` are accepted only for backward
+    compatibility and are ignored: discovery spawns no subprocess, so
+    there is no binary to run and no deadline to enforce. Best effort
+    and never raises; any unreadable, oversized, or malformed cache
+    yields ``[]`` so callers fall back to the static allow-list.
+
+    Every call stats the resolved path, bounded-reads it in binary,
+    and caches under ``(path, (mtime_ns, size), sha256_digest)``: a
+    changed digest re-parses immediately even when coarse mtime
+    granularity (e.g. Windows) leaves size and mtime unchanged, while
+    an identical digest proves identical content so the cached decode
+    is served within the TTL (an expired entry re-parses to the same
+    result). A missing/unstatable/unreadable file
+    yields ``[]`` without serving stale ids.
+
+    Entry filtering is fail-closed when a field is present but keeps
+    the absent-fields-include rule: an entry with no ``supported``
+    and/or no ``visibility`` key is included, while a present
+    ``supported`` that is ``False``, ``0`` (but not ``True``), or a
+    string lowering to ``"false"``/``"0"``/``"no"``/``"hidden"``
+    excludes the entry, and a present ``visibility`` whose
+    stripped-lowercased string form is not
+    ``"list"``/``"visible"``/``"true"``/``"1"`` excludes it too.
+    """
+    # codex_bin/timeout intentionally unused (see docstring).
+    _ = (codex_bin, timeout)
+    try:
+        home = str(_cfg_get(cfg, "codex_home", "") or "").strip()
+        if not home:
+            home = str(os.environ.get("CODEX_HOME") or "").strip()
+        if not home:
+            home = os.path.join(os.path.expanduser("~"), ".codex")
+        else:
+            home = os.path.expanduser(home)
+        path = os.path.abspath(os.path.join(home, "models_cache.json"))
+    except Exception:
+        return []
+    try:
+        stat_result = os.stat(path)
+        signature = (stat_result.st_mtime_ns, stat_result.st_size)
+    except Exception:
+        _drop_codex_cache_for_path(path)
+        return []
+    now = time.time()
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(_MODEL_CACHE_MAX_BYTES + 1)
+    except Exception:
+        _drop_codex_cache_for_path(path)
+        return []
+    try:
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+    except Exception:
+        _drop_codex_cache_for_path(path)
+        return []
+    cache_key = (path, signature, digest)
+    try:
+        cached = _MODEL_LIST_CACHE.get(cache_key)
+    except Exception:
+        cached = None
+    if cached is not None:
+        try:
+            if now - cached[0] < _MODEL_LIST_TTL:
+                return list(cached[1])
+        except Exception:
+            pass
+    models = []
+    try:
+        if len(raw) > _MODEL_CACHE_MAX_BYTES:
+            raise ValueError("models_cache.json exceeds size bound")
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            entries = data.get("models")
+            if isinstance(entries, list):
+                for entry in entries[:_MODEL_CACHE_MAX_ENTRIES]:
+                    if not isinstance(entry, dict):
+                        continue
+                    if "supported" in entry:
+                        supported = entry.get("supported")
+                        if (supported is False
+                                or (supported == 0
+                                    and supported is not True)
+                                or (isinstance(supported, str)
+                                    and supported.strip().lower() in (
+                                        "false", "0", "no", "hidden"))):
+                            continue
+                    if "visibility" in entry:
+                        if str(entry.get("visibility")).strip(
+                                ).lower() not in (
+                                    "list", "visible", "true", "1"):
+                            continue
+                    slug = str(
+                        entry.get("slug") or entry.get("id") or "").strip()
+                    if (slug and _MODEL_LINE_RE.match(slug)
+                            and slug not in models):
+                        models.append(slug)
+    except Exception:
+        models = []
+    try:
+        _drop_codex_cache_for_path(path, keep_key=cache_key)
+        _MODEL_LIST_CACHE[cache_key] = (now, tuple(models))
+    except Exception:
+        pass
+    return list(models)
+
+
+def is_discovered_model(cfg, model, codex_bin=None):
+    """True when the installed Codex CLI itself lists *model*."""
+    try:
+        return str(model or "") in list_models(cfg, codex_bin=codex_bin)
+    except Exception:
+        return False
+
+
+def visible_catalog(cfg=None, codex_bin=None, timeout=10.0):
+    """Static plus discovered Codex models (operator-visible listing)."""
+    seen = []
+    for name in list_models(cfg, codex_bin=codex_bin, timeout=timeout):
+        if name not in seen:
+            seen.append(name)
+    return sorted(seen)
+
+
 def is_login_error(text):
     """True when CLI output indicates the user must run ``codex login``."""
     lowered = str(text or "").lower()
@@ -234,12 +393,29 @@ def classify_error(text):
             "reset": reset or None}
 
 
-def _default_agent_limit():
+def _default_agent_limit(cfg=None):
+    """Computed host capacity for *cfg*; constant 8 only if capacity fails."""
+    try:
+        from . import capacity
+        value = capacity.fallback_concurrency(cfg)
+        coerced = int(value)
+        if coerced >= 1:
+            return coerced
+    except Exception:
+        pass
     return 8
 
 
 def read_codex_limit(cfg=None):
-    """Return the effective Codex sub-agent concurrency limit and source."""
+    """Return the effective Codex sub-agent concurrency limit and source.
+
+    A positive config override or a recorded backoff suggestion is a real
+    cap and is tightened to ``min(real, computed)`` (source unchanged);
+    with no real limit the computed host capacity applies (source
+    ``"inferred_capacity"``).  ``values_seen`` carries
+    ``"inferred_capacity"``.
+    """
+    computed = _default_agent_limit(cfg)
     raw = _cfg_get(cfg, "codex_max_concurrent_agents", None)
     override = None
     if not isinstance(raw, bool):
@@ -248,9 +424,9 @@ def read_codex_limit(cfg=None):
         except (TypeError, ValueError):
             override = None
     if override is not None and override > 0:
-        return {"limit": override, "source": "config",
-                "values_seen": {"config": raw,
-                                "default": _default_agent_limit()}}
+        return {"limit": min(override, computed), "source": "config",
+                "values_seen": {"config": raw, "default": computed,
+                                "inferred_capacity": computed}}
     state_dir = _cfg_get(cfg, "state_dir", "")
     if state_dir:
         try:
@@ -262,14 +438,16 @@ def read_codex_limit(cfg=None):
             if isinstance(data, dict):
                 suggested = data.get("suggested_limit") or data.get("limit")
                 if isinstance(suggested, int) and suggested > 0:
-                    return {"limit": suggested,
+                    return {"limit": min(suggested, computed),
                             "source": str(data.get("source") or "backoff"),
                             "values_seen": {"state": suggested,
-                                            "default": _default_agent_limit()}}
+                                            "default": computed,
+                                            "inferred_capacity": computed}}
         except Exception:
             pass
-    return {"limit": _default_agent_limit(), "source": "default",
-            "values_seen": {"default": _default_agent_limit()}}
+    return {"limit": computed, "source": "inferred_capacity",
+            "values_seen": {"default": computed,
+                            "inferred_capacity": computed}}
 
 
 def get_concurrency(cfg=None):
@@ -517,7 +695,9 @@ def extract_review(text, usage=None):
         "blocking_defects": blocking,
         "fixes": fixes,
         "tokens": tokens,
-        # Subscription billing: dollars are not metered per call.
+        # Subscription billing: dollars are not metered per call. Codex
+        # runs are never priced from openai catalog rows (subscription
+        # stays distinct from API-billed openai targets).
         "estimated_cost_usd": "subscription",
         "cost_source": "subscription",
         "cost_known": True,

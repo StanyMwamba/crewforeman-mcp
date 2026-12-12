@@ -99,6 +99,7 @@ class Base(unittest.TestCase):
             "max_explicit_subagents": 8,
             "allowed_workspace_roots": [str(self.ws)],
             "allow_writing_reviewer": False,
+            "price_catalog_enabled": False,
             "state_dir": str(self.root / "state"),
         })
 
@@ -496,7 +497,7 @@ class SettleIdempotencyTests(Base):
 
 class WholeJobLiveGuardTests(Base):
     def test_live_worker_prices_follow_vendor_model_breakdown(self):
-        cfg = load_config(config_path=self.root / "config.json", env={})
+        cfg = load_config(config_path=self.root / "config.json", env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         guard = budget.LiveCostGuard(limit=1.0)
         observe = harness._worker_usage_observer(
             cfg, guard, {"model": "muse-spark-1.3"}, vendor="muse")
@@ -535,7 +536,7 @@ class WholeJobLiveGuardTests(Base):
             "xiaomi:mimo-v2.6-pro": {"input": 1.0, "output": 2.0,
                                       "reasoning": 0.5},
         }}), encoding="utf-8")
-        cfg = load_config(config_path=config_path, env={})
+        cfg = load_config(config_path=config_path, env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         guard = budget.LiveCostGuard(limit=0.3)
         observe = harness._worker_usage_observer(
             cfg, guard, {"model": "xiaomi/mimo-v2.6-pro"}, vendor="mimo")
@@ -546,7 +547,7 @@ class WholeJobLiveGuardTests(Base):
         self.assertAlmostEqual(guard.observed_usd, 0.25, places=6)
 
     def test_mimo_meter_uses_reported_step_cost_when_available(self):
-        cfg = load_config(config_path=self.root / "config.json", env={})
+        cfg = load_config(config_path=self.root / "config.json", env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         guard = budget.LiveCostGuard(limit=1.0)
         observe = harness._worker_usage_observer(
             cfg, guard, {"model": "mimo-v2.6-pro", "provider": "mimo"}, vendor="mimo")
@@ -557,7 +558,7 @@ class WholeJobLiveGuardTests(Base):
         self.assertEqual(guard.observed_usd, 1.1)
 
     def test_targeted_admission_uses_configured_gateway_vendor(self):
-        cfg = load_config(config_path=self.root / "config.json", env={})
+        cfg = load_config(config_path=self.root / "config.json", env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         worker = harness._single_worker_for_target(
             {"model": "xiaomi/mimo-v2.6-pro", "vendor": "Xiaomi",
              "provider": "gateway"}, 1)
@@ -573,7 +574,7 @@ class WholeJobLiveGuardTests(Base):
         config_path.write_text(json.dumps({"mimo_prices": {
             "mimo/mimo-v2.6-pro": {"input": 2.0, "output": 0.0},
         }}), encoding="utf-8")
-        cfg = load_config(config_path=config_path, env={})
+        cfg = load_config(config_path=config_path, env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         guard = budget.LiveCostGuard(limit=1.0)
         target = {"model": "mimo-v2.6-pro", "provider": "mimo"}
         observe = harness._worker_usage_observer(cfg, guard, target, vendor="mimo")
@@ -585,7 +586,7 @@ class WholeJobLiveGuardTests(Base):
         self.assertAlmostEqual(guard.observed_usd, 1.2, places=6)
 
     def test_mixed_workers_share_meter_at_their_own_prices(self):
-        cfg = load_config(config_path=self.root / "config.json", env={})
+        cfg = load_config(config_path=self.root / "config.json", env={"CREWFOREMAN_PRICE_CATALOG_ENABLED": "0"})
         guard = budget.LiveCostGuard(limit=1.0)
         dsh = harness._worker_usage_observer(
             cfg, guard, {"model": "deepseek-flash"}, vendor="dsh")

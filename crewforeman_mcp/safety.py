@@ -698,7 +698,7 @@ def add_dir_flags(paths):
     return []
 
 
-def scrubbed_env(env=None, keep=("DEEPSEEK_API_KEY",), extra_keep=()):
+def scrubbed_env(env=None, keep=(), extra_keep=()):
     """Return a scrubbed copy of ``env`` (default ``os.environ``).
 
     Secret-looking names are dropped unless explicitly kept. Config pointers and

@@ -167,7 +167,7 @@ class FlagsTests(unittest.TestCase):
 
 
 class EnvTests(unittest.TestCase):
-    def test_scrub_keeps_deepseek_key_and_removes_others(self):
+    def test_scrub_removes_deepseek_key_and_others(self):
         env = {
             "PATH": "/usr/bin",
             "HOME": "/tmp/home",
@@ -185,10 +185,11 @@ class EnvTests(unittest.TestCase):
         }
         snapshot = dict(env)
         out = safety.scrubbed_env(env)
-        self.assertEqual(out["DEEPSEEK_API_KEY"], "sk-" "deepseek-secret")
+        self.assertNotIn("DEEPSEEK_API_KEY", out)
         self.assertEqual(out["PATH"], "/usr/bin")
         self.assertEqual(out["SAFE_VAR"], "keep-me")
         for name in (
+            "DEEPSEEK_API_KEY",
             "OPENAI_API_KEY",
             "GITHUB_TOKEN",
             "MY_PASSWORD",
@@ -206,7 +207,9 @@ class EnvTests(unittest.TestCase):
         env = {"OTHER_TOKEN": "fake", "DEEPSEEK_API_KEY": "fake"}
         out = safety.scrubbed_env(env, extra_keep=("OTHER_TOKEN",))
         self.assertEqual(out["OTHER_TOKEN"], "fake")
-        self.assertEqual(out["DEEPSEEK_API_KEY"], "fake")
+        self.assertNotIn("DEEPSEEK_API_KEY", out)
+        kept = safety.scrubbed_env(env, extra_keep=("DEEPSEEK_API_KEY",))
+        self.assertEqual(kept["DEEPSEEK_API_KEY"], "fake")
 
 
 class SeatbeltTests(unittest.TestCase):

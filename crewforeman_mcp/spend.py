@@ -156,14 +156,87 @@ def _budget_row(entry):
     return {"hit": normed["hit"], "miss": normed["miss"], "out": normed["out"]}
 
 
+def _is_codex_target(name, provider="", vendor=""):
+    """True when provider/vendor/model indicates a Codex subscription target.
+
+    Codex subscription executions are never priced with openai API rates;
+    they keep the subscription handling elsewhere and price as unknown here.
+    """
+    for value in (provider, vendor):
+        text = str(value or "").strip().lower()
+        if text == "codex" or text.startswith("codex"):
+            return True
+    text = str(name or "").strip().lower()
+    if text.startswith("codex"):
+        return True
+    prefix = text.split("/", 1)[0] if "/" in text else ""
+    return prefix == "codex"
+
+
+def _catalog_provider_for(name, provider=None, vendor=None):
+    """Exact catalog provider key for ``name``, or ``None``.
+
+    An explicit provider/vendor wins (normalised only for the deepseek
+    family); otherwise infer only the exact known vendors: ``deepseek*``
+    -> ``deepseek``, ``muse``/``meta`` -> ``muse``, ``openai`` ->
+    ``openai``.  MiMo/xiaomi targets are handled by the MiMo path and
+    never reach here.
+    """
+    explicit = str(provider or vendor or "").strip().lower()
+    if explicit:
+        if explicit.startswith("deepseek"):
+            return "deepseek"
+        return explicit
+    text = str(name or "").strip().lower()
+    if not text:
+        return None
+    prefix = text.split("/", 1)[0] if "/" in text else ""
+    bare = text.rsplit("/", 1)[-1]
+    if prefix.startswith("deepseek") or bare.startswith("deepseek"):
+        return "deepseek"
+    if prefix in ("muse", "meta") or bare.startswith("muse"):
+        return "muse"
+    if prefix == "openai" or bare.startswith("openai"):
+        return "openai"
+    return None
+
+
+def _catalog_budget_row(name, provider_key, cfg):
+    """Fresh exact catalog row for ``name`` in budget shape, or ``None``."""
+    if not provider_key:
+        return None
+    bare = str(name or "").rsplit("/", 1)[-1]
+    try:
+        from . import price_catalog
+    except Exception:
+        return None
+    for candidate in (name, bare):
+        if not candidate:
+            continue
+        try:
+            row = price_catalog.catalog_row(cfg, provider_key, candidate)
+        except Exception:
+            return None
+        converted = _budget_row(row)
+        if converted:
+            return converted
+    return None
+
+
 def prices_for_model(model, provider=None, vendor=None, cfg=None):
     """Price row (``hit``/``miss``/``out``, USD per 1M tokens) for ``model``.
 
+    Precedence: operator override > fresh exact catalog row > builtin
+    pinned table > unknown (``None``, never a silent 0 for a paid model).
     The table is chosen per provider/vendor (C.1): MiMo models are priced
     from the MiMo table (``mimo_worker._price_table``: cfg ``mimo_prices``
-    overrides, then ``api.MIMO_PRICES``, then the pinned fallbacks) while
-    everything else uses ``api.HARNESS_PRICES``.  A MiMo job must never be
-    estimated with DeepSeek/dsh prices.  Returns ``None`` when unpriced.
+    overrides, then the catalog-aware pinned fallbacks) using exact keys
+    only (full name, then bare id) -- no substring/prefix guessing.  Every
+    other target tries the fresh exact catalog row first (provider from
+    the explicit provider/vendor, else only the exact known vendors),
+    then ``api.HARNESS_PRICES``.  A MiMo job must never be estimated with
+    DeepSeek/dsh prices, and a Codex subscription target must never be
+    priced with openai API rates.  Returns ``None`` when unpriced.
     """
     name = str(model or "")
     if _is_mimo(name, provider or "", vendor or ""):
@@ -177,21 +250,24 @@ def prices_for_model(model, provider=None, vendor=None, cfg=None):
                 table = dict(getattr(api, "MIMO_PRICES", None) or {})
             except Exception:
                 table = {}
-        for key in (name, name.split("/")[-1], name.split(":")[-1]):
+        bare_name = name.rsplit("/", 1)[-1]
+        candidates = dict.fromkeys((
+            name, bare_name, "mimo-" + bare_name,
+            "xiaomi/" + name, "xiaomi/" + bare_name,
+            "xiaomi/mimo-" + bare_name)) if bare_name else (name,)
+        for key in candidates:
             if not key:
                 continue
             row = _budget_row(table.get(key))
             if row:
                 return row
-        for key, value in table.items():
-            if not key:
-                continue
-            if (name.startswith(str(key)) or str(key).endswith(name)
-                    or str(key) in name or name in str(key)):
-                row = _budget_row(value)
-                if row:
-                    return row
         return None
+    if _is_codex_target(name, provider or "", vendor or ""):
+        return None
+    catalog_row = _catalog_budget_row(
+        name, _catalog_provider_for(name, provider, vendor), cfg)
+    if catalog_row:
+        return catalog_row
     try:
         from . import api
         from . import budget as budget_mod

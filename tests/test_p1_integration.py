@@ -101,7 +101,7 @@ class StartJobAdmissionTests(unittest.TestCase):
             second = jobs.start_job("harness_deepseek", dict(args),
                                     cfg=self.cfg, wait=0)
 
-        self.assertEqual(popen.call_count, 1, "the duplicate must not spawn")
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 1, "the duplicate must not spawn")
         self.assertIn("still running", first.lower())
 
         specs = list(Path(self.cfg.jobs_dir).glob("*.job.json"))

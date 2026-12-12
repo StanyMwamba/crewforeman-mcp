@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import threading
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,7 +37,13 @@ class FakeDeepSeekServer:
 
     def __init__(self, responder=None):
         self.responder = responder or self.default_response
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        try:
+            self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        except PermissionError as exc:
+            # Sandboxes that deny loopback binds (sandbox-exec) skip the
+            # network fakes instead of erroring every consumer test.
+            raise unittest.SkipTest(
+                "loopback bind denied in this environment: %s" % exc)
         self.httpd.requests = []
         self.httpd.responder = self.responder
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

@@ -264,6 +264,167 @@ def is_mimo_target(provider="", model="", vendor=""):
     return False
 
 
+# Automatic model discovery: the installed MiMo CLI is the source of truth.
+# Local-safe query only (no network): `mimo models --pure` prints one
+# provider/model line per line on stdout. Results (including failures)
+# are cached per binary for 300s; any failure returns [] so callers
+# fall back to the static allow-list. Never raises.
+_MODEL_LIST_CACHE = {}
+_MODEL_LIST_TTL = 300.0
+_MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_MODEL_HEADER_TOKENS = frozenset({
+    "models", "model", "models:", "model:", "available models",
+    "available models:", "provider/model"})
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_OFF_ENV_VALUES = frozenset({"", "0", "false", "no", "off"})
+
+
+def _mimo_cfg_truthy(value):
+    """True for True, a nonzero number, or a 1/true/yes/on string."""
+    try:
+        if value is True:
+            return True
+        if value is False or value is None:
+            return False
+        if isinstance(value, str):
+            return value.strip().lower() in _TRUTHY_ENV_VALUES
+        return bool(value)
+    except Exception:
+        return False
+
+
+def _mimo_env_truthy(name):
+    try:
+        value = str(os.environ.get(name) or "")
+        return value.strip().lower() in _TRUTHY_ENV_VALUES
+    except Exception:
+        return False
+
+
+def _mimo_env_blocked(name):
+    """True when env *name* is present and not an off value."""
+    try:
+        value = os.environ.get(name)
+        if value is None:
+            return False
+        return str(value).strip().lower() not in _OFF_ENV_VALUES
+    except Exception:
+        return False
+
+
+def _mimo_refresh_allowed(cfg=None, refresh=False):
+    """True when a ``--refresh`` retry is opted into and not blocked.
+
+    Opt-in is an explicit ``refresh=True`` argument, cfg
+    ``mimo_models_refresh``, or env ``CREWFOREMAN_MIMO_MODELS_REFRESH``
+    (1/true/yes/on).  Offline (``CREWFOREMAN_OFFLINE``), CI, and test
+    (``PYTEST_CURRENT_TEST`` present) environments always block, and
+    the explicit argument does not bypass those gates.  Never raises.
+    """
+    try:
+        if "PYTEST_CURRENT_TEST" in os.environ:
+            return False
+        if _mimo_env_blocked("CREWFOREMAN_OFFLINE"):
+            return False
+        if _mimo_env_blocked("CI"):
+            return False
+        if _mimo_cfg_truthy(refresh):
+            return True
+        if _mimo_cfg_truthy(_cfg_get(cfg, "mimo_models_refresh", False)):
+            return True
+        return _mimo_env_truthy("CREWFOREMAN_MIMO_MODELS_REFRESH")
+    except Exception:
+        return False
+
+
+def _parse_mimo_model_lines(text):
+    """Validate ``mimo models`` lines, dropping bullets and headers."""
+    try:
+        if isinstance(text, (bytes, bytearray)):
+            text = bytes(text).decode("utf-8", "replace")
+        lines = str(text or "").splitlines()
+    except Exception:
+        return []
+    models = []
+    for line in lines:
+        name = line.strip().lstrip("-•* ").strip()
+        name = name.lstrip("-•* ").strip()
+        if not name:
+            continue
+        if name.lower() in _MODEL_HEADER_TOKENS:
+            continue
+        if _MODEL_LINE_RE.match(name) and name not in models:
+            models.append(name)
+    return models
+
+
+def _fetch_mimo_models(binary, extra_args, timeout):
+    """Run ``mimo models --pure`` once; ``[]`` on any failure."""
+    try:
+        proc = subprocess.run(
+            [binary, "models", "--pure"] + list(extra_args),
+            env=worker_env.child_env("mimo"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            universal_newlines=True, timeout=timeout)
+    except Exception:
+        return []
+    try:
+        if proc.returncode != 0:
+            return []
+    except Exception:
+        return []
+    return _parse_mimo_model_lines(getattr(proc, "stdout", ""))
+
+
+def list_models(cfg=None, mimo_bin=None, timeout=10.0, refresh=False):
+    """Return model ids from ``mimo models --pure`` (cached, best effort).
+
+    A fresh ``--pure`` fetch that yields no models retries once with
+    ``--refresh`` when :func:`_mimo_refresh_allowed` permits; the
+    final result (success or failure) is cached for 300s.
+    """
+    binary = str(mimo_bin or _cfg_get(cfg, "mimo_bin", "")
+                 or DEFAULT_MIMO_BIN)
+    now = time.time()
+    try:
+        cached = _MODEL_LIST_CACHE.get(binary)
+    except Exception:
+        cached = None
+    if cached is not None:
+        try:
+            if now - cached[0] < _MODEL_LIST_TTL:
+                return list(cached[1])
+        except Exception:
+            pass
+    models = _fetch_mimo_models(binary, (), timeout)
+    if not models and _mimo_refresh_allowed(cfg, refresh):
+        refreshed = _fetch_mimo_models(binary, ("--refresh",), timeout)
+        if refreshed:
+            models = refreshed
+    try:
+        _MODEL_LIST_CACHE[binary] = (now, tuple(models))
+    except Exception:
+        pass
+    return list(models)
+
+
+def is_discovered_model(cfg, model, mimo_bin=None):
+    """True when the installed MiMo CLI itself lists *model*."""
+    try:
+        return str(model or "") in list_models(cfg, mimo_bin=mimo_bin)
+    except Exception:
+        return False
+
+
+def visible_catalog(cfg=None, mimo_bin=None, timeout=10.0):
+    """Static plus discovered MiMo models (operator-visible listing)."""
+    seen = []
+    for name in list_models(cfg, mimo_bin=mimo_bin, timeout=timeout):
+        if name not in seen:
+            seen.append(name)
+    return sorted(seen)
+
+
 _PROMPT_FILE_CHARS = 2000
 
 # Prepended to the task when a requested resume session is not a resumable
@@ -1122,6 +1283,35 @@ def _mimo_sandbox_cfg(cfg, mimo_mode):
     return base
 
 
+def _catalog_price_row(row):
+    """Convert a catalog row (cache_read) to a worker row (cache_hit)."""
+    if not isinstance(row, dict):
+        return None
+
+    def rate(name):
+        value = row.get(name)
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) and number >= 0 else None
+
+    input_rate = rate("input")
+    cache_rate = rate("cache_read")
+    output_rate = rate("output")
+    if input_rate is None or cache_rate is None or output_rate is None:
+        return None
+    converted = {"input": input_rate, "cache_hit": cache_rate,
+                 "output": output_rate}
+    if "reasoning" in row and row.get("reasoning") is not None:
+        reasoning = rate("reasoning")
+        if reasoning is not None:
+            converted["reasoning"] = reasoning
+    return converted
+
+
 def _price_table(cfg):
     prices = {}
     for key, value in _FALLBACK_MIMO_PRICES.items():
@@ -1132,6 +1322,38 @@ def _price_table(cfg):
             for key, value in MIMO_PRICES.items():
                 if isinstance(value, dict):
                     prices[str(key)] = value
+    except Exception:
+        pass
+    # Fresh exact catalog rows beat the pinned fallback above; the cfg
+    # operator overrides below win over the catalog. Catalog errors are
+    # swallowed so the fallback (or unknown) decides.
+    try:
+        from . import price_catalog  # noqa: WPS433 (lazy: avoid cycles)
+        candidates = list(prices.keys())
+        for extra in (DEFAULT_MODEL, DEFAULT_PROBE_MODEL):
+            for key in (str(extra), str(extra).rsplit("/", 1)[-1]):
+                if key and key not in candidates:
+                    candidates.append(key)
+        for key in candidates:
+            try:
+                converted = _catalog_price_row(
+                    price_catalog.catalog_row(cfg, "mimo", key))
+            except Exception:
+                converted = None
+            if converted is not None:
+                prices[key] = converted
+                prices[str(key).rsplit("/", 1)[-1]] = converted
+        try:
+            catalog = price_catalog.load_catalog(cfg)
+            rows = getattr(catalog, "_rows", None)
+            vendor_rows = rows.get("xiaomi") if isinstance(rows, dict) else None
+            if isinstance(vendor_rows, dict):
+                for model_id, raw_row in vendor_rows.items():
+                    converted = _catalog_price_row(raw_row)
+                    if converted is not None and isinstance(model_id, str) and model_id:
+                        prices[model_id] = converted
+        except Exception:
+            pass
     except Exception:
         pass
     override = _cfg_get(cfg, "mimo_prices", None)

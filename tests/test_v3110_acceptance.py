@@ -40,13 +40,13 @@ FEATURE_KEYS = (
 
 class VersionTests(unittest.TestCase):
     def test_version_is_3110_everywhere(self):
-        self.assertEqual(crewforeman_mcp.__version__, "4.0.0")
-        self.assertEqual(config.SERVER_VERSION, "4.0.0")
-        self.assertEqual(observability.SERVICE_VERSION, "4.0.0")
+        self.assertEqual(crewforeman_mcp.__version__, "4.1.0")
+        self.assertEqual(config.SERVER_VERSION, "4.1.0")
+        self.assertEqual(observability.SERVICE_VERSION, "4.1.0")
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         match = re.search(r'^version = "([^"]+)"', pyproject, re.M)
-        self.assertEqual(match.group(1), "4.0.0")
-        self.assertIn('"version": "4.0.0"', SMOKE.read_text(encoding="utf-8"))
+        self.assertEqual(match.group(1), "4.1.0")
+        self.assertIn('"version": "4.1.0"', SMOKE.read_text(encoding="utf-8"))
 
 
 class ConfigContractTests(unittest.TestCase):

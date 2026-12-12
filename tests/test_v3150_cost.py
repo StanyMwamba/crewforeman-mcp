@@ -20,6 +20,10 @@ def _cfg(**overrides):
         "model_prices": {},
         "reviewer_prices": {},
         "mimo_prices": {},
+        # Hermetic: builtin-table math below must not read the developer's
+        # local models.dev catalog (4.1.0 catalog-on paths are covered by
+        # tests/test_v410_price_catalog.py).
+        "price_catalog_enabled": False,
     }
     values.update(overrides)
     return SimpleNamespace(**values)

@@ -35,15 +35,15 @@ def _isolated_env(root):
 
 class ReleaseMetadataTests(unittest.TestCase):
     def test_version_is_current_everywhere(self):
-        self.assertEqual(__version__, "4.0.0")
-        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(config.SERVER_VERSION, "4.1.0")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(config_path=Path(tmp) / "missing.json",
                               env=_isolated_env(tmp))
             response = server.dispatch(
                 "initialize", {"protocolVersion": "2025-06-18"}, cfg=cfg)
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         self.assertNotIn("v3.1", instructions)
@@ -53,13 +53,13 @@ class ReleaseMetadataTests(unittest.TestCase):
             tools = server.dispatch("tools/list", cfg=cfg)["result"]["tools"]
         harness_tool = {tool["name"]: tool for tool in tools}["harness_deepseek"]
         description = harness_tool["description"]
-        self.assertIn("0 agents for a simple question", description)
-        self.assertIn("4 for code", description)
+        self.assertIn("fills the first wave", description)
+        self.assertIn("Caller counts cannot override", description)
         self.assertNotIn("16+", description)
         self.assertNotIn("soft-capped at 32", description)
         schema = harness_tool["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("6/8/12", schema)
-        self.assertIn("Explicit values are kept exactly", schema)
+        self.assertIn("automatic sizing", schema)
+        self.assertIn("Only the operator", schema)
         self.assertNotIn("rounded up", schema)
         max_seconds = harness_tool["inputSchema"]["properties"]["max_seconds"]["description"]
         self.assertIn("480 s", max_seconds)
@@ -98,12 +98,12 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_config_example_keeps_the_automatic_ceiling(self):
         data = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-        self.assertEqual(data["default_subagents"], 16)
-        self.assertEqual(data["subagent_soft_cap"], 32)
+        self.assertEqual(data["default_subagents"], "auto")
+        self.assertEqual(data["subagent_soft_cap"], "auto")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(config_path=CONFIG_EXAMPLE,
                               env=_isolated_env(tmp))
-        self.assertEqual(cfg.default_subagents, 16)
+        self.assertEqual(cfg.default_subagents, "auto")
 
     def test_finisher_process_cap_matches_the_8_minute_task_text(self):
         self.assertEqual(harness.FINISHER_MAX_SECONDS, 480.0)

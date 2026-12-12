@@ -424,6 +424,55 @@ def build_argv(task, workspace, model, role="builder", session_id=None,
     return argv
 
 
+_USAGE_FIELDS = ("input", "cached", "output", "reasoning", "calls")
+
+
+def _coerce_usage_int(value):
+    try:
+        return max(0, int(value))
+    except Exception:
+        return 0
+
+
+def _normalize_usage(value):
+    if not isinstance(value, dict):
+        return {field: 0 for field in _USAGE_FIELDS}
+    return {field: _coerce_usage_int(value.get(field, 0))
+            for field in _USAGE_FIELDS}
+
+
+def fold_usage(prev, entry):
+    """Fold one ``run.usage`` entry into a per-model bucket.
+
+    ``prev`` and ``entry`` are dicts over ``input``, ``cached``,
+    ``output``, ``reasoning`` and ``calls`` (missing keys count as 0,
+    values are coerced to non-negative ints, never raises).  Returns
+    ``(bucket, delta)``: an empty ``prev`` yields the entry itself, an
+    identical entry yields ``prev`` with a zero delta, a
+    component-wise non-decreasing entry is a cumulative snapshot
+    replacing ``prev`` (delta is the per-field difference), and any
+    other entry is an incremental delta added to ``prev``.
+    """
+    try:
+        entry_norm = _normalize_usage(entry)
+        if prev is None or (isinstance(prev, dict) and not prev):
+            return dict(entry_norm), dict(entry_norm)
+        prev_norm = _normalize_usage(prev)
+        if entry_norm == prev_norm:
+            return dict(prev_norm), {field: 0 for field in _USAGE_FIELDS}
+        if all(entry_norm[field] >= prev_norm[field]
+               for field in _USAGE_FIELDS):
+            delta = {field: entry_norm[field] - prev_norm[field]
+                     for field in _USAGE_FIELDS}
+            return dict(entry_norm), delta
+        bucket = {field: prev_norm[field] + entry_norm[field]
+                  for field in _USAGE_FIELDS}
+        return bucket, dict(entry_norm)
+    except Exception:
+        zeros = {field: 0 for field in _USAGE_FIELDS}
+        return dict(zeros), dict(zeros)
+
+
 def parse_event(line):
     """Normalise one ``muse exec --json`` JSONL envelope line.
 
@@ -654,10 +703,77 @@ def classify_error(message, status_code=None, headers=None,
             "reset": reset or None}
 
 
+def _catalog_price_row(row):
+    """Convert a catalog row (cache_read) to a worker row (cache_hit)."""
+    if not isinstance(row, dict):
+        return None
+
+    def rate(name):
+        value = row.get(name)
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if number != number or number in (float("inf"), float("-inf")) or number < 0:
+            return None
+        return number
+
+    input_rate = rate("input")
+    cache_rate = rate("cache_read")
+    output_rate = rate("output")
+    if input_rate is None or cache_rate is None or output_rate is None:
+        return None
+    converted = {"input": input_rate, "cache_hit": cache_rate,
+                 "output": output_rate}
+    if "reasoning" in row and row.get("reasoning") is not None:
+        reasoning = rate("reasoning")
+        if reasoning is not None:
+            converted["reasoning"] = reasoning
+    return converted
+
+
 def _price_table(cfg):
     prices = {}
     for key, value in _FALLBACK_MUSE_PRICES.items():
         prices[key] = dict(value)
+    # Fresh exact catalog rows beat the pinned fallback above; the cfg
+    # operator overrides below win over the catalog. No model is
+    # special-cased: a fresh exact catalog row prices any model, and a
+    # model with no fresh row and no fallback/override stays unknown.
+    # Catalog errors are swallowed so the fallback (or unknown) decides.
+    try:
+        from . import price_catalog  # noqa: WPS433 (lazy: avoid cycles)
+        for key in list(prices.keys()):
+            try:
+                converted = _catalog_price_row(
+                    price_catalog.catalog_row(cfg, "muse", key))
+            except Exception:
+                converted = None
+            if converted is not None:
+                prices[key] = converted
+        try:
+            catalog = price_catalog.load_catalog(cfg)
+            # _rows is {vendor: {model: row}} and is only populated when
+            # fresh; guard on state anyway so stale rows can never leak
+            # if that invariant ever changes. Enumeration is required
+            # here because unknown catalog model ids cannot be probed
+            # one by one via lookup().
+            rows = getattr(catalog, "_rows", None) if getattr(
+                catalog, "state", None) == "fresh" else None
+            vendor_rows = rows.get("meta") if isinstance(rows, dict) else None
+            if isinstance(vendor_rows, dict):
+                for model_id, raw_row in vendor_rows.items():
+                    if not isinstance(model_id, str) or not model_id:
+                        continue
+                    converted = _catalog_price_row(raw_row)
+                    if converted is not None:
+                        prices[model_id] = converted
+        except Exception:
+            pass
+    except Exception:
+        pass
     override = _cfg_get(cfg, "muse_prices", None)
     if isinstance(override, dict):
         for key, value in override.items():
@@ -699,7 +815,16 @@ def _estimate_cost(entry, tokens_in, cache_read, tokens_out):
     return round(cost, 6), True
 
 
-def _default_agent_limit():
+def _default_agent_limit(cfg=None):
+    """Computed host capacity for *cfg*; legacy cpu formula if unavailable."""
+    try:
+        from . import capacity
+        value = capacity.fallback_concurrency(cfg)
+        coerced = int(value)
+        if coerced >= 1:
+            return coerced
+    except Exception:
+        pass
     try:
         import multiprocessing
         cpu = multiprocessing.cpu_count()
@@ -716,11 +841,14 @@ def read_muse_limit(cfg=None):
     """Return the effective Muse agent limit and where it came from.
 
     The ``cfg.muse_max_concurrent_agents`` override wins when positive
-    (source ``"config"``); otherwise a last measured probe value in
-    ``state_dir/muse-concurrency.json`` (when present) or the built-in
-    default ``min(16, 2 * cpu)`` applies (source ``"default"``) -- the
-    max is always used so delegation is never artificially throttled.
+    (source ``"config"``, tightened to ``min(override, computed)``);
+    otherwise a last measured probe value in
+    ``state_dir/muse-concurrency.json`` (source ``"last_measured"``,
+    tightened to ``min(measured, computed)``) applies; with no real limit
+    the computed host capacity applies (source ``"inferred_capacity"``).
+    ``values_seen`` always carries ``"inferred_capacity"``.
     """
+    computed = _default_agent_limit(cfg)
     raw = _cfg_get(cfg, "muse_max_concurrent_agents", None)
     override = None
     if not isinstance(raw, bool):
@@ -729,17 +857,20 @@ def read_muse_limit(cfg=None):
         except (TypeError, ValueError):
             override = None
     if override is not None and override > 0:
-        return {"limit": override, "source": "config",
-                "values_seen": {"config": raw,
-                                "default": _default_agent_limit()}}
+        return {"limit": min(override, computed), "source": "config",
+                "values_seen": {"config": raw, "default": computed,
+                                "inferred_capacity": computed}}
     last = _read_last_measured_muse_limit(cfg)
     if last is not None and last.get("limit"):
-        return {"limit": int(last["limit"]), "source": "last_measured",
+        return {"limit": min(int(last["limit"]), computed),
+                "source": "last_measured",
                 "measured_at": last.get("timestamp"),
                 "values_seen": {"last_measured": int(last["limit"]),
-                                "default": _default_agent_limit()}}
-    return {"limit": _default_agent_limit(), "source": "default",
-            "values_seen": {"default": _default_agent_limit()}}
+                                "default": computed,
+                                "inferred_capacity": computed}}
+    return {"limit": computed, "source": "inferred_capacity",
+            "values_seen": {"default": computed,
+                            "inferred_capacity": computed}}
 
 
 def _muse_state_path(cfg):
@@ -828,13 +959,18 @@ def _muse_version(muse_bin=DEFAULT_MUSE_BIN, timeout=10.0):
 _MODEL_LIST_CACHE = {}
 _MODEL_LIST_TTL = 300.0
 _MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+_MODEL_HEADER_TOKENS = frozenset({
+    "models", "model", "models:", "model:", "available models",
+    "available models:", "provider/model",
+})
 
 
 def list_models(cfg=None, muse_bin=None, timeout=10.0):
     """Return model ids from ``muse exec --list-models`` (cached, best effort).
 
     The real CLI prints one model id per line on stdout; warnings go to
-    stderr and are ignored.  Returns [] on any failure.
+    stderr and are ignored.  Tolerates JSON list/dict output as fallback.
+    Returns [] on any failure, never raises.
     """
     binary = str(muse_bin or _cfg_text(cfg, "muse_bin", "")
                  or DEFAULT_MUSE_BIN)
@@ -852,9 +988,55 @@ def list_models(cfg=None, muse_bin=None, timeout=10.0):
         return []
     if proc.returncode != 0:
         return []
+    raw = proc.stdout or ""
     models = []
-    for line in (proc.stdout or "").splitlines():
-        name = line.strip()
+    text = raw.strip()
+    if text:
+        try:
+            data = json.loads(text)
+        except Exception:
+            data = None
+        if data is not None and (isinstance(data, list) or isinstance(data, dict)):
+            cands = []
+            if isinstance(data, list):
+                for it in data:
+                    if isinstance(it, str):
+                        cands.append(it)
+                    elif isinstance(it, dict):
+                        cands.append(it.get("id") or it.get("model") or it.get("name"))
+            elif isinstance(data, dict):
+                rm = data.get("models") or data.get("data") or []
+                if isinstance(rm, list):
+                    for it in rm:
+                        if isinstance(it, str):
+                            cands.append(it)
+                        elif isinstance(it, dict):
+                            cands.append(it.get("id") or it.get("model") or it.get("name"))
+            for n in cands:
+                if isinstance(n, str):
+                    n = n.strip()
+                    if n and _MODEL_LINE_RE.match(n) and n not in models:
+                        models.append(n)
+            if models:
+                _MODEL_LIST_CACHE[binary] = (now, tuple(models))
+                return models
+    for line in raw.splitlines():
+        name = line.strip().lstrip("-•* ").strip()
+        if not name:
+            continue
+        if name.startswith("{"):
+            try:
+                obj = json.loads(name)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                cand = obj.get("id") or obj.get("model") or obj.get("name")
+                if isinstance(cand, str):
+                    name = cand.strip().lstrip("-•* ").strip()
+                else:
+                    continue
+        if name.lower() in _MODEL_HEADER_TOKENS:
+            continue
         if name and _MODEL_LINE_RE.match(name) and name not in models:
             models.append(name)
     if models:
@@ -864,7 +1046,22 @@ def list_models(cfg=None, muse_bin=None, timeout=10.0):
 
 def is_discovered_model(cfg, model, muse_bin=None):
     """True when the installed Muse CLI itself lists *model*."""
-    return str(model or "") in list_models(cfg, muse_bin=muse_bin)
+    try:
+        return str(model or "") in list_models(cfg, muse_bin=muse_bin)
+    except Exception:
+        return False
+
+
+def visible_catalog(cfg=None, muse_bin=None, timeout=10.0):
+    """Static plus discovered Muse models (operator-visible listing)."""
+    seen = []
+    try:
+        for name in list_models(cfg, muse_bin=muse_bin, timeout=timeout):
+            if name not in seen:
+                seen.append(name)
+    except Exception:
+        pass
+    return sorted(seen)
 
 
 def _muse_probe_prompt(n):
@@ -1584,6 +1781,7 @@ def execute(cfg, workspace, task, model=None, role="builder",
     tokens = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0,
               "reasoning": 0}
     usage_models = {}
+    usage_snapshots = {}
     saw_usage = False
     subagent_spawns = 0
     task_links = 0
@@ -1713,14 +1911,10 @@ def execute(cfg, workspace, task, model=None, role="builder",
             elif kind == "usage":
                 for entry in parsed.get("models") or []:
                     key = entry.get("model") or model
-                    bucket = usage_models.setdefault(
-                        key, {"input": 0, "cached": 0, "output": 0,
-                              "reasoning": 0, "calls": 0})
-                    bucket["input"] += entry.get("input", 0)
-                    bucket["cached"] += entry.get("cached", 0)
-                    bucket["output"] += entry.get("output", 0)
-                    bucket["reasoning"] += entry.get("reasoning", 0)
-                    bucket["calls"] += entry.get("calls", 0)
+                    bucket, _delta = fold_usage(
+                        usage_snapshots.get(key), entry)
+                    usage_models[key] = bucket
+                    usage_snapshots[key] = dict(bucket)
                 saw_usage = True
             elif kind == "model":
                 if parsed.get("provider_id"):
@@ -1923,8 +2117,10 @@ def _result(status, answer, exit_code, error, tools, events_count, outputs,
         tokens_out = {"input": None, "cache_read": None, "cache_write": None,
                       "output": None, "reasoning": None, "total": None}
         usage = None
-        # R4A5: `muse exec` emits run.usage exactly once, just before the
-        # terminal event -- a run stopped earlier (timeout/cancel/error)
+        # R4A5: `muse exec` emits run.usage just before the terminal
+        # event -- repeated events, when present, are treated as
+        # cumulative snapshots per the fixture aggregate shape (see
+        # fold_usage) -- a run stopped earlier (timeout/cancel/error)
         # has no usage to report.  Say so explicitly instead of leaving
         # the next investigator with bare nulls.
         if timed_out or str(stop_reason or "").lower() == "timeout":

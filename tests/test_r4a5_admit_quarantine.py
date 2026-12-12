@@ -437,6 +437,14 @@ class PublicSaturationAndResumeBinaryTests(unittest.TestCase):
                                   return_value=proc)
         self.addCleanup(popen.stop)
         popen.start()
+        from crewforeman_mcp import resources as resources_mod
+        ample = mock.patch.object(
+            resources_mod, "detect_resources",
+            return_value={"effective_cpus": 12,
+                          "total_ram_bytes": 16 << 30,
+                          "cpu_measured": True, "ram_measured": True})
+        self.addCleanup(ample.stop)
+        ample.start()
 
         def _submit(tag):
             run_ids = []

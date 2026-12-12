@@ -7,8 +7,17 @@ overlapping write sets still serialise.
 """
 
 import unittest
+from unittest import mock
 
-from crewforeman_mcp import concurrency, writesets
+from crewforeman_mcp import concurrency, resources, writesets
+
+# Pinned hardware (v430 SMALL/LARGE pattern): 10 effective CPUs -
+# 2 reserved = 8; the RAM bound (84 at 64 GiB) does not bind, so
+# the production derivation (capacity.fallback_concurrency via
+# resources.detect_resources) deterministically yields 8 with
+# basis "inferred" on any host.
+PINNED_RESOURCES = {"effective_cpus": 10, "total_ram_bytes": 64 << 30}
+PINNED_FALLBACK = 8
 
 
 def _record(run_id, vendor, workspace, write_set, confidence=0.9, **extra):
@@ -28,6 +37,16 @@ def _record(run_id, vendor, workspace, write_set, confidence=0.9, **extra):
 
 class VendorSlotTests(unittest.TestCase):
     """(a) per-vendor running slots: cross-vendor admission independence."""
+
+    # Seam: module-under-test -> capacity.fallback_concurrency ->
+    # capacity._resolve_resources -> resources.detect_resources().
+
+    def setUp(self):
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def test_running_mimo_does_not_block_dsh(self):
         slots = concurrency.VendorSlots({"mimo": 1, "dsh": 1})
@@ -61,6 +80,10 @@ class VendorSlotTests(unittest.TestCase):
         self.assertFalse(slots.release("mimo"))
         self.assertTrue(slots.admit("mimo", run_id="m2")["admit"])
 
+    def test_unknown_vendor_uses_pinned_fallback(self):
+        slots = concurrency.VendorSlots({"mimo": 1, "dsh": 1})
+        self.assertEqual(slots.limit("muse"), PINNED_FALLBACK)
+
     def test_vendor_alias_normalisation(self):
         slots = concurrency.VendorSlots({"mimo": 1, "dsh": 1})
         self.assertEqual(concurrency.normalise_vendor("MiMo Code"), "mimo")
@@ -81,7 +104,9 @@ class VendorSlotTests(unittest.TestCase):
         limits = concurrency.per_vendor_limits(
             detectors={"dsh": lambda cfg: 8, "mimo": _boom})
         self.assertEqual(limits["dsh"], 8)
-        self.assertEqual(limits["mimo"], concurrency.FALLBACK_CONCURRENCY)
+        # Failing detector falls back to the pinned-hardware capacity (8).
+        self.assertEqual(limits["mimo"], PINNED_FALLBACK)
+        self.assertEqual(concurrency._fallback_concurrency(None), PINNED_FALLBACK)
 
 
 class CrossVendorWorktreeTests(unittest.TestCase):
@@ -113,6 +138,15 @@ class CrossVendorWorktreeTests(unittest.TestCase):
 
 class WorktreeAdmissionTests(unittest.TestCase):
     """Slots + write-set decision combined, both vendors at once."""
+
+    def setUp(self):
+        # Seam: module-under-test -> capacity.fallback_concurrency ->
+        # capacity._resolve_resources -> resources.detect_resources().
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def test_mimo_running_admits_dsh_with_parallel_worktree(self):
         slots = concurrency.VendorSlots({"mimo": 1, "dsh": 1})

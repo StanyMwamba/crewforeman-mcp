@@ -614,7 +614,7 @@ class ConfigAndAdmissionTest(unittest.TestCase):
                                    cfg=self.cfg, wait=0)
             second = jobs.start_job("harness_deepseek", dict(args),
                                     cfg=self.cfg, wait=0)
-        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 1)
         self.assertIn("still running", first.lower())
         specs = list(Path(self.cfg.jobs_dir).glob("*.job.json"))
         self.assertEqual(len(specs), 1)
@@ -653,7 +653,7 @@ class ConfigAndAdmissionTest(unittest.TestCase):
                 work_id, run_id=spec["run_id"], status="needs_input")
             second = jobs.start_job("harness_deepseek", dict(args),
                                     cfg=self.cfg, wait=0)
-        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 1)
         self.assertIn("already asked", second)
         self.assertIn("Ship it?", second)
         self.assertIn("resume_deepseek", second)
@@ -669,7 +669,7 @@ class ConfigAndAdmissionTest(unittest.TestCase):
                                   return_value=proc) as popen:
             jobs.start_job("harness_deepseek", dict(args), cfg=cfg, wait=0)
             jobs.start_job("harness_deepseek", dict(args), cfg=cfg, wait=0)
-        self.assertEqual(popen.call_count, 2)
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 2)
         specs = sorted(Path(cfg.jobs_dir).glob("*.job.json"))
         attempts = sorted(json.loads(p.read_text())["attempt_no"] for p in specs)
         self.assertEqual(attempts, [1, 2])
@@ -867,7 +867,7 @@ class ResumeJobIdentityTest(unittest.TestCase):
                                   return_value=proc) as popen:
             for tool, args in cases:
                 jobs.start_job(tool, dict(args), cfg=self.cfg, wait=0)
-        self.assertEqual(popen.call_count, 2)
+        self.assertEqual(len([c for c in popen.call_args_list if "--job" in str(c)]), 2)
         specs = list(Path(self.cfg.jobs_dir).glob("*.job.json"))
         self.assertEqual(len(specs), 2)
         for path in specs:

@@ -142,11 +142,72 @@ red, or a claim has not been run yet, the claim is narrowed, never widened.
 | Reviewer | The reviewer is a fresh Harness process; `reviewer_model`/`reviewers` can put it on another vendor, but a legacy `dsh_bin` wrapper that does not set a vendor label is fail-closed and pauses once. | Configure `reviewers` (see `docs/REVIEWER.md`); the same-vendor question is explicit and labelled. |
 | Mixed models | A child model override inside the parent `workflow` cannot be enforced or killed mid-flight by the connector. `MODEL_AUDIT.json` evidence is cross-checked, but unsupported overrides degrade to `unverified`, never `verified`. | Use `model_plan_enforcement="strict"` to stop rather than degrade; pin the whole-job cost ceiling. |
 | Model prices | A model with no `model_prices`/`reviewer_prices` row and no built-in price has unknown cost. | Record the price row; the run keeps `cost_known=false` and never fabricates a number. |
+| Model discovery (dsh) | `dsh` has no model-list command; the catalog is config-declared, plus an optional probe (see below). | Add a `providers[]` entry, or set `builder_allow_unlisted_models=true` for a new `dsh` model. |
+| Model discovery (Codex) | The catalog comes from the bounded `$CODEX_HOME/models_cache.json` file Codex itself writes, re-read automatically when it changes (mtime/size); no subprocess runs. A missing or unreadable file serves no stale ids. | Falls back to the static allow-list. |
+| Model discovery (MiMo) | Discovery reads one model id per line from `mimo models --pure` output only (banner/header lines rejected); a `--refresh` retry runs only when the pure listing is empty and the operator opted in. | Falls back to the static allow-list when the command fails. |
 | Backup builder | One switch per run, never recursive; a backup cannot start after the failed builder wrote files. | Inspect `run["backup_builder"]`; the header names the class and model. |
+| Default dollar caps | There are no default dollar caps: `job_max_cost_usd`/`daily_*` stay unset and `backup_builder_max_cost_usd` is uncapped by default (`None`). Only explicit user caps enforce. | Set an explicit cap to bound spend; `0` disables the backup phase. |
 | Traces | Export is optional and best effort. A broken OTLP/Langfuse endpoint is logged; it never fails the run. | Traces and timelines remain on disk under the state directory. |
 | Retention | Cleanup is off by default (`retention_days=0`) and never removes the newest `keep_runs`/`keep_jobs`. | Use `deepseek_maintenance` with `dry_run` first. |
 | Browser | `take_screenshot` needs an installed Chrome/Edge or an OS screenshot helper and, on macOS, Screen Recording permission. | Returns `unsupported` with the missing dependency; it does not install anything. |
 | Transport | The connector itself is stdio-only and opens no port; optional `mimo serve` mode starts a loopback-only server bound to 127.0.0.1 with a per-server password (`MIMOCODE_SERVER_PASSWORD`). There is no authentication layer or multi-user mode. | Run one server process per client; use the client's own access control. |
-| Keys | The server reads `DEEPSEEK_API_KEY` from its environment and never writes it to run records. | Configure the key in the MCP client's `env` block, not in prompts. |
+| Keys | Direct API tools require `DEEPSEEK_API_KEY` in the server environment (or the Harness credentials file); CLI builders use native auth. Key values are never written to run records. | Configure the key in the MCP client's `env` block, not in prompts. Default client snippets stay keyless. |
 
 - MiMo Code 0.1.17 itself adds a `"$schema"` key to an existing project `mimocode.jsonc` when it loads it (observed with plain `mimo debug config`). CrewForeman never writes that file; the settings are kept, only the key is added by the CLI.
+
+## Price catalog (4.1.0)
+
+- **Base rates only.** Only `cost.input`, `cost.cache_read`, and
+  `cost.output` (plus optional `reasoning`) are used. Tiered and
+  context-over-200k rates are ignored, so long-context actuals can differ.
+- **Stale means unknown.** A catalog older than `price_catalog_ttl_seconds`
+  (default 30 days), corrupt, disabled, or with a rejected row serves no
+  catalog price. Unknown cost never blocks an uncapped job and never
+  invents a rate; it fails closed only under a user-configured cap.
+- **Auto-refresh and parse cache.** A missing or stale catalog refreshes
+  automatically on real builder use from the fixed
+  `https://models.dev/api.json` (no credentials/secrets, no redirects,
+  5s timeout, private atomic cache), under the same offline/CI/test
+  gates - never in tests, CI, or offline runs;
+  `price_catalog_auto_refresh=false`, the offline environment, or an
+  explicit `price_catalog_path` turn it off, and the legacy
+  `CREWFOREMAN_PRICE_CATALOG_REFRESH=1` still forces it on
+  (`=off` forces it off). Attempts are throttled to one per 300s. The
+  parsed catalog is cached by (path, mtime, size): an unchanged file is
+  not re-parsed, a changed local file reloads immediately.
+- **The local file may be absent.** With no models.dev file, pricing falls
+  back to built-in tables, then unknown. See `docs/PRICES.md`.
+
+## Model discovery probes
+
+- **DeepSeek/dsh (official endpoint only, wired into discovery).** The
+  probe is wired only into `dsh`/`deepseek` model discovery and listing;
+  other builders never call it, and callers need no key (no key means
+  local catalog only). When listing models or
+  resolving an unknown DeepSeek model on the official default endpoint
+  (`https://api.deepseek.com`) with an existing `DEEPSEEK_API_KEY`
+  (`credentials.resolve_key`), CrewForeman may `GET
+  https://api.deepseek.com/models` (`data[].id`) automatically. It is
+  never required: no key means the local catalog only, with no error. A
+  custom provider endpoint is never probed and custom credentials are
+  never sent there; the `dsh` CLI itself is never invoked for discovery.
+  Probes are disabled via `CREWFOREMAN_OFFLINE`, in CI, during tests,
+  with `deepseek_models_enabled=false`, or with
+  `CREWFOREMAN_DEEPSEEK_MODELS_REFRESH=off`. No redirects are followed,
+  with a 5s timeout and a 256KiB cap; positive results cache for 3600s
+  (`deepseek_models_ttl_seconds`), failed probes are throttled for 300s
+  and fall back to the last cached/local ids. The cache holds ids and
+  timestamps only, never keys.
+- **MiMo.** `mimo models --pure` is the listing; `--refresh` retries only
+  when the pure listing is empty **and** the operator opted in
+  (`mimo_models_refresh` / `CREWFOREMAN_MIMO_MODELS_REFRESH=1`) **and**
+  the online gates pass. Banner/header lines are rejected.
+- **Codex.** The bounded `$CODEX_HOME/models_cache.json` is re-read
+  automatically when the file changes (mtime/size); no subprocess runs.
+- **Muse.** Discovery runs `muse exec --list-models` with banner/header
+  rejection. Repeated `run.usage` events are cumulative snapshots (never
+  summed twice); the cost cap is enforced at the first usage event whose
+  cumulative priced total crosses it. Honest limit: `muse` emits
+  `run.usage` at run end, so mid-run enforcement depends on an event
+  arriving early; subsequent phases are refused once settled spend
+  crosses the cap.

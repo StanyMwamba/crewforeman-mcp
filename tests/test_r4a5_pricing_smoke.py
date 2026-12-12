@@ -78,6 +78,7 @@ class _FakeRoot(unittest.TestCase):
             "FAKE_DSH_ARGV": str(self.root / "dsh-argv.jsonl"),
             "FAKE_MIMO_ARGV": str(self.root / "mimo-argv.jsonl"),
             "DSH_LIVE_SCALING": "0",
+            "CREWFOREMAN_PRICE_CATALOG_ENABLED": "0",
             "DSH_AUTO_SKILLS": "off",
             "DSH_RETRY_BACKOFF_BASE_SECONDS": "0",
             "DSH_RETRY_BACKOFF_CAP_SECONDS": "0",
@@ -661,7 +662,7 @@ class TestMuseTimeoutRecovery(unittest.TestCase):
                 import build_fake_mimo
             muse_bin = str(build_fake_mimo.build_launcher(fake))
         result = MU.execute(
-            None, str(ws), "hang after usage", model="muse-ember-1.0",
+            {"price_catalog_enabled": False}, str(ws), "hang after usage", model="muse-ember-1.0",
             role="builder", timeout=3, muse_bin=muse_bin)
         self.assertTrue(result.get("timed_out"),
                         "fake muse should have been killed at timeout")

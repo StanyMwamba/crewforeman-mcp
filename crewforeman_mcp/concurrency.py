@@ -26,7 +26,22 @@ import tempfile
 import time
 from pathlib import Path
 
+# Last-resort constant, used only when capacity computation itself fails;
+# normal fallbacks use capacity.fallback_concurrency(cfg) (computed).
 FALLBACK_CONCURRENCY = 8
+
+
+def _fallback_concurrency(cfg=None):
+    """Computed fallback concurrency for *cfg* (8 only if capacity fails)."""
+    try:
+        from . import capacity
+        value = capacity.fallback_concurrency(cfg)
+        coerced = int(value)
+        if coerced >= 1:
+            return coerced
+    except Exception:
+        pass
+    return FALLBACK_CONCURRENCY
 CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
 CACHE_FILENAME = "harness-concurrency.json"
 PROBE_AGENTS = 16
@@ -564,8 +579,10 @@ def detect(cfg, force_probe=False, probe_runner=None, now=None, allow_probe=True
     """Return the effective child concurrency and metadata.
 
     Order: explicit config override, fresh cache, documented install default,
-    probe, fallback 8.  ``force_probe`` skips the documented step and is used
-    after an agent-limit error or when the caller wants a fresh probe.
+    probe, then the computed host capacity (source ``"inferred_capacity"``,
+    basis ``"inferred"``; the constant 8 is only a last resort when capacity
+    computation itself fails).  ``force_probe`` skips the documented step and
+    is used after an agent-limit error or when the caller wants a fresh probe.
     """
     override = _cfg_value(cfg, "max_concurrent_children", None)
     if override is not None:
@@ -611,20 +628,25 @@ def detect(cfg, force_probe=False, probe_runner=None, now=None, allow_probe=True
                 "probe_error": probe.get("error")}
 
     # Last resort: documented value even if force_probe was requested and the
-    # probe failed, then the generic fallback.  A probe that produced no
+    # probe failed, then the computed host capacity.  A probe that produced no
     # result is never cached as authoritative truth: the soft default is
-    # returned for this call only (source stays "documented"/"fallback", never
-    # "probe"), so the next detect() re-probes instead of pinning the failure
-    # for the whole cache lifetime.
+    # returned for this call only (source stays "documented"/
+    # "inferred_capacity", never "probe"), so the next detect() re-probes
+    # instead of pinning the failure for the whole cache lifetime.
+    basis = None
     if documented.get("limit"):
         value = int(documented["limit"])
         source = "documented"
     else:
-        value = FALLBACK_CONCURRENCY
-        source = "fallback"
-    return {"limit": value, "source": source, "cached": False,
-            "harness_version": version, "probe_error": probe.get("error"),
-            "detected_at": _iso()}
+        value = _fallback_concurrency(cfg)
+        source = "inferred_capacity"
+        basis = "inferred"
+    result = {"limit": value, "source": source, "cached": False,
+              "harness_version": version, "probe_error": probe.get("error"),
+              "detected_at": _iso()}
+    if basis is not None:
+        result["basis"] = basis
+    return result
 
 
 def get_concurrency(cfg, **kwargs):
@@ -764,7 +786,10 @@ def per_vendor_limits(cfg=None, detectors=None):
     ``mimo_concurrency.read_mimo_limit``, Muse uses
     ``muse_worker.read_muse_limit``, and Codex uses
     ``codex_worker.read_codex_limit``.  A vendor whose detector fails or
-    reports no positive limit falls back to :data:`FALLBACK_CONCURRENCY`.
+    reports no positive limit falls back to the computed host capacity
+    (:func:`crewforeman_mcp.capacity.fallback_concurrency`); the constant
+    :data:`FALLBACK_CONCURRENCY` (8) is only the last resort when capacity
+    computation itself fails.
     """
     if detectors is None:
         detectors = {
@@ -773,6 +798,7 @@ def per_vendor_limits(cfg=None, detectors=None):
             VENDOR_MUSE: _muse_limit,
             VENDOR_CODEX: _codex_limit,
         }
+    fallback = _fallback_concurrency(cfg)
     limits = {}
     for vendor in sorted(detectors):
         try:
@@ -783,7 +809,7 @@ def per_vendor_limits(cfg=None, detectors=None):
             value = int(value)
         except (TypeError, ValueError):
             value = None
-        limits[vendor] = value if value and value > 0 else FALLBACK_CONCURRENCY
+        limits[vendor] = value if value and value > 0 else fallback
     return limits
 
 
@@ -797,6 +823,7 @@ class VendorSlots(object):
     """
 
     def __init__(self, limits=None, cfg=None, detectors=None):
+        self._fallback = _fallback_concurrency(cfg)
         if limits:
             self.limits = {normalise_vendor(k) or str(k): int(v)
                            for k, v in limits.items()}
@@ -809,7 +836,8 @@ class VendorSlots(object):
         key = normalise_vendor(vendor)
         if not key:
             return 0
-        return int(self.limits.get(key, FALLBACK_CONCURRENCY))
+        return int(self.limits.get(
+            key, getattr(self, "_fallback", FALLBACK_CONCURRENCY)))
 
     def running(self, vendor=None):
         """Running count for one vendor, or the whole per-vendor map."""

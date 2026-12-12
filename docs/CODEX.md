@@ -31,6 +31,17 @@ never selects Codex (same contract as the other reviewer providers,
 
 `reviewer_model` is passed as `-m <model>` to the CLI.
 
+## Models
+
+Discovery reads the bounded `$CODEX_HOME/models_cache.json` file
+(`~/.codex` by default) and uses `models[].slug` only where supported and
+visible. No subprocess runs for discovery and no `codex models list`
+command is assumed. The file is re-read automatically when it changes
+(mtime/size signature), so a refreshed cache is picked up without a
+restart; a missing or unreadable file serves no stale ids. In that case
+the catalog is the static known models only. Limitation: the cache is
+written by `codex` itself; CrewForeman never writes it.
+
 ## Command and sandbox guarantee
 
 The connector runs (workspace path shown as a placeholder):
@@ -88,7 +99,8 @@ executions), `turn.completed` (carries `usage`). The exact header is
 
 `turn.completed` usage carries `input_tokens`, `cached_input_tokens`,
 `cache_write_input_tokens`, `output_tokens` and `reasoning_output_tokens`;
-the connector records all of them per vendor and model. Dollar cost for Codex
+the connector records all of them per vendor and model (cached tokens are
+recorded, never re-priced). Dollar cost for Codex
 is subscription-based: the record carries the literal string
 `"subscription"` as its cost with cost source `subscription` (a
 subscription reviewer has no per-token price row, so no fake price is

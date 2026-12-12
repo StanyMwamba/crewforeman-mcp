@@ -464,21 +464,52 @@ def keep_awake():
         pass
 
 
-def _worker_env(cfg):
+def _worker_env(cfg, tool=None):
     """Environment for a detached worker: only the keys it can use.
 
-    The parent server may hold unrelated credentials (GitHub tokens, cloud
-    keys); a worker only needs the DeepSeek key and the env vars named by the
-    configured providers. The base URL is operator config, not a secret.
+    Keyless by default: CLI builders use native auth. Explicit env auth
+    is preserved: only api_key_env/apiKeyEnv names from entries
+    explicitly configured in cfg["providers"] are kept, and those keys
+    are resolved from the credentials file by the worker (via the
+    CREWFOREMAN_CREDENTIALS_FILE pointer set below), never hardcoded
+    here. The implicit builtin deepseek/DEEPSEEK_API_KEY provider that
+    providers.load_providers always adds is not forwarded, so with no
+    explicit providers keep is empty and DEEPSEEK_API_KEY is scrubbed
+    for ordinary (e.g. harness_deepseek) jobs.
+
+    Legacy explicit auth is restored optionally for the direct-API
+    tools only: when ``tool`` is ask_deepseek/consult_deepseek and the
+    parent env explicitly has DEEPSEEK_API_KEY, it is passed through to
+    the detached worker.  When absent, nothing is added and the worker
+    relies on the CREWFOREMAN_CREDENTIALS_FILE pointer set below.
+    ``tool`` is optional so existing ``_worker_env(cfg)`` callers and
+    test doubles keep working unchanged.
+    Non-dsh jobs get no DeepSeek fallback key. The base URL is operator
+    config, not a secret.
     """
-    keep = ["DEEPSEEK_API_KEY"]
+    keep = []
     try:
-        for item in providers.load_providers(cfg):
-            name = item.get("api_key_env")
-            if name:
-                keep.append(name)
+        listed = cfg.get("providers")
     except Exception:
-        pass
+        try:
+            listed = getattr(cfg, "providers", None)
+        except Exception:
+            listed = None
+    if isinstance(listed, (list, tuple)):
+        for entry in listed:
+            if isinstance(entry, dict):
+                for key in ("api_key_env", "apiKeyEnv"):
+                    name = entry.get(key)
+                    if isinstance(name, str):
+                        name = name.strip()
+                        if name and name not in keep:
+                            keep.append(name)
+    # Direct-API tools only: pass an explicitly present parent key through.
+    # Absent key -> keep stays without DEEPSEEK_API_KEY and the worker falls
+    # back to the credentials-file pointer set below.
+    if str(tool or "").strip() in ("ask_deepseek", "consult_deepseek"):
+        if "DEEPSEEK_API_KEY" in os.environ and "DEEPSEEK_API_KEY" not in keep:
+            keep.append("DEEPSEEK_API_KEY")
     # The state-root aliases are path configuration, not secrets: keep them
     # in the scrubbed env so a child can never lose the parent's state root
     # to a scrubber rule change.
@@ -1727,7 +1758,8 @@ def _resume_work_identity(cfg, source_run_id):
     return str(work_id), attempt_no
 
 
-def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
+def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None,
+                  tool=None):
     """Popen the detached ``--job`` worker; shared by immediate and queued starts."""
     log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     log_handle = os.fdopen(log_fd, "ab")
@@ -1744,10 +1776,16 @@ def _spawn_worker(spec, status, log_path, cfg, entry=None, python=None):
             worker_cmd = [python or sys.executable, "-m", "crewforeman_mcp",
                           "--job", str(spec)]
             worker_cwd = str(Path(cfg.jobs_dir))
+        try:
+            worker_env = _worker_env(cfg, tool=tool)
+        except TypeError:
+            # Test doubles / old callers may stub _worker_env(cfg) with a
+            # single-argument callable; fall back to the legacy call.
+            worker_env = _worker_env(cfg)
         child = subprocess.Popen(
             worker_cmd,
             stdin=subprocess.DEVNULL, stdout=log_handle, stderr=log_handle,
-            cwd=worker_cwd, env=_worker_env(cfg),
+            cwd=worker_cwd, env=worker_env,
             **platforms.popen_kwargs(),
         )
     finally:
@@ -1872,7 +1910,7 @@ def _dispatch_admitted(record, cfg):
     entry = data.get("worker_entry") or None
     python = data.get("worker_python") or None
     child = _spawn_worker(spec_path, status, jobs_dir / (run_id + ".log"), cfg,
-                          entry=entry, python=python)
+                          entry=entry, python=python, tool=data.get("tool"))
     try:
         if record.get("fencing_token") is not None:
             _admission_store_for(cfg).heartbeat(
@@ -2485,7 +2523,8 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
                 or _cancel_intent_present(record_status)):
             return None
         child = _spawn_worker(record_spec, record_status, record_log, cfg,
-                              record_entry, record_python)
+                              record_entry, record_python,
+                              tool=record_data.get("tool") or tool)
         if record_run_id == run_id:
             spawned_child["child"] = child
         try:

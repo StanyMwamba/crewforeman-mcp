@@ -32,7 +32,7 @@ class ServerProtocolTests(unittest.TestCase):
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"}, cfg=self.cfg())
         self.assertEqual(response["result"]["serverInfo"]["name"],
                          "crewforeman-mcp")
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
         instructions = response["result"]["instructions"]
         self.assertIn("checkpoints every phase", instructions)
         self.assertIn("ok_below_gate", instructions)
@@ -68,15 +68,14 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertIn("EXPERIMENTAL", tools["swarm_deepseek"]["description"])
         self.assertIn("separate fresh worker reviewer", tools["harness_deepseek"]["description"].lower())
         description = tools["harness_deepseek"]["description"]
-        self.assertIn("0 agents for a simple question", description)
-        self.assertIn("4 for code", description)
-        self.assertIn("never above `default_subagents` (16)", description)
+        self.assertIn("fills the first wave", description)
+        self.assertIn("Caller counts cannot override", description)
+        self.assertNotIn("(16)", description)
+        self.assertNotIn("(32)", description)
         self.assertNotIn("16+", description)
         self.assertNotIn("soft-capped at 32", description)
         schema = tools["harness_deepseek"]["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("0 for simple", schema)
-        self.assertIn("6/8/12", schema)
-        self.assertIn("Explicit values are kept exactly", schema)
+        self.assertIn("Only the operator", schema)
         self.assertNotIn("16+", schema)
         self.assertNotIn("soft-capped at 32", schema)
 

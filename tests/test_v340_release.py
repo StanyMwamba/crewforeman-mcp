@@ -29,12 +29,12 @@ class ReleaseMetadataTests(unittest.TestCase):
         })
 
     def test_version_is_current_everywhere(self):
-        self.assertEqual(__version__, "4.0.0")
-        self.assertEqual(config.SERVER_VERSION, "4.0.0")
+        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(config.SERVER_VERSION, "4.1.0")
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"},
                                    cfg=self.cfg())
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.0.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         self.assertIn("progress", instructions)
@@ -56,7 +56,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("render probe", description)
         self.assertIn("one safe retry", description)
         schema = harness_tool["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("strong smaller history bucket", schema)
+        self.assertIn("Omit for automatic sizing", schema)
         self.assertNotIn("rounded up", schema)
         self.assertNotIn("16+", description)
 
@@ -86,8 +86,8 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_config_example_has_the_new_keys(self):
         data = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-        self.assertEqual(data["default_subagents"], 16)
-        self.assertEqual(data["subagent_soft_cap"], 32)
+        self.assertEqual(data["default_subagents"], "auto")
+        self.assertEqual(data["subagent_soft_cap"], "auto")
         self.assertTrue(data["child_progress"])
         self.assertTrue(data["render_probe"])
         self.assertTrue(data["transient_retry"])

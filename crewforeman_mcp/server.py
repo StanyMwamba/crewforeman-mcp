@@ -123,11 +123,9 @@ TOOLS = [
             "Run a task through a CrewForeman worker (MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) in headless mode. Unlike ask/swarm (text only), worker "
             "agents can use tools: read and write files in the workspace folder, run bash and code, search "
             "the web, and start worker subagents in parallel (workflow). Use for tasks that need to build, "
-            "run or check something. When `subagents` is omitted the connector classifies the task and "
-            "starts small: 0 agents for a simple question, 4 for code, and 6/8/12 for creative or research "
-            "work by size, never above `default_subagents` (16) or `subagent_soft_cap` (32), with waves "
-            "capped at the detected Harness concurrency, then escalates only after a low review score. "
-            "Explicit counts are kept exactly. The quality loop (default on for real work) uses pipelined, "
+            "run or check something. Automatic sizing fills the first wave up to available host and worker "
+            "limits. Caller counts cannot override the operator's sizing policy. "
+            "The quality loop (default on for real work) uses pipelined, "
             "learning waves with sub-leader summaries, then the connector starts a SEPARATE fresh worker "
             "reviewer (new session, same workspace, read-only policy) that scores the deliverables 0-10, "
             "lists blocking defects with evidence and returns a report the connector writes to REVIEW.md. "
@@ -148,13 +146,8 @@ TOOLS = [
                 "Absolute folder the agents work in (default ~/DeepSeek-MCP/harness-workspace). "
                 "Put input files there; outputs are written there.")},
             "subagents": {"type": "integer", "description": (
-                "Worker subagents (dsh: workflow tool; mimo: actor/task; muse: delegation). Omit to choose automatically: 0 for simple "
-                "questions, 4 for code, 6/8/12 for creative or research work by size, never above "
-                "default_subagents (16) or subagent_soft_cap (32); each wave is capped at the detected "
-                "concurrency. A strong smaller history bucket can match its count; upward nudges are at "
-                "most 2 and need two comparable runs. A low review score may escalate the revision. "
-                "Use 0 for one agent. Explicit values are kept exactly up to the configurable hard "
-                "maximum max_explicit_subagents (default 32).")},
+                "Worker subagents (dsh, mimo, muse, codex). Omit for automatic sizing. Only the operator can enable manual counts "
+                "or advisory suggestions. See --capacity for host estimates.")},
             "builder_model": {"type": "string", "description": (
                 "Builder model id for this job (for example "
                 "'xiaomi/mimo-v2.6-pro' with builder_provider 'mimo' for "
@@ -168,7 +161,7 @@ TOOLS = [
                 "then dsh_provider.")},
             "workers": {"type": "array", "items": {"type": "object"},
                         "description": (
-                "Optional mixed-team split: e.g. [{'provider': 'mimo', "
+                "Automatic sizing ignores per-worker counts. Optional mixed-team split: e.g. [{'provider': 'mimo', "
                 "'agents': 8}, {'provider': 'deepseek', 'agents': 8}]. Each "
                 "entry runs simultaneously in its own worker (MiMo Code "
                 "`mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) on "
@@ -220,10 +213,10 @@ TOOLS = [
                                          "(default 10.0; 10.0 requires all five "
                                          "connector conditions).")},
             "crosscheck_crews": {"type": "integer", "minimum": 2, "maximum": 8,
-                                 "description": "Builder/checker crews (default 2)."},
+                                 "description": "Manual sizing only. Builder/checker crews (default 2)."},
             "crosscheck_crew_size": {"type": "integer", "minimum": 1, "maximum": 16,
                                      "description": (
-                                         "Agents per crew when `subagents` is omitted "
+                                         "Manual sizing only. Agents per crew when `subagents` is omitted "
                                          "(default 4). An explicit `subagents` value is "
                                          "split evenly instead.")},
             "crosscheck_max_rounds": {"type": "integer", "minimum": 1, "maximum": 10,
@@ -2294,6 +2287,9 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             return _err(-32602, "arguments must be an object")
+        if name in ("crewforeman", "harness_deepseek"):
+            from . import team_sizing
+            args = team_sizing.prepare(args, cfg)
         if isinstance(params.get("task"), dict):
             return _task_augmented_call(name, args, params, cfg, context)
         token = _progress_token(params)
@@ -2420,10 +2416,174 @@ def serve(tool_mode="all", cfg=None):
         thread.join()
 
 
+def _price_cfg_map(cfg, name):
+    try:
+        getter = getattr(cfg, "get", None)
+        value = getter(name, None) if callable(getter) else getattr(cfg, name, None)
+    except Exception:
+        value = None
+    return value if isinstance(value, dict) else {}
+
+
+def _bare_price_id(text):
+    text = str(text or "")
+    return text.split("/", 1)[1] if "/" in text else text
+
+
+def _valid_display_rate(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _display_rate_row(entry):
+    """(input, cache_read, output) USD/1M for a valid row, else None.
+
+    A missing cache rate falls back to the input rate (the canonical
+    worker/spend normalisation); missing/invalid input or output rates
+    make the row invalid so lookup falls through to the next source.
+    """
+    if not isinstance(entry, dict):
+        return None
+    inp = _valid_display_rate(entry.get("input", entry.get("miss")))
+    out = _valid_display_rate(entry.get("output", entry.get("out")))
+    if inp is None or out is None:
+        return None
+    cache_raw = entry.get("cache_read", entry.get("cache_hit", entry.get("hit")))
+    cache = inp if cache_raw is None else _valid_display_rate(cache_raw)
+    if cache is None:
+        return None
+    return (inp, cache, out)
+
+
+def _exact_display_row(table, model):
+    """Valid display row for an exact (full or bare-id) key match only."""
+    if not isinstance(table, dict):
+        return None
+    name = str(model or "")
+    bare = _bare_price_id(name)
+    for key, entry in table.items():
+        key_text = str(key or "")
+        if key_text == name or (bare and _bare_price_id(key_text) == bare):
+            row = _display_rate_row(entry)
+            if row is not None:
+                return row
+    return None
+
+
+def _price_provider_family(provider):
+    text = str(provider or "").strip().lower()
+    if text in ("muse", "meta"):
+        return "muse"
+    if text in ("mimo", "xiaomi"):
+        return "mimo"
+    if text == "codex":
+        return "codex"
+    if text == "openai":
+        return "openai"
+    if text in ("dsh", "deepseek", "deepseek-official") or text.startswith("deepseek"):
+        return "deepseek"
+    return text
+
+
+def _builtin_display_row(family, model):
+    table = {}
+    try:
+        if family == "muse":
+            from . import muse_worker
+            table = getattr(muse_worker, "_FALLBACK_MUSE_PRICES", None) or {}
+        elif family == "mimo":
+            from . import mimo_worker
+            merged = dict(getattr(mimo_worker, "_FALLBACK_MIMO_PRICES", None) or {})
+            merged.update(getattr(api, "MIMO_PRICES", None) or {})
+            table = merged
+        elif family == "deepseek" or not family:
+            table = getattr(api, "HARNESS_PRICES", None) or {}
+        elif family == "openai":
+            table = {}
+        else:
+            table = getattr(api, "HARNESS_PRICES", None) or {}
+    except Exception:
+        table = {}
+    return _exact_display_row(table, model)
+
+
+def _price_line(cfg, provider, model, catalog, catalog_state):
+    family = _price_provider_family(provider)
+    # 1. Operator overrides: provider-specific table, then the generic
+    # model_prices, then reviewer_prices. Exact keys only.
+    specific = {"muse": "muse_prices", "mimo": "mimo_prices",
+                "codex": "codex_prices"}.get(family)
+    operator_tables = []
+    if specific:
+        operator_tables.append(_price_cfg_map(cfg, specific))
+    operator_tables.append(_price_cfg_map(cfg, "model_prices"))
+    operator_tables.append(_price_cfg_map(cfg, "reviewer_prices"))
+    for table in operator_tables:
+        row = _exact_display_row(table, model)
+        if row is not None:
+            return (model, "operator", "none",
+                    "input=%.6g cache_read=%.6g output=%.6g" % row)
+    # 2. Codex executions are subscription-billed, never openai API rates.
+    if family == "codex":
+        return (model, "subscription", "none", "subscription")
+    # 3. Fresh exact catalog row (provider mapping lives in price_catalog:
+    # muse->meta, mimo->xiaomi, dsh/deepseek-official->deepseek,
+    # openai->openai). Never prefix-matched.
+    if catalog is not None and family in ("muse", "mimo", "deepseek", "openai"):
+        bare = _bare_price_id(model)
+        for candidate in dict.fromkeys((model, bare)):
+            if not candidate:
+                continue
+            try:
+                raw = catalog.lookup(family, candidate)
+            except Exception:
+                raw = None
+            row = _display_rate_row(raw) if isinstance(raw, dict) else None
+            if row is not None:
+                return (model, "catalog", "fresh",
+                        "input=%.6g cache_read=%.6g output=%.6g" % row)
+    # 4. Builtin pinned tables, exact row only.
+    row = _builtin_display_row(family, model)
+    if row is not None:
+        freshness = "stale" if catalog_state == "stale" else "none"
+        return (model, "builtin", freshness,
+                "input=%.6g cache_read=%.6g output=%.6g" % row)
+    freshness = "stale" if catalog_state == "stale" else "none"
+    return (model, "unknown", freshness, "unknown")
+
+
+def _list_price_lines(cfg, provider):
+    from . import model_policy
+    models = model_policy.visible_catalog(cfg, provider)
+    catalog = None
+    catalog_state = "missing"
+    try:
+        from . import price_catalog
+        catalog = price_catalog.load_catalog(cfg)
+        catalog_state = str(getattr(catalog, "state", "missing") or "missing")
+    except Exception:
+        catalog = None
+        catalog_state = "missing"
+    lines = []
+    for model in models:
+        name, source, freshness, detail = _price_line(
+            cfg, provider, model, catalog, catalog_state)
+        lines.append("%s\t%s\t%s\t%s" % (name, source, freshness, detail))
+    return lines
+
+
 def _parse_argv(argv):
     mode, config_path, job_spec = "all", None, None
     maintenance = False
     show_version = False
+    show_capacity = False
+    list_models_provider = None
+    list_prices_provider = None
     index = 0
     while index < len(argv):
         arg = argv[index]
@@ -2454,26 +2614,99 @@ def _parse_argv(argv):
         elif arg.startswith("--config="):
             config_path = arg.split("=", 1)[1]
             index += 1
+        elif arg == "--list-models":
+            if index + 1 >= len(argv) or not argv[index + 1]:
+                raise RuntimeError("--list-models requires a provider")
+            list_models_provider = argv[index + 1]
+            index += 2
+        elif arg.startswith("--list-models="):
+            list_models_provider = arg.split("=", 1)[1]
+            if not list_models_provider:
+                raise RuntimeError("--list-models requires a provider")
+            index += 1
+        elif arg == "--list-prices":
+            if index + 1 >= len(argv) or not argv[index + 1]:
+                raise RuntimeError("--list-prices requires a provider")
+            list_prices_provider = argv[index + 1]
+            index += 2
+        elif arg.startswith("--list-prices="):
+            list_prices_provider = arg.split("=", 1)[1]
+            if not list_prices_provider:
+                raise RuntimeError("--list-prices requires a provider")
+            index += 1
+        elif arg == "--capacity":
+            show_capacity = True
+            index += 1
+        elif arg.startswith("--capacity="):
+            if arg.split("=", 1)[1]:
+                raise RuntimeError("--capacity takes no value")
+            show_capacity = True
+            index += 1
         elif arg in ("-h", "--help"):
             print("usage: crewforeman-mcp [--tools all|mac] [--config PATH] "
-                  "[--job SPEC] [--maintenance] [--version]")
+                  "[--job SPEC] [--maintenance] [--version] [--capacity] "
+                  "[--list-models PROVIDER] [--list-prices PROVIDER]")
             raise SystemExit(0)
         else:
             raise RuntimeError("Unknown argument: %s" % arg)
     if mode not in ("all", "mac"):
         raise RuntimeError("--tools must be 'all' or 'mac'")
-    return mode, config_path, job_spec, maintenance, show_version
+    return (mode, config_path, job_spec, maintenance, show_version,
+            show_capacity, list_models_provider, list_prices_provider)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
-        mode, config_path, job_spec, maintenance, show_version = _parse_argv(argv)
+        (mode, config_path, job_spec, maintenance, show_version,
+         show_capacity, list_models_provider,
+         list_prices_provider) = _parse_argv(argv)
     except RuntimeError as exc:
-        print("deepseek-mcp: %s" % exc, file=sys.stderr)
+        print("deepseek-mcp: %s" % api.redact_secrets(str(exc)),
+              file=sys.stderr)
         return 2
     if show_version:
         print("crewforeman-mcp %s" % SERVER_VERSION)
+        return 0
+    if show_capacity:
+        try:
+            from . import capacity
+            if config_path is not None and not Path(
+                    str(config_path)).expanduser().is_file():
+                raise RuntimeError("config file not found: %s" % config_path)
+            cfg = load_config(config_path=config_path)
+            # JSON with sorted keys; capacity_report omits resources so
+            # cfg-based detection applies, and it performs no probes.
+            from . import team_sizing
+            report = capacity.capacity_report(cfg)
+            report["first_wave"] = team_sizing.snapshot(cfg)
+            report["team_sizing_policy"] = cfg.get("team_sizing_policy", "automatic")
+            print(json.dumps(report, sort_keys=True))
+        except Exception as exc:
+            print("deepseek-mcp: %s" % api.redact_secrets(str(exc)),
+                  file=sys.stderr)
+            return 2
+        return 0
+    if list_models_provider:
+        try:
+            from . import model_policy
+            cfg = load_config(config_path=config_path)
+            for model in model_policy.visible_catalog(cfg, list_models_provider):
+                print(model)
+        except Exception as exc:
+            print("deepseek-mcp: %s" % api.redact_secrets(str(exc)),
+                  file=sys.stderr)
+            return 2
+        return 0
+    if list_prices_provider:
+        try:
+            cfg = load_config(config_path=config_path)
+            for line in _list_price_lines(cfg, list_prices_provider):
+                print(line)
+        except Exception as exc:
+            print("deepseek-mcp: %s" % api.redact_secrets(str(exc)),
+                  file=sys.stderr)
+            return 2
         return 0
     if maintenance:
         try:
