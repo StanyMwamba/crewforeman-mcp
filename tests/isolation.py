@@ -15,10 +15,17 @@ can use it without pytest.  Three callers share it:
 Each test gets one fresh ``case-*`` directory under
 ``tests.workspace_temp_root()`` (normally ``<workspace>/.dsh-tmp-tests``).
 State, runs, jobs, sessions, skills, pid file and all temp paths point inside
-it; ``HOME``/``USERPROFILE``/``XDG_*`` are deliberately untouched so
-``api._HOME_PATH_RE``'s ``/Users/<name>`` -> ``~`` rewrite keeps round-tripping
-in resume/trace tests (redirecting HOME makes those paths re-expand under the
-fake home and breaks 9 tests).
+it; ``HOME``/``USERPROFILE``/``XDG_CONFIG_HOME``/``XDG_DATA_HOME``/
+``XDG_STATE_HOME`` are deliberately untouched so ``api._HOME_PATH_RE``'s
+``/Users/<name>`` -> ``~`` rewrite keeps round-tripping in resume/trace tests
+(redirecting HOME makes those paths re-expand under the fake home and breaks
+9 tests).  ``XDG_CACHE_HOME`` is the one exception: it is redirected to an
+empty ``case/xdg-cache`` because ambient model/price caches under the real
+``~/.cache`` must never mask explicit test fixtures.  ``CREWFOREMAN_OFFLINE=1``
+is set for the case so no test can reach the network through the price-catalog
+or model-discovery refresh paths, and the ambient
+``CREWFOREMAN_PRICE_CATALOG_PATH`` is cleared (it is read directly in
+``price_catalog`` and via the ``config`` env mapping).
 
 The per-key aliases (``DEEPSEEK_MCP_LOG_DIR``, ``DEEPSEEK_MCP_JOBS_DIR``,
 ``DEEPSEEK_MCP_PID_FILE``, ``DEEPSEEK_DSH_SESSIONS_DIR``) outrank the derived
@@ -51,8 +58,10 @@ _MISSING = object()
 
 # Snapshot of the identity variables at import time; the isolation layer must
 # never change them (PROJECT_MAP section 6: redirecting HOME breaks 9 tests).
+# XDG_CACHE_HOME is deliberately absent: it is redirected per case (see
+# DIR_ENV_VARS) so the unchanged-identity snapshot below stays valid.
 _HOME_VARS = ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-              "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
+              "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
 HOME_AT_IMPORT = {name: os.environ.get(name) for name in _HOME_VARS}
 
 # Every env var the isolation layer redirects.  Directory-valued entries are
@@ -66,6 +75,7 @@ DIR_ENV_VARS = (
     "DEEPSEEK_SKILLS_DIR",
     "DSH_WORKSPACE",
     "DEEPSEEK_WORKSPACE",
+    "XDG_CACHE_HOME",
     "TMPDIR",
     "TMP",
     "TEMP",
@@ -83,6 +93,10 @@ CLEARED_ENV_VARS = (
     "DEEPSEEK_MCP_JOBS_DIR",
     "DEEPSEEK_MCP_PID_FILE",
     "DEEPSEEK_DSH_SESSIONS_DIR",
+    # Read directly in price_catalog and via the config env mapping
+    # (CREWFOREMAN_PRICE_CATALOG_PATH -> price_catalog_path); an ambient
+    # value would mask explicit fake catalog fixtures with the operator's.
+    "CREWFOREMAN_PRICE_CATALOG_PATH",
 )
 
 # Ambient git identity vars are cleared for the same reason: an operator (or
@@ -104,8 +118,11 @@ GIT_IDENTITY_ENV_VARS = (
 CASE_ENV_VAR = "DSH_TEST_CASE_DIR"
 
 ISOLATED_ENV_VARS = DIR_ENV_VARS + FILE_ENV_VARS + CONFIG_ENV_VARS
+# CREWFOREMAN_OFFLINE is set (not cleared) by case_env, so it is tracked
+# separately to guarantee the ambient value is restored on case exit.
 TRACKED_ENV_VARS = (ISOLATED_ENV_VARS + CLEARED_ENV_VARS
-                    + GIT_IDENTITY_ENV_VARS + (CASE_ENV_VAR,))
+                    + GIT_IDENTITY_ENV_VARS + (CASE_ENV_VAR,
+                                               "CREWFOREMAN_OFFLINE"))
 
 
 def case_env(case):
@@ -125,6 +142,14 @@ def case_env(case):
         "TMP": str(case / "tmp"),
         "TEMP": str(case / "tmp"),
         "PYTHONPYCACHEPREFIX": str(case / "pycache"),
+        # Empty per-case cache: ambient ~/.cache (e.g. mimocode model
+        # caches) must never mask explicit test fixtures.  Created by
+        # isolated_case's DIR_ENV_VARS loop like every other case dir.
+        "XDG_CACHE_HOME": str(case / "xdg-cache"),
+        # Hermetic/offline: price-catalog and model-discovery refresh
+        # paths check CREWFOREMAN_OFFLINE and refuse network access.
+        # Refresh tests with fake openers clear this explicitly.
+        "CREWFOREMAN_OFFLINE": "1",
         # Tests must never read the operator's real provider keys.  The case
         # path does not exist, so the resolver falls back to the explicit
         # temp file each test configures.

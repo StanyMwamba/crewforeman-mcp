@@ -9,7 +9,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crewforeman_mcp import concurrency
+from crewforeman_mcp import capacity, concurrency, resources
+
+# Pinned hardware (v430 SMALL/LARGE pattern).  Seam for every
+# inferred default below: concurrency._fallback_concurrency ->
+# capacity.fallback_concurrency -> capacity._resolve_resources ->
+# resources.detect_resources() (patched in setUp).  10 CPUs - 2
+# reserved = 8 (RAM bound 84 at 64 GiB does not bind); 18 CPUs
+# derives 16.  Basis is "inferred" in both cases on any host.
+PINNED_RESOURCES = {"effective_cpus": 10, "total_ram_bytes": 64 << 30}
+PINNED_FALLBACK = 8
+PINNED_16_RESOURCES = {"effective_cpus": 18, "total_ram_bytes": 64 << 30}
 from crewforeman_mcp.config import load_config
 from tests.fakes import write_fake_script
 
@@ -116,6 +126,11 @@ class DetectionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.cfg = _pinned_cfg(self.root)
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def detect(self, docs=None, version="1.0", **kwargs):
         docs = {"limit": 8, "subagent_limit": 8, "engine_limit": 9,
@@ -188,8 +203,25 @@ class DetectionTests(unittest.TestCase):
                 mock.patch.object(concurrency, "probe_concurrency",
                                   return_value={"limit": None, "error": "no key"}):
             fallback = concurrency.detect(self.cfg)
-        self.assertEqual(fallback["limit"], concurrency._fallback_concurrency(self.cfg))
+        self.assertEqual(fallback["limit"], PINNED_FALLBACK)
         self.assertEqual(fallback["source"], "inferred_capacity")
+        self.assertEqual(fallback.get("basis"), "inferred")
+        # Seam check: pinned CPUs/RAM derive 8 through production code.
+        self.assertEqual(concurrency._fallback_concurrency(self.cfg), PINNED_FALLBACK)
+
+    def test_pinned_large_host_fallback_is_16(self):
+        # Different-host simulation: 18 effective CPUs derives 16
+        # through the same production derivation, basis "inferred".
+        with mock.patch.object(
+                resources, "detect_resources",
+                return_value=dict(PINNED_16_RESOURCES)):
+            self.assertEqual(concurrency._fallback_concurrency(self.cfg), 16)
+            eff = capacity.effective_capacity(self.cfg)
+            self.assertEqual(eff["concurrency"], 16)
+            self.assertEqual(eff["basis"], "inferred")
+            self.assertEqual(eff["sources"]["concurrency"], "inferred")
+        # Back under the setUp pin the same seam yields 8 again.
+        self.assertEqual(concurrency._fallback_concurrency(self.cfg), PINNED_FALLBACK)
 
     def test_agent_limit_note_invalidates_and_redetects(self):
         self.detect()
@@ -246,6 +278,11 @@ class ProbeProcessTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def run_detect(self, lines, **detect_kwargs):
         dsh = _fake_dsh(self.root, lines)
@@ -318,8 +355,9 @@ class ProbeProcessTests(unittest.TestCase):
         # next detect() re-probes instead of serving the stale fallback.
         bad_stream = ['{"type": "final", "text": "no numbers here"}']
         first, cfg = self.run_detect(bad_stream)
-        self.assertEqual(first["limit"], concurrency._fallback_concurrency(cfg))
+        self.assertEqual(first["limit"], PINNED_FALLBACK)
         self.assertEqual(first["source"], "inferred_capacity")
+        self.assertEqual(first.get("basis"), "inferred")
         self.assertTrue(first.get("probe_error"))
         # Nothing authoritative was written: at most a non-authoritative
         # record carrying the probe error.
@@ -346,8 +384,9 @@ class ProbeProcessTests(unittest.TestCase):
         # Even without an injectable runner, a failed probe returns the soft
         # fallback for this call and leaves no authoritative cache behind.
         first, cfg = self.run_detect(['{"type": "error", "error": "boom"}'])
-        self.assertEqual(first["limit"], concurrency._fallback_concurrency(cfg))
+        self.assertEqual(first["limit"], PINNED_FALLBACK)
         self.assertEqual(first["source"], "inferred_capacity")
+        self.assertEqual(first.get("basis"), "inferred")
         self.assertTrue(first.get("probe_error"))
         cached = concurrency.read_cache(cfg)
         self.assertTrue(

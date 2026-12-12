@@ -13,12 +13,29 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from crewforeman_mcp import capacity, mimo_concurrency
+from crewforeman_mcp import capacity, mimo_concurrency, resources
 
 
-def _expected_default():
-    return capacity.fallback_concurrency({})
+# Pinned hardware (v430 SMALL/LARGE pattern): 10 effective CPUs -
+# 2 reserved = 8; the RAM bound (84 at 64 GiB) does not bind.  The
+# production derivation (capacity.fallback_concurrency via
+# resources.detect_resources) therefore yields 8 with basis
+# "inferred" on any host; setUp patches the same seam for the
+# module under test (mimo_concurrency._computed_limit).
+PINNED_RESOURCES = {"effective_cpus": 10, "total_ram_bytes": 64 << 30}
+PINNED_DEFAULT = 8
+
+
+def _pinned_derivation_check():
+    with mock.patch.object(resources, "detect_resources",
+                           return_value=dict(PINNED_RESOURCES)):
+        value = capacity.fallback_concurrency({})
+    if value != PINNED_DEFAULT:
+        raise AssertionError(
+            "pinned hardware must derive %r, got %r" % (PINNED_DEFAULT, value))
+    return value
 
 
 class _AttrCfg(object):
@@ -56,6 +73,13 @@ class ReadMimoLimitTests(unittest.TestCase):
             self.root / "guarded" / "mimocode.jsonc")
         self.addCleanup(
             setattr, mimo_concurrency, "GLOBAL_CONFIG_PATH", self._old_global)
+        # Seam: mimo_concurrency._computed_limit ->
+        # capacity.fallback_concurrency -> resources.detect_resources().
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def read(self, cfg=None):
         return mimo_concurrency.read_mimo_limit(
@@ -68,14 +92,14 @@ class ReadMimoLimitTests(unittest.TestCase):
         _write_limit(self.global_cfg, 8)
         _write_limit(self.project_cfg, 12)
         result = self.read()
-        self.assertEqual(result["limit"], min(12, _expected_default()))
+        self.assertEqual(result["limit"], min(12, PINNED_DEFAULT))
         self.assertEqual(result["source"], "project_config")
 
     def test_project_and_global_max_wins_regardless_of_order(self):
         _write_limit(self.global_cfg, 12)
         _write_limit(self.project_cfg, 8)
         result = self.read()
-        self.assertEqual(result["limit"], min(12, _expected_default()))
+        self.assertEqual(result["limit"], min(12, PINNED_DEFAULT))
         self.assertEqual(result["source"], "global_config")
 
     def test_only_global_uses_that_value(self):
@@ -92,14 +116,31 @@ class ReadMimoLimitTests(unittest.TestCase):
 
     def test_no_configs_uses_builtin_default(self):
         result = self.read()
-        self.assertEqual(result["limit"], _expected_default())
+        self.assertEqual(result["limit"], PINNED_DEFAULT)
         self.assertEqual(result["source"], "inferred_capacity")
-        self.assertEqual(result["values_seen"]["default"], _expected_default())
+        self.assertEqual(result["values_seen"]["default"], PINNED_DEFAULT)
+        self.assertEqual(result["values_seen"]["inferred_capacity"], PINNED_DEFAULT)
+        self.assertEqual(
+            capacity.effective_capacity({}, PINNED_RESOURCES)["basis"],
+            "inferred")
 
     def test_default_limit_formula(self):
+        # Pure functions of the cpu argument: not host-dependent.
         self.assertEqual(mimo_concurrency.DEFAULT_LIMIT(4), 8)
         self.assertEqual(mimo_concurrency.DEFAULT_LIMIT(32), 16)
-        self.assertEqual(mimo_concurrency.default_limit(), _expected_default())
+        self.assertEqual(mimo_concurrency.default_limit(), PINNED_DEFAULT)
+        self.assertEqual(_pinned_derivation_check(), PINNED_DEFAULT)
+        # Different-host simulation: 18 effective CPUs derives 16
+        # through the same production derivation.
+        with mock.patch.object(
+                resources, "detect_resources",
+                return_value={"effective_cpus": 18,
+                              "total_ram_bytes": 64 << 30}):
+            self.assertEqual(mimo_concurrency.default_limit(), 16)
+            self.assertEqual(
+                capacity.effective_capacity(
+                    {}, {"effective_cpus": 18,
+                         "total_ram_bytes": 64 << 30})["basis"], "inferred")
 
     def test_configured_limit_below_default_is_respected(self):
         # The built-in default is a fallback, not a floor: an explicit
@@ -110,6 +151,17 @@ class ReadMimoLimitTests(unittest.TestCase):
         self.assertEqual(result["source"], "global_config")
 
     # -------------------------------------------------------------- cfg override
+
+    def test_explicit_limit_above_pinned_capacity_only_tightens(self):
+        # Explicit provider/cfg limits only tighten (min) the pinned
+        # computed capacity 8; they never loosen it.
+        _write_limit(self.global_cfg, 999)
+        result = self.read()
+        self.assertEqual(result["limit"], PINNED_DEFAULT)
+        self.assertEqual(result["source"], "global_config")
+        result = self.read({"mimo_max_concurrent_agents": 999})
+        self.assertEqual(result["limit"], PINNED_DEFAULT)
+        self.assertEqual(result["source"], "config")
 
     def test_cfg_override_wins(self):
         _write_limit(self.global_cfg, 8)
@@ -138,7 +190,7 @@ class ReadMimoLimitTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 _write_limit(self.global_cfg, raw)
                 result = self.read()
-                self.assertEqual(result["limit"], _expected_default())
+                self.assertEqual(result["limit"], PINNED_DEFAULT)
                 self.assertEqual(result["source"], "inferred_capacity")
 
     # --------------------------------------------------------------------- JSONC
@@ -159,7 +211,7 @@ class ReadMimoLimitTests(unittest.TestCase):
 }
 """)
         result = self.read()
-        self.assertEqual(result["limit"], min(10, _expected_default()))
+        self.assertEqual(result["limit"], min(10, PINNED_DEFAULT))
         self.assertEqual(result["source"], "project_config")
 
     def test_plain_json_and_bom_parse(self):
@@ -171,7 +223,7 @@ class ReadMimoLimitTests(unittest.TestCase):
     def test_unparseable_file_is_absent(self):
         _write_jsonc(self.global_cfg, "{not json")
         result = self.read()
-        self.assertEqual(result["limit"], _expected_default())
+        self.assertEqual(result["limit"], PINNED_DEFAULT)
         self.assertEqual(result["source"], "inferred_capacity")
 
     # ------------------------------------------------------- zero / values_seen
@@ -179,7 +231,7 @@ class ReadMimoLimitTests(unittest.TestCase):
     def test_zero_treated_as_absent_and_noted(self):
         _write_limit(self.project_cfg, 0)
         result = self.read()
-        self.assertEqual(result["limit"], _expected_default())
+        self.assertEqual(result["limit"], PINNED_DEFAULT)
         self.assertEqual(result["source"], "inferred_capacity")
         self.assertEqual(result["values_seen"].get("project_config"), 0)
 
@@ -199,7 +251,7 @@ class ReadMimoLimitTests(unittest.TestCase):
         self.assertEqual(seen["global_config"], 8)
         self.assertEqual(seen["project_config"], 12)
         self.assertEqual(seen["config"], 0)
-        self.assertEqual(seen["default"], _expected_default())
+        self.assertEqual(seen["default"], PINNED_DEFAULT)
 
     # -------------------------------------------------------- read-only guarantee
 
@@ -246,7 +298,7 @@ class ReadMimoLimitTests(unittest.TestCase):
             project_dir=str(self.project_dir),
             global_path=str(self.global_cfg))
         self.assertIsInstance(value, int)
-        self.assertEqual(value, min(12, _expected_default()))
+        self.assertEqual(value, min(12, PINNED_DEFAULT))
 
 
 class NoteLimitErrorTests(unittest.TestCase):
@@ -263,6 +315,13 @@ class NoteLimitErrorTests(unittest.TestCase):
             self.root / "guarded" / "mimocode.jsonc")
         self.addCleanup(
             setattr, mimo_concurrency, "GLOBAL_CONFIG_PATH", self._old_global)
+        # Seam: mimo_concurrency._computed_limit ->
+        # capacity.fallback_concurrency -> resources.detect_resources().
+        _patcher = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(PINNED_RESOURCES))
+        _patcher.start()
+        self.addCleanup(_patcher.stop)
 
     def note(self, cfg, source="limit_error"):
         return mimo_concurrency.note_limit_error(
@@ -296,8 +355,8 @@ class NoteLimitErrorTests(unittest.TestCase):
         _write_limit(self.global_cfg, 10)
         cfg = {"state_dir": str(self.state_dir)}
         result = self.note(cfg)
-        self.assertEqual(result["previous"], min(10, _expected_default()))
-        self.assertEqual(result["suggested_limit"], max(1, result["previous"] // 2))
+        self.assertEqual(result["previous"], 8)  # min(10, pinned capacity 8)
+        self.assertEqual(result["suggested_limit"], 4)  # backoff: max(1, 8 // 2)
 
     def test_custom_source_recorded(self):
         cfg = {"state_dir": str(self.state_dir),

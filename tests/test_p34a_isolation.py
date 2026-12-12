@@ -44,6 +44,8 @@ class PerTestIsolationTests(unittest.TestCase):
         self.assertEqual(os.environ["DSH_STATE_DIR"],
                          os.environ["DEEPSEEK_MCP_STATE_DIR"])
         self.assertEqual(Path(os.environ["TMPDIR"]).name, "tmp")
+        self.assertEqual(os.environ.get("CREWFOREMAN_OFFLINE"), "1")
+        self.assertNotIn("CREWFOREMAN_PRICE_CATALOG_PATH", os.environ)
         config = Path(os.environ["DEEPSEEK_MCP_CONFIG"])
         self.assertTrue(config.is_file())
         self.assertTrue(str(config).startswith(str(case) + os.sep))
@@ -53,6 +55,14 @@ class PerTestIsolationTests(unittest.TestCase):
         for name, expected in isolation.HOME_AT_IMPORT.items():
             self.assertEqual(os.environ.get(name), expected,
                              "%s must not be redirected per test" % name)
+        # XDG_CACHE_HOME is the deliberate exception: redirected to an
+        # empty dir inside the case so ambient ~/.cache model/price
+        # caches cannot mask explicit fixtures.
+        self.assertNotIn("XDG_CACHE_HOME", isolation.HOME_AT_IMPORT)
+        cache_home = Path(os.environ["XDG_CACHE_HOME"])
+        self.assertEqual(cache_home, case / "xdg-cache")
+        self.assertTrue(cache_home.is_dir())
+        self.assertTrue(str(cache_home).startswith(str(case) + os.sep))
         # windows-2025 exposes USERPROFILE; HOME is not guaranteed there.
         home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
         self.assertIsNotNone(home)

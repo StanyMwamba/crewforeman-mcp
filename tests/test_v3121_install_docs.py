@@ -66,7 +66,7 @@ JOB_OVERRIDE_NAMES = (
 
 CLIENT_LAUNCH_TERMS = (
     "/path/to/crewforeman-mcp",
-    "DEEPSEEK_API_KEY",
+    "Keyless by default",
     "Harness",
 )
 
@@ -413,8 +413,8 @@ class InstallDocsContractTest(unittest.TestCase):
                 )
         if problems:
             self._fail(
-                "each client section has a launch command, an env key and "
-                "the Harness-omit note",
+                "each client section has a launch command, the keyless by "
+                "default note and the Harness-omit note",
                 problems,
             )
 

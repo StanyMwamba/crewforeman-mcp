@@ -242,6 +242,77 @@ def _cpu_count_fallback():
 
 def _macos_ram_bytes():
     # type: () -> Optional[int]
+    # Prefer ctypes sysctlbyname("hw.memsize") to avoid spawning a
+    # subprocess (which inflates Popen counts in dedupe tests).
+    # Fall back to the old subprocess path only if ctypes fails.
+    try:
+        import ctypes
+
+        libc = None
+        for _libname in (None, "libc.dylib"):
+            try:
+                libc = ctypes.CDLL(_libname)
+                break
+            except Exception:
+                libc = None
+        if libc is not None:
+            func = getattr(libc, "sysctlbyname", None)
+            if func is not None:
+                func.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_size_t),
+                    ctypes.c_void_p,
+                    ctypes.c_size_t,
+                ]
+                func.restype = ctypes.c_int
+                # Two-call pattern: size query, then fetch into buffer.
+                size = ctypes.c_size_t(0)
+                rc = func(
+                    b"hw.memsize", None, ctypes.byref(size), None, 0
+                )
+                if rc == 0 and size.value > 0:
+                    buf = (ctypes.c_size_t * 1)()
+                    if size.value >= ctypes.sizeof(ctypes.c_size_t):
+                        buf = (ctypes.c_size_t * (size.value // ctypes.sizeof(ctypes.c_size_t)))()
+                    else:
+                        raw = ctypes.create_string_buffer(size.value)
+                        rc2 = func(
+                            b"hw.memsize",
+                            raw,
+                            ctypes.byref(size),
+                            None,
+                            0,
+                        )
+                        if rc2 == 0:
+                            value = int.from_bytes(
+                                raw.raw[: ctypes.sizeof(ctypes.c_size_t)],
+                                "little" if sys.byteorder == "little" else "big",
+                            )
+                            if value > 0:
+                                return value
+                        # fall through to fallback on failure below
+                        raise _CtypesRamFallback()
+                    size2 = ctypes.c_size_t(
+                        ctypes.sizeof(buf)
+                    )
+                    rc2 = func(
+                        b"hw.memsize",
+                        buf,
+                        ctypes.byref(size2),
+                        None,
+                        0,
+                    )
+                    if rc2 == 0:
+                        value = int(buf[0])
+                        if value > 0:
+                            return value
+                # ctypes path failed or invalid; fall through to subprocess
+                raise _CtypesRamFallback()
+    except _CtypesRamFallback:
+        pass
+    except Exception:
+        pass
     try:
         result = subprocess.run(
             ["sysctl", "-n", "hw.memsize"],
@@ -258,6 +329,10 @@ def _macos_ram_bytes():
         return value if value > 0 else None
     except Exception:
         return None
+
+
+class _CtypesRamFallback(Exception):
+    pass
 
 
 def _windows_ram_bytes():

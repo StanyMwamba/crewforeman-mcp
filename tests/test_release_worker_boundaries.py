@@ -16,12 +16,10 @@ class WorkerBoundaries(unittest.TestCase):
                   ("MUSE_API_KEY", "MIMO_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "DATABASE_URL")}
         with patch.dict(os.environ, sample, clear=True):
             self.assertNotIn("OPENAI_API_KEY", worker_env.child_env("codex"))
-            for provider, key in (("muse", "MUSE_API_KEY"), ("mimo", "MIMO_API_KEY")):
+            for provider, key in (("muse", "MUSE_API_KEY"), ("mimo", "MIMO_API_KEY"),
+                                  ("dsh", "DEEPSEEK_API_KEY")):
                 self.assertEqual(worker_env.child_env(provider), {key: sample[key]})
                 self.assertNotIn(sample[key], api.redact_secrets(sample[key]))
-            # dsh is keyless by default: no provider key is forwarded,
-            # native saved auth is resolved explicitly by the harness.
-            self.assertEqual(worker_env.child_env("dsh"), {})
 
     def test_dsh_worker_gets_only_selected_provider_key(self):
         values = {"DEEPSEEK_API_KEY": "fixture-default", "DATABASE_URL": "fixture-app",

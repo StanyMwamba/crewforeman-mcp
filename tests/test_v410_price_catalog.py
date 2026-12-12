@@ -235,6 +235,20 @@ class RefreshTests(CatalogBase):
     def _cache_file(self):
         return os.path.join(self.tmp, "state", "price-catalog", "models.json")
 
+    # Production _refresh_allowed blocks refresh under offline/CI/pytest
+    # gates.  These tests use fake openers only, so scrub the gates for
+    # the duration of the test (restored via patch.dict, as in
+    # CatalogBase.setUp) instead of weakening the production gates.
+    _GATE_ENV_VARS = ("CREWFOREMAN_OFFLINE", "CI", "PYTEST_CURRENT_TEST",
+                      "CRE_OFFLINE")
+
+    def _clear_refresh_gates(self):
+        patch = mock.patch.dict(os.environ, {}, clear=False)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for key in self._GATE_ENV_VARS:
+            os.environ.pop(key, None)
+
     def test_explicitly_off_opener_not_called(self):
         # Auto-refresh is on by default for real use (unset = None); this
         # pins the explicit opt-out: cfg False (and env off) never fetches.
@@ -252,6 +266,7 @@ class RefreshTests(CatalogBase):
         self.assertFalse(os.path.exists(self._cache_file()))
 
     def test_enabled_valid_payload_atomic_private_cache(self):
+        self._clear_refresh_gates()
         os.environ["CREWFOREMAN_PRICE_CATALOG_REFRESH"] = "1"
         seen = []
 
@@ -275,33 +290,53 @@ class RefreshTests(CatalogBase):
         self.assertEqual(later.lookup("mimo", "mimo-v2.6-pro")["input"], 9.0)
 
     def test_redirect_and_raising_openers_write_nothing(self):
+        self._clear_refresh_gates()
         os.environ["CREWFOREMAN_PRICE_CATALOG_REFRESH"] = "1"
+        calls = []
 
         def status_opener(request, timeout=None):
+            calls.append(request)
             return _FakeResponse(b"redirect", status=302)
 
         cat = price_catalog.load_catalog(
             cfg=self._state_cfg(), opener=status_opener)
+        # Opener must genuinely be reached (not blocked vacuously by
+        # the offline/test gates cleared above).
+        self.assertEqual(len(calls), 1)
         self.assertEqual(cat.state, "missing")
         self.assertFalse(os.path.exists(self._cache_file()))
 
+        # Production throttles refresh to one attempt per 300s per
+        # destination; reset it so the raising opener is genuinely reached.
+        price_catalog.reset_cache()
+        stamp = os.path.join(
+            self.tmp, "state", "price-catalog", "refresh.attempt")
+        if os.path.exists(stamp):
+            os.unlink(stamp)
+
         def raising_opener(request, timeout=None):
+            calls.append(request)
             raise RuntimeError("redirect rejected")
 
         cat = price_catalog.load_catalog(
             cfg=self._state_cfg(), opener=raising_opener)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(cat.state, "missing")
         self.assertFalse(os.path.exists(self._cache_file()))
 
     def test_oversize_payload_rejected(self):
+        self._clear_refresh_gates()
         os.environ["CREWFOREMAN_PRICE_CATALOG_REFRESH"] = "1"
+        calls = []
         body = (b'{"deepseek":{"models":{}},"pad":"'
                 + b"a" * (5 * 1024 * 1024 + 1024) + b'"}')
 
         def opener(request, timeout=None):
+            calls.append(request)
             return io.BytesIO(body)
 
         cat = price_catalog.load_catalog(cfg=self._state_cfg(), opener=opener)
+        self.assertEqual(len(calls), 1)
         self.assertFalse(os.path.exists(self._cache_file()))
         self.assertIsNone(cat.lookup("deepseek", "deepseek-flash"))
 
