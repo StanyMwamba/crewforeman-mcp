@@ -11,10 +11,13 @@ missing, or disabled catalogs serve no rows. Network refresh is gated by
 _refresh_allowed: the legacy CREWFOREMAN_PRICE_CATALOG_REFRESH env var forces
 it on (1/true/yes/on) or off (0/false/no/off); otherwise the
 price_catalog_auto_refresh config (unset defaults on outside offline/CI/test
-environments and without an explicit catalog path) decides. Refresh fetches
+environments and without an explicit catalog path) decides. Refresh is
+attempted only when the crewforeman private cache is missing or older than
+min(ttl, 24h), even if the MiMo local cache is fresh. Refresh fetches
 the fixed https://models.dev/api.json URL without credentials and without
 following redirects, validates the payload, then atomically writes it to the
-crewforeman private cache. Attempts are throttled to one per 300 seconds per
+crewforeman private cache. Network and local bodies are bounded to 16MiB.
+Attempts are throttled to one per 300 seconds per
 destination. All public entry points never raise.
 """
 
@@ -34,8 +37,10 @@ from typing import Any, Callable, Dict, Optional
 __all__ = ["PriceCatalog", "load_catalog", "catalog_row"]
 
 _CATALOG_URL = "https://models.dev/api.json"
-_MAX_LOCAL_BYTES = 16 * 1024 * 1024
-_MAX_REFRESH_BYTES = 5 * 1024 * 1024
+_MAX_BYTES = 16 * 1024 * 1024
+_MAX_LOCAL_BYTES = _MAX_BYTES
+_MAX_REFRESH_BYTES = _MAX_BYTES
+_REFRESH_INTERVAL_SECONDS = 24 * 3600
 _REFRESH_TIMEOUT = 5
 _DEFAULT_TTL_SECONDS = 2592000
 _REFRESH_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -295,16 +300,21 @@ def _read_response(response) -> bytes:
 
 
 def _read_body(resp) -> bytes:
-    limit = _MAX_REFRESH_BYTES + 1
-    try:
-        data = resp.read(limit)
-    except TypeError:
-        data = resp.read()
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    if not isinstance(data, (bytes, bytearray)):
-        raise ValueError("response body is not bytes")
-    return bytes(data)
+    limit = _MAX_BYTES
+    chunks = []
+    total = 0
+    while total <= limit:
+        size = min(1024 * 1024, limit + 1 - total)
+        chunk = resp.read(size)
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        if not isinstance(chunk, (bytes, bytearray)):
+            raise ValueError("response body is not bytes")
+        if not chunk:
+            break
+        chunks.append(bytes(chunk))
+        total += len(chunk)
+    return b"".join(chunks)[: limit + 1]
 
 
 def _refresh_enabled() -> bool:
@@ -413,7 +423,7 @@ def _attempt_refresh(cfg: Any, opener: Optional[Callable[..., Any]]) -> bool:
         if not dest:
             return False
         body = _read_response(_call_opener(opener, _CATALOG_URL))
-        if len(body) > _MAX_REFRESH_BYTES:
+        if len(body) > _MAX_BYTES:
             return False
         data = json.loads(body, parse_constant=_reject_constant)
         if not _payload_has_provider_models(data):
@@ -486,6 +496,27 @@ def _maybe_attempt_refresh(cfg: Any, opener: Optional[Callable[..., Any]]) -> No
         _attempt_refresh(cfg, opener)
     except Exception:
         pass
+
+
+def _private_cache_needs_refresh(private_path, ttl: float, now: Any) -> bool:
+    try:
+        if not private_path:
+            return False
+        try:
+            mtime = os.path.getmtime(private_path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            try:
+                if not os.path.exists(private_path):
+                    return True
+            except Exception:
+                return False
+            return False
+        interval = min(float(ttl), float(_REFRESH_INTERVAL_SECONDS))
+        return _now_seconds(now) - mtime > interval
+    except Exception:
+        return False
 
 
 def _needs_refresh(candidate_paths, ttl: float, now: Any) -> bool:
@@ -632,16 +663,16 @@ def load_catalog(cfg=None, now=None, opener=None):
             if cache:
                 candidates.append((cache, "models-dev-cache"))
             candidates.append((_mimocode_cache_path(), "models-dev-local"))
-        # Refresh before reading candidates. Legacy env forcing attempts
-        # (still gated by _refresh_allowed: tests/CI/offline and explicit
-        # paths never refresh); cfg/unset-allowed refresh only when no
-        # candidate exists or the newest candidate is older than the TTL.
-        # Both paths are throttled to one attempt per 300s per destination.
+        # Refresh before reading candidates, uniformly for legacy env-force
+        # and auto refresh (both still gated by _refresh_allowed: tests/CI/
+        # offline and explicit paths never refresh, and env-on overrides
+        # cfg auto_refresh=False). Attempt only when the crewforeman
+        # private cache is missing or older than min(ttl, 24h), even if the
+        # MiMo local cache is fresh. Throttled to one attempt per 300s.
         try:
-            if _refresh_enabled() and _refresh_allowed(cfg):
-                _maybe_attempt_refresh(cfg, opener)
-            elif _refresh_allowed(cfg) and _crewforeman_cache_path(cfg):
-                if _needs_refresh([path for path, _origin in candidates], ttl, now):
+            if _refresh_allowed(cfg):
+                private_path = _crewforeman_cache_path(cfg)
+                if private_path and _private_cache_needs_refresh(private_path, ttl, now):
                     _maybe_attempt_refresh(cfg, opener)
         except Exception:
             pass

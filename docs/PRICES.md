@@ -2,7 +2,8 @@
 
 CrewForeman prices models from operator config, a local models.dev-shaped
 catalog, and built-in pinned tables, in that order. The catalog code is
-Python 3.9+ standard library only. A missing or stale catalog refreshes
+Python 3.9+ standard library only. A missing CrewForeman private cache,
+or one older than min(price_catalog_ttl_seconds, 24h), refreshes
 automatically on builder use (see Freshness below); when no refresh is
 allowed, no price file means built-in tables, then unknown.
 
@@ -24,7 +25,7 @@ with the `CREWFOREMAN_` prefix in the environment):
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `price_catalog_path` | `""` (auto-discover) | Explicit catalog file |
-| `price_catalog_ttl_seconds` | `2592000` (30 days) | Maximum catalog age by file mtime |
+| `price_catalog_ttl_seconds` | `2592000` (30 days) | Serving validity: maximum catalog age by file mtime for serving rows (default 30 days); also caps the refresh interval when shorter, and the refresh interval itself is capped at 24h |
 | `price_catalog_enabled` | `true` | Set false to serve no catalog rows |
 | `price_catalog_auto_refresh` | unset (on, outside offline/CI/test gates) | Set false to stop automatic refresh on builder use |
 
@@ -50,8 +51,10 @@ non-boolean number >= 0. `reasoning` is optional, but when present and
 non-null it must pass the same validation. A row that is partial or has a
 negative, non-finite, or non-numeric rate is rejected. A corrupt file,
 top level that is not an object, `NaN`/`Infinity` JSON constants, or a
-local file over 16 MiB makes the whole catalog unusable. Rejected and
-stale rows are never guessed at or partially repaired.
+local file over 16 MiB makes the whole catalog unusable. The same
+16 MiB limit applies to network and local files, with bounded reads;
+bodies over the limit are rejected. Rejected and stale rows are never
+guessed at or partially repaired.
 
 ## Vendor mapping and exact matching
 
@@ -101,17 +104,27 @@ The parsed catalog is cached in memory by (path, mtime, size): an
 unchanged local file is not re-parsed, and a changed file reloads
 immediately on next use.
 
-Refresh runs automatically on real builder use when the catalog is
-missing or stale, under the offline/CI/test gates (`CREWFOREMAN_OFFLINE`,
-CI, tests) - never in tests, CI, or offline runs. Opt-outs:
-`price_catalog_auto_refresh=false`, the offline environment, or an
-explicit `price_catalog_path` (a pinned file never refreshes). The legacy
-environment variable `CREWFOREMAN_PRICE_CATALOG_REFRESH` still forces it
-on (`1`, `true`, `yes`, `on`) or off (`off` and the other off values).
-Attempts are throttled to one per 300s (plus the TTL above). A refresh
+Automatic refresh runs on real builder use, when allowed, if the
+CrewForeman private cache is missing or older than
+min(price_catalog_ttl_seconds, 24h) - even if the MiMo local cache is
+newer or fresher (it may lack new models), because this check keys off
+the private cache only. It never runs under the offline/CI/test gates
+(`CREWFOREMAN_OFFLINE`, CI, tests) - never in tests, CI, or offline
+runs. Opt-outs: `price_catalog_auto_refresh=false`, the offline
+environment, or an explicit `price_catalog_path` (a pinned file never
+refreshes). The legacy environment variable
+`CREWFOREMAN_PRICE_CATALOG_REFRESH` still forces it on (`1`, `true`,
+`yes`, `on`) or off (`off` and the other off values); env-on enables
+automatic refresh subject to the same private-cache freshness check
+and throttle, so it does not force a download when the private cache
+is fresh. Attempts are throttled to one per 300s per destination,
+including failures. Serving validity is unchanged: rows are served
+while age <= TTL (30d default), so a failed or throttled refresh still
+falls back to a private or MiMo file that is fresh under TTL. A refresh
 fetches the fixed URL `https://models.dev/api.json` with no credentials
-or secrets, accepts no redirects, times out after 5 seconds, and rejects
-bodies over 5 MiB. A valid payload is written atomically to the private
+or secrets, accepts no redirects, times out after 5 seconds, and
+rejects bodies over 16 MiB - the same limit as local files, with
+bounded reads. A valid payload is written atomically to the private
 cache above (directory `0700`, file `0600`). A failed refresh leaves the
 existing files alone, and stale, corrupt, or missing catalogs stay
 unknown rates - never invented. A priced model is not thereby enabled
@@ -147,9 +160,10 @@ make visible; those allowlists are unchanged by the price catalog.
   tables, then unknown. Unknown never blocks an uncapped job; it fails
   closed only under a user-configured cap. An unchanged local file is
   served from the in-memory parse cache; a changed file reloads.
-- Refresh is automatic on builder use when missing or stale, subject to
-  the offline/CI/test gates and `price_catalog_auto_refresh=false`; see
-  above.
+- Refresh is automatic on builder use when the CrewForeman private
+  cache is missing or older than min(price_catalog_ttl_seconds, 24h),
+  subject to the offline/CI/test gates and
+  `price_catalog_auto_refresh=false`; see above.
 
 ## Tests
 

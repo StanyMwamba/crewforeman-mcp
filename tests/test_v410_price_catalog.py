@@ -219,11 +219,16 @@ class _FakeResponse:
     def __init__(self, body=b"", status=200):
         self._body = body
         self.status = status
+        self._offset = 0
 
     def read(self, size=-1):
         if size is None or size < 0:
-            return self._body
-        return self._body[:size]
+            chunk = self._body[self._offset:]
+            self._offset = len(self._body)
+            return chunk
+        chunk = self._body[self._offset:self._offset + size]
+        self._offset += len(chunk)
+        return chunk
 
 
 class RefreshTests(CatalogBase):
@@ -324,12 +329,47 @@ class RefreshTests(CatalogBase):
         self.assertEqual(cat.state, "missing")
         self.assertFalse(os.path.exists(self._cache_file()))
 
+    def _ember_payload(self):
+        payload = base_payload()
+        payload["meta"]["models"]["muse-ember-1.1"] = {"cost": {
+            "input": 0.07, "cache_read": 0.002, "output": 0.35}}
+        return payload
+
+    def _padded_body(self, payload, target_len):
+        padded = dict(payload)
+        padded["pad"] = ""
+        empty_body = json.dumps(padded).encode("utf-8")
+        pad_len = target_len - len(empty_body)
+        self.assertGreaterEqual(pad_len, 0)
+        padded["pad"] = "a" * pad_len
+        body = json.dumps(padded).encode("utf-8")
+        self.assertEqual(len(body), target_len)
+        return body
+
+    def _write_private(self, payload, age_seconds):
+        path = self._cache_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload))
+        mtime = time.time() - age_seconds
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def _write_mimo(self, payload):
+        path = os.path.join(os.environ["XDG_CACHE_HOME"],
+                            "mimocode", "models.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload))
+        return path
+
     def test_oversize_payload_rejected(self):
         self._clear_refresh_gates()
-        os.environ["CREWFOREMAN_PRICE_CATALOG_REFRESH"] = "1"
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
         calls = []
-        body = (b'{"deepseek":{"models":{}},"pad":"'
-                + b"a" * (5 * 1024 * 1024 + 1024) + b'"}')
+        body = self._padded_body(self._ember_payload(),
+                                 16 * 1024 * 1024 + 4096)
+        self.assertGreater(len(body), 16 * 1024 * 1024)
 
         def opener(request, timeout=None):
             calls.append(request)
@@ -338,7 +378,120 @@ class RefreshTests(CatalogBase):
         cat = price_catalog.load_catalog(cfg=self._state_cfg(), opener=opener)
         self.assertEqual(len(calls), 1)
         self.assertFalse(os.path.exists(self._cache_file()))
-        self.assertIsNone(cat.lookup("deepseek", "deepseek-flash"))
+        self.assertIsNone(cat.lookup("muse", "muse-ember-1.1"))
+
+    def test_large_valid_payload_refresh_and_worker_lookup(self):
+        self._clear_refresh_gates()
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
+        body = self._padded_body(self._ember_payload(), 7 * 1024 * 1024)
+        self.assertGreater(len(body), 5 * 1024 * 1024)
+        self.assertLess(len(body), 16 * 1024 * 1024)
+        cfg = dict(self._state_cfg(), price_catalog_ttl_seconds=2592000)
+        calls = []
+
+        def opener(request, timeout=None):
+            calls.append(request)
+            return io.BytesIO(body)
+
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        ember = {"input": 0.07, "cache_read": 0.002, "output": 0.35}
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(os.path.exists(self._cache_file()))
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+        self.assertEqual(cat.lookup("meta", "muse-ember-1.1"), ember)
+        ns = types.SimpleNamespace(
+            price_catalog_enabled=True, price_catalog_ttl_seconds=2592000,
+            state_dir=os.path.join(self.tmp, "state"),
+            mimo_prices={}, muse_prices={}, model_prices={})
+        table = muse_worker._price_table(ns)
+        self.assertEqual(table["muse-ember-1.1"]["input"], 0.07)
+        self.assertEqual(table["muse-ember-1.1"]["cache_hit"], 0.002)
+        self.assertEqual(table["muse-ember-1.1"]["output"], 0.35)
+        self.assertEqual(len(calls), 1)
+
+    def test_stale_private_plus_fresh_local_refreshes(self):
+        self._clear_refresh_gates()
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
+        self._write_private(base_payload(), 2 * 86400)
+        self._write_mimo(base_payload())
+        cfg = dict(self._state_cfg(), price_catalog_ttl_seconds=2592000)
+        calls = []
+
+        def opener(request, timeout=None):
+            calls.append(request)
+            return io.BytesIO(json.dumps(self._ember_payload()).encode("utf-8"))
+
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        ember = {"input": 0.07, "cache_read": 0.002, "output": 0.35}
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+        with open(self._cache_file(), encoding="utf-8") as fh:
+            cached = json.load(fh)
+        self.assertEqual(
+            cached["meta"]["models"]["muse-ember-1.1"]["cost"], ember)
+
+    def test_repeated_same_day_calls_avoid_downloads(self):
+        self._clear_refresh_gates()
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
+        cfg = dict(self._state_cfg(), price_catalog_ttl_seconds=2592000)
+        calls = []
+
+        def opener(request, timeout=None):
+            calls.append(request)
+            return io.BytesIO(json.dumps(self._ember_payload()).encode("utf-8"))
+
+        ember = {"input": 0.07, "cache_read": 0.002, "output": 0.35}
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+        price_catalog.reset_cache()
+        stamp = os.path.join(
+            self.tmp, "state", "price-catalog", "refresh.attempt")
+        if os.path.exists(stamp):
+            os.unlink(stamp)
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+
+    def test_shorter_ttl_triggers_refresh(self):
+        self._clear_refresh_gates()
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
+        self._write_private(base_payload(), 7200)
+        cfg = dict(self._state_cfg(), price_catalog_ttl_seconds=3600)
+        calls = []
+
+        def opener(request, timeout=None):
+            calls.append(request)
+            return io.BytesIO(json.dumps(self._ember_payload()).encode("utf-8"))
+
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        ember = {"input": 0.07, "cache_read": 0.002, "output": 0.35}
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.lookup("muse", "muse-ember-1.1"), ember)
+
+    def test_failed_refresh_keeps_30d_validity_and_throttles(self):
+        self._clear_refresh_gates()
+        os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
+        self._write_private(base_payload(), 2 * 86400)
+        cfg = dict(self._state_cfg(), price_catalog_ttl_seconds=2592000)
+        calls = []
+
+        def opener(request, timeout=None):
+            calls.append(request)
+            raise RuntimeError("refresh failed")
+
+        deep = {"input": 0.14, "cache_read": 0.014, "output": 0.28}
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.state, "fresh")
+        self.assertEqual(cat.lookup("deepseek", "deepseek-flash"), deep)
+        cat = price_catalog.load_catalog(cfg=cfg, opener=opener)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cat.state, "fresh")
+        self.assertEqual(cat.lookup("deepseek", "deepseek-flash"), deep)
 
 
 class PrecedenceTests(CatalogBase):
