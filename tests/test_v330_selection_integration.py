@@ -94,6 +94,26 @@ class SelectionIntegrationTests(unittest.TestCase):
         return [line for line in self.task_log.read_text(encoding="utf-8").splitlines()
                 if line]
 
+    def test_mcp_fills_first_wave_even_for_one_requested_agent(self):
+        from crewforeman_mcp import server, team_sizing
+        for name in ("crewforeman", "harness_deepseek"):
+            with mock.patch.dict(server.HANDLERS, {name: lambda a, c: a}):
+                result = server.dispatch("tools/call", {
+                    "name": name, "arguments": {
+                        "prompt": "Build one file", "subagents": 1,
+                        "team_sizing_policy": "manual", "_team_sizing": None,
+                        "quality": False, "workspace": str(self.workspace)}},
+                    cfg=self.cfg())
+            args = result["result"]["structuredContent"]
+            self.assertNotIn("subagents", args)
+            with mock.patch.object(team_sizing, "available_memory", return_value=None), \
+                    mock.patch.object(harness, "_detect_worker_concurrency",
+                                      return_value={"limit": 11, "source": "config"}):
+                _, run, _ = self._run(args)
+            self.assertEqual(run["subagent_waves"], [11])
+            self.assertEqual(run["subagent_source"], "automatic")
+            self.assertEqual(run["team_sizing"]["chosen"], 11)
+
     def test_automatic_choice_is_recorded_in_the_run(self):
         _text, run, _path = self._run({
             "prompt": "Design a print poster with five sections and a QR code",

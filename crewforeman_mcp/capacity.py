@@ -22,10 +22,8 @@ From a resources dict as returned by
   RAM_PER_AGENT_BYTES)`` with a 1 GiB reserve and 768 MiB budgeted per
   concurrent agent (<= 1 GiB usable -> 1; 2 GiB -> 1, 4 GiB -> 4,
   8 GiB -> 9, 16 GiB -> 20, 64 GiB -> 84).
-* ``concurrency`` is the minimum of the known bounds, clamped to
-  ``[1, MAX_CONCURRENCY]``.
-* ``total_capacity = min(MAX_TOTAL_CAPACITY, concurrency *
-  TOTAL_WAVES)`` (4 sequential waves), ``subagent_soft_cap`` and
+* ``concurrency`` is the minimum of the known bounds, with a minimum of one.
+* ``total_capacity = concurrency * TOTAL_WAVES`` (4 sequential waves), ``subagent_soft_cap`` and
   ``max_explicit_subagents`` both equal ``total_capacity``, and
   ``default_subagents = min(total_capacity, max(1, 2 * concurrency))``.
 
@@ -45,9 +43,7 @@ Fallback and ceilings
 ---------------------
 When neither dimension is usable, ``concurrency`` falls back to
 ``FALLBACK_CONCURRENCY`` (2) and ``total_capacity`` to
-``FALLBACK_TOTAL_CAPACITY`` (8).  ``MAX_CONCURRENCY`` (64) and
-``MAX_TOTAL_CAPACITY`` (256) are hard safety ceilings, **not**
-defaults or targets: they only clamp absurd hardware-derived values.
+``FALLBACK_TOTAL_CAPACITY`` (8).
 
 Explicit caps and vendor limits
 -------------------------------
@@ -77,8 +73,6 @@ __all__ = [
     "RAM_RESERVE_BYTES",
     "RAM_PER_AGENT_BYTES",
     "TOTAL_WAVES",
-    "MAX_CONCURRENCY",
-    "MAX_TOTAL_CAPACITY",
     "FALLBACK_CONCURRENCY",
     "FALLBACK_TOTAL_CAPACITY",
     "AUTO_KEYS",
@@ -96,8 +90,6 @@ CPU_RESERVE = 2
 RAM_RESERVE_BYTES = 1 << 30
 RAM_PER_AGENT_BYTES = 768 << 20
 TOTAL_WAVES = 4
-MAX_CONCURRENCY = 64
-MAX_TOTAL_CAPACITY = 256
 FALLBACK_CONCURRENCY = 2
 FALLBACK_TOTAL_CAPACITY = 8
 AUTO_KEYS = ("default_subagents", "subagent_soft_cap", "max_explicit_subagents")
@@ -286,7 +278,7 @@ def derive_capacity(resources):
             )
         else:
             raw = min(bounds)
-            concurrency = max(1, min(MAX_CONCURRENCY, raw))
+            concurrency = max(1, raw)
             basis = "inferred"
             if cpu_bound is not None and ram_bound is not None:
                 reasons.append(
@@ -303,17 +295,8 @@ def derive_capacity(resources):
                     "concurrency {} = ram bound "
                     "[inferred from hardware]".format(concurrency)
                 )
-            if raw > MAX_CONCURRENCY:
-                reasons.append(
-                    "concurrency clamped to ceiling {} "
-                    "(MAX_CONCURRENCY safety bound, not a default)".format(
-                        MAX_CONCURRENCY
-                    )
-                )
 
-        total_capacity = min(MAX_TOTAL_CAPACITY, concurrency * TOTAL_WAVES)
-        if total_capacity < concurrency:
-            total_capacity = concurrency
+        total_capacity = concurrency * TOTAL_WAVES
         default_subagents = min(total_capacity, max(1, concurrency * 2))
         return {
             "concurrency": int(concurrency),

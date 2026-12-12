@@ -8,25 +8,17 @@ The lead is the main builder session. It reads the brief, chooses the parts, rea
 
 ## Team size
 
-`choose_agents` classifies the task as simple, code, creative or research and estimates small, medium or large from the prompt length and the number of deliverables. A simple single-step question gets one agent and no helpers.
+New MCP jobs fill the first wave up to the estimated host and worker limits. CrewForeman checks available RAM on macOS and Linux and shares capacity among active jobs. Mixed teams share one budget. A builder may launch fewer agents than requested. Detected accelerators are reported separately because remote builders run inference elsewhere.
 
-For real work the starting count comes from this table:
-
-| Task type | Small | Medium | Large |
-|---|---:|---:|---:|
-| Code | 4 | 4 | 8 |
-| Creative | 6 | 8 | 12 |
-| Research | 6 | 8 | 12 |
-
-The automatic start is capped by the effective `subagent_soft_cap` and `default_subagents` (both `auto` by default; see [Automatic capacity](#automatic-capacity)). Ordinary history nudges move the start by at most two agents in either direction. A strong historical bucket with a smaller count is matched directly, so that reduction can be larger; a larger count needs two comparable target-clearing runs before the start is raised by at most two. An explicit `subagents` count is kept exactly, including 0, up to the effective `max_explicit_subagents` (`auto` by default). Counts above that are refused before a paid process starts. Run `crewforeman-mcp --capacity` to see the values for this host.
+The operator sets `team_sizing_policy` in server configuration or `CREWFOREMAN_TEAM_SIZING_POLICY` in the environment. The default `automatic` ignores caller counts, including zero and per-worker counts. `advisory` records the suggestion without limiting the first wave. `manual` allows explicit counts within configured limits. Resume keeps the saved plan.
 
 ### Automatic capacity
 
 When a sizing key is `auto`, CrewForeman derives it from the host instead of a fixed number. `crewforeman_mcp/resources.py` detects effective CPUs without logging host identifiers (process affinity where available, the cgroup CPU quota on Linux, otherwise `os.cpu_count()`) and total RAM (`/proc/meminfo` and cgroup limits on Linux, `sysctl` on macOS/BSD, `GlobalMemoryStatusEx` via ctypes on Windows, `os.sysconf` elsewhere); each dimension is labelled measured or fallback. `crewforeman_mcp/capacity.py` then applies one shared heuristic:
 
-- Reserve 2 CPUs (`CPU_RESERVE`) and 1 GiB RAM; budget 768 MiB per concurrent agent (`RAM_PER_AGENT_BYTES`). CPU bound `max(1, cpus - 2)` and RAM bound `max(1, (ram - 1 GiB) // 768 MiB)`; `concurrency` is the smaller known bound, clamped to [1, 64].
-- `total_capacity = min(256, concurrency × 4)` (four waves). Both `subagent_soft_cap` and `max_explicit_subagents` resolve to `total_capacity`; `default_subagents` resolves to `min(total_capacity, 2 × concurrency)`.
-- Small hosts scale down and large hosts scale up: 1 CPU / 2 GiB gives concurrency 1 and total 4; 32 CPUs / 64 GiB gives 30 and 120. If neither CPUs nor RAM can be determined, the fallback is concurrency 2 and total 8. The 64 and 256 bounds are safety ceilings, not targets.
+- Reserve 2 CPUs (`CPU_RESERVE`) and 1 GiB RAM; budget 768 MiB per concurrent agent (`RAM_PER_AGENT_BYTES`). CPU bound `max(1, cpus - 2)` and RAM bound `max(1, (ram - 1 GiB) // 768 MiB)`; `concurrency` is the smaller known bound.
+- `total_capacity = concurrency × 4` (four waves). Both `subagent_soft_cap` and `max_explicit_subagents` resolve to `total_capacity`; `default_subagents` resolves to `min(total_capacity, 2 × concurrency)`.
+- Small hosts scale down and large hosts scale up: 1 CPU / 2 GiB gives concurrency 1 and total 4; 32 CPUs / 64 GiB gives 30 and 120. If neither CPUs nor RAM can be determined, the fallback is concurrency 2 and total 8.
 - Labels stay honest: detected CPUs/RAM are measured or fallback, but the arithmetic is always `inferred` (or `fallback` when unknown), never measured. An explicit config value is labelled `config`; a vendor-supplied limit keeps its own label (config, documented, or probe), and vendor readers with no known real limit fall back to the derived concurrency as `inferred_capacity`.
 - Explicit values only tighten: a positive int in config (or the `DSH_*` env equivalents such as `DSH_MAX_EXPLICIT_SUBAGENTS`) takes `min(derived, explicit)` and can never raise a derived cap. `0` disables automatic sizing for `default_subagents` and `subagent_soft_cap`. A vendor concurrency limit tightens only the per-wave concurrency, not the total.
 - Nothing here spends money to learn the host: detection reads OS counters and local config only, and `crewforeman-mcp --capacity` prints detected resources, resolved caps, sources, and reasons offline with no paid probes. Set a positive int to cap a large host down, or `0` to turn automatic subagents off.

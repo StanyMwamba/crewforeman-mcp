@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+- Fill the first MCP wave from current host and worker capacity. Only
+  operators can opt into manual counts or advisory suggestions.
+
 - Wire automatic host-derived capacity through sizing, authority, quality,
   crosscheck, and harness paths (no fixed 16/32 defaults); add the offline
   `--capacity` CLI printing resolved values. Wire the official-endpoint

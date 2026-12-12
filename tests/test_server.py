@@ -68,18 +68,14 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertIn("EXPERIMENTAL", tools["swarm_deepseek"]["description"])
         self.assertIn("separate fresh worker reviewer", tools["harness_deepseek"]["description"].lower())
         description = tools["harness_deepseek"]["description"]
-        self.assertIn("0 agents for a simple question", description)
-        self.assertIn("4 for code", description)
-        self.assertIn("never above the host-derived `default_subagents`", description)
-        self.assertIn("(both `auto` by default; see `--capacity`)", description)
+        self.assertIn("fills the first wave", description)
+        self.assertIn("Caller counts cannot override", description)
         self.assertNotIn("(16)", description)
         self.assertNotIn("(32)", description)
         self.assertNotIn("16+", description)
         self.assertNotIn("soft-capped at 32", description)
         schema = tools["harness_deepseek"]["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("0 for simple", schema)
-        self.assertIn("6/8/12", schema)
-        self.assertIn("Explicit values are kept exactly", schema)
+        self.assertIn("Only the operator", schema)
         self.assertNotIn("16+", schema)
         self.assertNotIn("soft-capped at 32", schema)
 

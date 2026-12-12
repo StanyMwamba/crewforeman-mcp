@@ -53,13 +53,13 @@ class ReleaseMetadataTests(unittest.TestCase):
             tools = server.dispatch("tools/list", cfg=cfg)["result"]["tools"]
         harness_tool = {tool["name"]: tool for tool in tools}["harness_deepseek"]
         description = harness_tool["description"]
-        self.assertIn("0 agents for a simple question", description)
-        self.assertIn("4 for code", description)
+        self.assertIn("fills the first wave", description)
+        self.assertIn("Caller counts cannot override", description)
         self.assertNotIn("16+", description)
         self.assertNotIn("soft-capped at 32", description)
         schema = harness_tool["inputSchema"]["properties"]["subagents"]["description"]
-        self.assertIn("6/8/12", schema)
-        self.assertIn("Explicit values are kept exactly", schema)
+        self.assertIn("automatic sizing", schema)
+        self.assertIn("Only the operator", schema)
         self.assertNotIn("rounded up", schema)
         max_seconds = harness_tool["inputSchema"]["properties"]["max_seconds"]["description"]
         self.assertIn("480 s", max_seconds)

@@ -123,11 +123,9 @@ TOOLS = [
             "Run a task through a CrewForeman worker (MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) in headless mode. Unlike ask/swarm (text only), worker "
             "agents can use tools: read and write files in the workspace folder, run bash and code, search "
             "the web, and start worker subagents in parallel (workflow). Use for tasks that need to build, "
-            "run or check something. When `subagents` is omitted the connector classifies the task and "
-            "starts small: 0 agents for a simple question, 4 for code, and 6/8/12 for creative or research "
-            "work by size, never above the host-derived `default_subagents`/`subagent_soft_cap` (both `auto` by default; see `--capacity`), with waves "
-            "capped at the detected Harness concurrency, then escalates only after a low review score. "
-            "Explicit counts are kept exactly. The quality loop (default on for real work) uses pipelined, "
+            "run or check something. Automatic sizing fills the first wave up to available host and worker "
+            "limits. Caller counts cannot override the operator's sizing policy. "
+            "The quality loop (default on for real work) uses pipelined, "
             "learning waves with sub-leader summaries, then the connector starts a SEPARATE fresh worker "
             "reviewer (new session, same workspace, read-only policy) that scores the deliverables 0-10, "
             "lists blocking defects with evidence and returns a report the connector writes to REVIEW.md. "
@@ -148,13 +146,8 @@ TOOLS = [
                 "Absolute folder the agents work in (default ~/DeepSeek-MCP/harness-workspace). "
                 "Put input files there; outputs are written there.")},
             "subagents": {"type": "integer", "description": (
-                "Worker subagents (dsh: workflow tool; mimo: actor/task; muse: delegation). Omit to choose automatically: 0 for simple "
-                "questions, 4 for code, 6/8/12 for creative or research work by size, never above "
-                "the host-derived `default_subagents`/`subagent_soft_cap` (`auto` by default; see `--capacity`); each wave is capped at the detected "
-                "concurrency. A strong smaller history bucket can match its count; upward nudges are at "
-                "most 2 and need two comparable runs. A low review score may escalate the revision. "
-                "Use 0 for one agent. Explicit values are kept exactly up to the configurable hard "
-                "maximum max_explicit_subagents (host-derived `auto` by default; see `--capacity`).")},
+                "Omit for automatic sizing. Only the operator can enable manual counts "
+                "or advisory suggestions. See --capacity for host estimates.")},
             "builder_model": {"type": "string", "description": (
                 "Builder model id for this job (for example "
                 "'xiaomi/mimo-v2.6-pro' with builder_provider 'mimo' for "
@@ -168,7 +161,7 @@ TOOLS = [
                 "then dsh_provider.")},
             "workers": {"type": "array", "items": {"type": "object"},
                         "description": (
-                "Optional mixed-team split: e.g. [{'provider': 'mimo', "
+                "Automatic sizing ignores per-worker counts. Optional mixed-team split: e.g. [{'provider': 'mimo', "
                 "'agents': 8}, {'provider': 'deepseek', 'agents': 8}]. Each "
                 "entry runs simultaneously in its own worker (MiMo Code "
                 "`mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) on "
@@ -220,10 +213,10 @@ TOOLS = [
                                          "(default 10.0; 10.0 requires all five "
                                          "connector conditions).")},
             "crosscheck_crews": {"type": "integer", "minimum": 2, "maximum": 8,
-                                 "description": "Builder/checker crews (default 2)."},
+                                 "description": "Manual sizing only. Builder/checker crews (default 2)."},
             "crosscheck_crew_size": {"type": "integer", "minimum": 1, "maximum": 16,
                                      "description": (
-                                         "Agents per crew when `subagents` is omitted "
+                                         "Manual sizing only. Agents per crew when `subagents` is omitted "
                                          "(default 4). An explicit `subagents` value is "
                                          "split evenly instead.")},
             "crosscheck_max_rounds": {"type": "integer", "minimum": 1, "maximum": 10,
@@ -2294,6 +2287,9 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             return _err(-32602, "arguments must be an object")
+        if name in ("crewforeman", "harness_deepseek"):
+            from . import team_sizing
+            args = team_sizing.prepare(args, cfg)
         if isinstance(params.get("task"), dict):
             return _task_augmented_call(name, args, params, cfg, context)
         token = _progress_token(params)
@@ -2681,7 +2677,11 @@ def main(argv=None):
             cfg = load_config(config_path=config_path)
             # JSON with sorted keys; capacity_report omits resources so
             # cfg-based detection applies, and it performs no probes.
-            print(json.dumps(capacity.capacity_report(cfg), sort_keys=True))
+            from . import team_sizing
+            report = capacity.capacity_report(cfg)
+            report["first_wave"] = team_sizing.snapshot(cfg)
+            report["team_sizing_policy"] = cfg.get("team_sizing_policy", "automatic")
+            print(json.dumps(report, sort_keys=True))
         except Exception as exc:
             print("deepseek-mcp: %s" % api.redact_secrets(str(exc)),
                   file=sys.stderr)

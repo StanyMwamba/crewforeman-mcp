@@ -10,6 +10,7 @@
   "state_root": "",
   "daily_alert_usd": 2.0,
   "daily_limit_usd": null,
+  "team_sizing_policy": "automatic",
   "default_subagents": "auto",
   "subagent_soft_cap": "auto",
   "max_explicit_subagents": "auto",

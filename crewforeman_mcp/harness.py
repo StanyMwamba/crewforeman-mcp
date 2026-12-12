@@ -11800,7 +11800,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         # A crosscheck job is one crew session plus focused fix rounds; live
         # scaling would launch an independent second build outside the crew
         # plan. Audit is the one reviewer, so the normal review path must run.
-        args["subagents"] = cc["subagents"]
+        if not args.get("_team_sizing"):
+            args["subagents"] = cc["subagents"]
         args["live_scaling"] = False
         args["independent_review"] = True
         if cc.get("audit_review"):
@@ -12246,6 +12247,41 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                                runs=history_runs,
                                worker=worker_label,
                                limit_source=detected.get("source") or "fallback")
+    if args.get("_team_sizing"):
+        from . import team_sizing
+        plan = dict(args["_team_sizing"], **team_sizing.snapshot(cfg, run))
+        limits = {task_vendor: child_concurrency}
+        for worker in _workers:
+            vendor = worker["vendor"]
+            if vendor not in limits:
+                info = _detect_worker_concurrency(
+                    cfg, builder_target, run=run, workspace=workspace,
+                    vendor_override=vendor, allow_probe=False)
+                limits[vendor] = int(info["limit"])
+        try:
+            team_sizing.allocate(plan, _workers, limits, task_vendor, cc)
+        except ValueError as exc:
+            run.update(status="error", seconds=0, error=str(exc))
+            save_run(run, cfg)
+            _finalize_work(run, cfg)
+            raise RuntimeError(str(exc)) from exc
+        run["team_sizing"] = plan
+        child_concurrency = max(1, plan["concurrency"])
+        args = dict(args, subagents=plan["chosen"])
+        if _workers:
+            run["workers"] = _workers
+            args["workers"] = _workers
+        if cc:
+            cc = crosscheck_mod.normalise_config(args, cfg)
+            run["crosscheck_config"] = {
+                key: value for key, value in cc.items() if key != "crew_sizes"}
+        choice = choose_agents(prompt, args.get("files"), plan["chosen"],
+                               concurrency=child_concurrency, worker=worker_label,
+                               limit_source=detected.get("source"))
+        reason = ("Capacity-based first wave uses %d simultaneous slots "
+                  "from %d available host slots, subject to worker limits."
+                  % (plan["concurrency"], plan["slots"]))
+        choice.update(reason=reason, agent_choice_reason=reason, complexity="automatic")
     run["concurrency"] = child_concurrency
     run["concurrency_source"] = detected.get("source") or "fallback"
     run["concurrency_detected"] = detected

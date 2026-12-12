@@ -157,6 +157,7 @@ DEFAULTS = {
     "admission_heartbeat_seconds": 30.0,
     "admission_lease_seconds": 90.0,
     "wait_seconds": 45.0,
+    "team_sizing_policy": "automatic",
     "default_subagents": "auto",
     "subagent_soft_cap": "auto",
     # Hard ceiling for an explicit ``subagents`` value. ``"auto"`` means the
@@ -600,6 +601,7 @@ ENV_MAP = {
     "DEEPSEEK_LIVE_SCALING_MIN_SECONDS": "live_scaling_min_seconds",
     "DEEPSEEK_MAX_PARALLEL": "max_parallel",
     "DEEPSEEK_WAIT_SECONDS": "wait_seconds",
+    "CREWFOREMAN_TEAM_SIZING_POLICY": "team_sizing_policy",
     "DSH_SUBAGENTS": "default_subagents",
     "DEEPSEEK_DEFAULT_SUBAGENTS": "default_subagents",
     "DSH_SUBAGENT_SOFT_CAP": "subagent_soft_cap",
@@ -1038,6 +1040,11 @@ def _as_bool(value):
 
 
 def _coerce(key, value):
+    if key == "team_sizing_policy":
+        policy = str(value).strip().lower()
+        if policy not in ("automatic", "manual", "advisory"):
+            raise ValueError("team_sizing_policy must be automatic, advisory or manual")
+        return policy
     if key in AUTO_CAP_KEYS:
         _msg = "%s must be a positive integer, 0, or 'auto'" % key
         if value is None:
