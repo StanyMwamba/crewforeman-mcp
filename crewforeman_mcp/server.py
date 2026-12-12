@@ -1712,9 +1712,7 @@ TOOL_IMPL = {
     "consult_deepseek": tool_consult,
     "swarm_deepseek": tool_swarm,
     "crewforeman_list_runs": tool_list,
-    "list_deepseek_runs": tool_list,
     "crewforeman_read_run": tool_read,
-    "read_deepseek_run": tool_read,
     "crewforeman_status": tool_status,
     "crewforeman_cancel": tool_cancel,
     "crewforeman": tool_harness,
@@ -1727,7 +1725,6 @@ TOOL_IMPL = {
     "take_screenshot": tool_screenshot,
     "restart_client_app": tool_restart_client,
     "crewforeman_rate_run": tool_rate,
-    "rate_deepseek_run": tool_rate,
     "list_skills": tool_list_skills,
     "read_skill": tool_read_skill,
     "approve_skill": tool_approve_skill,
@@ -1735,7 +1732,6 @@ TOOL_IMPL = {
     "retire_skill": tool_retire_skill,
     "rollback_skill": tool_rollback_skill,
     "crewforeman_maintenance": tool_maintenance,
-    "deepseek_maintenance": tool_maintenance,
 }
 
 HANDLERS = {
@@ -1750,15 +1746,12 @@ HANDLERS = {
     "take_screenshot": tool_screenshot,
     "restart_client_app": tool_restart_client,
     "crewforeman_list_runs": tool_list,
-    "list_deepseek_runs": tool_list,
     "crewforeman_read_run": tool_read,
-    "read_deepseek_run": tool_read,
     "crewforeman_status": tool_status,
     "crewforeman_cancel": tool_cancel,
     "deepseek_job_status": tool_status,
     "deepseek_job_cancel": tool_cancel,
     "crewforeman_rate_run": tool_rate,
-    "rate_deepseek_run": tool_rate,
     "list_skills": tool_list_skills,
     "read_skill": tool_read_skill,
     "approve_skill": tool_approve_skill,
@@ -1766,20 +1759,13 @@ HANDLERS = {
     "retire_skill": tool_retire_skill,
     "rollback_skill": tool_rollback_skill,
     "crewforeman_maintenance": tool_maintenance,
-    "deepseek_maintenance": tool_maintenance,
 }
 
-# Backward-compatible but hidden names (v3.5.0 clients keep working).
+# Resolve hidden client aliases before checking the tool-mode allowlist.
 LEGACY_TOOL_ALIASES = {
     "keep_mac_awake": "keep_awake",
     "mac_screenshot": "take_screenshot",
     "restart_claude_app": "restart_client_app",
-}
-
-# v4.1.1 renamed public tools: old names stay callable through dispatch
-# normalization but are hidden from tools/list (not in TOOLS). Normalization
-# runs before the mac-mode allowed check, so aliases cannot bypass mac mode.
-HIDDEN_TOOL_ALIASES = {
     "deepseek_maintenance": "crewforeman_maintenance",
     "list_deepseek_runs": "crewforeman_list_runs",
     "read_deepseek_run": "crewforeman_read_run",
@@ -2296,7 +2282,6 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
     if method == "tools/call":
         name = params.get("name")
         name = LEGACY_TOOL_ALIASES.get(name, name)
-        name = HIDDEN_TOOL_ALIASES.get(name, name)
         allowed = {tool["name"] for tool in tools_for_mode(tool_mode)}
         if name not in allowed:
             return _err(-32602, "Unknown tool: %s" % name)

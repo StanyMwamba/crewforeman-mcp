@@ -86,9 +86,10 @@ class V411ToolRenameTests(unittest.TestCase):
         self.assertEqual(
             listing["properties"]["limit"].get("type"), "integer")
         for old_name, new_name in PAIRS.items():
-            self.assertIs(server.HANDLERS[old_name], server.HANDLERS[new_name])
-            self.assertIs(server.TOOL_IMPL[old_name], server.TOOL_IMPL[new_name])
-        self.assertEqual(server.HIDDEN_TOOL_ALIASES, PAIRS)
+            self.assertEqual(server.LEGACY_TOOL_ALIASES[old_name], new_name)
+            self.assertNotIn(old_name, server.HANDLERS)
+            self.assertNotIn(old_name, server.TOOL_IMPL)
+            self.assertIs(server.HANDLERS[new_name], server.TOOL_IMPL[new_name])
 
     def test_mocked_handler_identity_old_and_new(self):
         for old_name, new_name in PAIRS.items():
@@ -182,6 +183,7 @@ class V411ToolRenameTests(unittest.TestCase):
         for name in ("ask_deepseek", "consult_deepseek"):
             self.assertIn(name, tools)
         self.assertEqual(server.LEGACY_TOOL_ALIASES, {
+            **PAIRS,
             "keep_mac_awake": "keep_awake",
             "mac_screenshot": "take_screenshot",
             "restart_claude_app": "restart_client_app",
