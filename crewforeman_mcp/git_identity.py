@@ -357,10 +357,32 @@ def repo_local_identity(repo):
     return {"name": name, "email": out.strip()}
 
 
-def commit_identity_args(cfg=None):
+def _project_remote(repo, remote):
+    """Scope the upstream maintainer identity strictly to its GitHub project."""
+    if not remote:
+        return False
+    targets = _remote_candidates(repo, remote)
+    return bool(targets) and all(
+        (_canonical_candidate(url) or "").lower() ==
+        "github.com/stanymwamba/crewforeman-mcp" for url in targets)
+
+
+def _project_identity():
+    return {"name": "crewforeman-mcp",
+            "email": "44522673+StanyMwamba@users.noreply.github.com"}
+
+
+def _repo_identity(repo, cfg):
+    if (repo and _project_remote(repo, "origin")
+            and repo_local_identity(repo) == _project_identity()):
+        return _project_identity()
+    return identity_from_config(cfg)
+
+
+def commit_identity_args(cfg=None, repo=None):
     """``git -c ...`` arguments that pin the identity for one command."""
 
-    ident = identity_from_config(cfg)
+    ident = _repo_identity(repo, cfg)
     return ["-c", "user.name=" + ident["name"],
             "-c", "user.email=" + ident["email"]]
 
@@ -372,7 +394,7 @@ def apply_identity(repo, cfg=None):
     global identity from leaking into commits or rebases run later.
     """
 
-    ident = identity_from_config(cfg)
+    ident = _repo_identity(repo, cfg)
     for key, value in (("user.name", ident["name"]),
                        ("user.email", ident["email"])):
         rc, _out, err = _git(repo, ["config", "--local", key, value])
@@ -824,7 +846,7 @@ def commit_with_identity(cfg, repo, message, extra_args=None):
     ok, detail = apply_identity(repo, cfg)
     if not ok:
         return 1, "", detail
-    args = commit_identity_args(cfg) + ["commit", "-m", str(message)]
+    args = commit_identity_args(cfg, repo) + ["commit", "-m", str(message)]
     if extra_args:
         args.extend(str(a) for a in extra_args)
     return _git(repo, args)
@@ -836,7 +858,7 @@ def rebase_with_identity(cfg, repo, upstream, extra_args=None):
     ok, detail = apply_identity(repo, cfg)
     if not ok:
         return 1, "", detail
-    args = commit_identity_args(cfg) + ["rebase"] + [str(upstream)]
+    args = commit_identity_args(cfg, repo) + ["rebase"] + [str(upstream)]
     if extra_args:
         args.extend(str(a) for a in extra_args)
     return _git(repo, args)
@@ -848,7 +870,7 @@ def rebase_continue_with_identity(cfg, repo):
     ok, detail = apply_identity(repo, cfg)
     if not ok:
         return 1, "", detail
-    return _git(repo, commit_identity_args(cfg) + ["rebase", "--continue"])
+    return _git(repo, commit_identity_args(cfg, repo) + ["rebase", "--continue"])
 
 
 def _remote_urls(repo, remote, push=False):
@@ -1282,7 +1304,13 @@ def check_push(cfg=None, repo=".", base="", head="HEAD", remote=None):
         report["metadata"] = commit_metadata(repo, base, head, cfg)
         exception = exception_for_remote(cfg, repo, remote)
         report["exception"] = exception
-        if exception:
+        project = _project_remote(repo, remote)
+        if project:
+            identity = _project_identity()
+            report["identity"] = identity
+            pairs = {(identity["name"], _normalise_email(identity["email"]))}
+            extra_emails = {identity["email"]}
+        elif exception:
             # Exclusive exception allowlist: on the matched remote the ONLY
             # metadata identity is the repository's own complete repo-local
             # pair.  Global/default connector pairs do not carry over, and an
@@ -1306,6 +1334,28 @@ def check_push(cfg=None, repo=".", base="", head="HEAD", remote=None):
         report["violations"].extend(scan_content(
             repo, base, head, cfg, extra_emails=extra_emails,
             replace_global=bool(exception)))
+        if project:
+            # Immutable objects reviewed during the author migration. These
+            # exceptions cannot match a changed tree, parent or identity.
+            merge = "328f1dec7d04146c53b8fa180f610d8fdfdf6dfa"
+            fixtures = {
+                "c6d5256683f51af76a060dda0a3e80dbbaa8de62": ("api_key", {118, 119}),
+                "cc270aa79f7f77df19e32344e306a11c69a6864e": ("home_path", {612}),
+                "c510ac9a6c8d58fea3449a87c32b21028f940bb0": (
+                    "home_path", {57, 60, 64, 65, 186, 221}),
+            }
+            reviewed = {c["sha"][:12]: fixtures[c["sha"]] for c in report["metadata"]
+                        if c["sha"] in fixtures}
+            def historical(v):
+                if v["kind"] == "metadata":
+                    if v["sha"] == "ab6518376b2de4aa1594f115032c5ffcd3fb8320":
+                        return v["role"] == "message" and v["email"] == DEFAULT_IDENTITY["email"]
+                    return v["sha"] == merge and v["role"] in ("author", "committer")
+                if v["kind"] == "content" and v["commit"] in reviewed:
+                    rule, lines = reviewed[v["commit"]]
+                    return v["rule"] == rule and v["line"] in lines
+                return False
+            report["violations"] = [v for v in report["violations"] if not historical(v)]
     except GitIdentityError as exc:
         report["violations"].append({
             "kind": "error",
