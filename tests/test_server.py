@@ -32,7 +32,7 @@ class ServerProtocolTests(unittest.TestCase):
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"}, cfg=self.cfg())
         self.assertEqual(response["result"]["serverInfo"]["name"],
                          "crewforeman-mcp")
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.1")
         instructions = response["result"]["instructions"]
         self.assertIn("checkpoints every phase", instructions)
         self.assertIn("ok_below_gate", instructions)
@@ -49,10 +49,10 @@ class ServerProtocolTests(unittest.TestCase):
         response = server.dispatch("tools/list", cfg=self.cfg())
         tools = {tool["name"]: tool for tool in response["result"]["tools"]}
         for name in ("ask_deepseek", "swarm_deepseek", "harness_deepseek",
-                     "deepseek_job_status", "list_deepseek_runs", "read_deepseek_run",
+                     "deepseek_job_status", "crewforeman_list_runs", "crewforeman_read_run",
                      "keep_awake", "take_screenshot", "restart_client_app"):
             self.assertIn(name, tools)
-        for name in ("rate_deepseek_run", "list_skills", "read_skill"):
+        for name in ("crewforeman_rate_run", "list_skills", "read_skill"):
             self.assertIn(name, tools)
         # v3.5 client names remain callable even though the generic names are
         # the ones advertised by tools/list.
@@ -101,7 +101,7 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32602)
 
     def test_tool_error_is_returned_as_content(self):
-        response = server.dispatch("tools/call", {"name": "read_deepseek_run",
+        response = server.dispatch("tools/call", {"name": "crewforeman_read_run",
                                                   "arguments": {"run_id": "missing"}}, cfg=self.cfg())
         self.assertTrue(response["result"]["isError"])
         self.assertIn("Error:", response["result"]["content"][0]["text"])

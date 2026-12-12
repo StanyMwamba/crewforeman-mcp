@@ -823,7 +823,7 @@ retry-after, last success and quarantine. `error` appears only at three
 consecutive failures; any success resets the entry. A quarantined component
 blocks new automatic phases and emits a structured `progress` journal event
 (`kind=attention`, `attention=health_quarantine`); completed run records remain
-readable. Inspect with `deepseek_maintenance action=health` (or the status
+readable. Inspect with `crewforeman_maintenance action=health` (or the status
 section) and clear with `action=clear_health` (`component` optional). A corrupt
 `health.json` is treated as quarantined until cleared; `clear_health` resets a
 corrupt board to a clean state. `health_gate=false`

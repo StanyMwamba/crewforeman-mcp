@@ -111,8 +111,8 @@ TOOLS = [
         ), "required": ["prompt"]},
     },
     {
-        "name": "list_deepseek_runs",
-        "description": "List the most recent saved DeepSeek runs (id, date, type, model, tokens, cost, status).",
+        "name": "crewforeman_list_runs",
+        "description": "List the most recent saved CrewForeman runs (id, date, type, model, tokens, cost, status).",
         "inputSchema": {"type": "object", "properties": {
             "limit": {"type": "integer", "description": "How many runs to list (default 10)."}}},
     },
@@ -400,12 +400,12 @@ TOOLS = [
         }, "required": ["run_id"]},
     },
     {
-        "name": "read_deepseek_run",
-        "description": "Show one saved DeepSeek run in full. Use the run id from the other tools.",
+        "name": "crewforeman_read_run",
+        "description": "Show one saved CrewForeman run in full. Use the run id from the other tools.",
         "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]},
     },
     {
-        "name": "rate_deepseek_run",
+        "name": "crewforeman_rate_run",
         "description": ("Rate a saved run up or down. The feedback is stored in the run and distilled "
                         "into a lesson in the matching skill file, so later Harness runs improve."),
         "inputSchema": {"type": "object", "properties": {
@@ -501,7 +501,7 @@ TOOLS = [
                                                     "restart helper (default <state_dir>/restart-status.json).")}}},
     },
     {
-        "name": "deepseek_maintenance",
+        "name": "crewforeman_maintenance",
         "description": ("Inspect or clean local run/job/trace data, show state permissions and "
                         "component health. action: status | health | clear_health | cleanup | "
                         "dry_run. clear_health clears a quarantined builder/reviewer so new "
@@ -1711,7 +1711,9 @@ TOOL_IMPL = {
     "ask_deepseek": tool_ask,
     "consult_deepseek": tool_consult,
     "swarm_deepseek": tool_swarm,
+    "crewforeman_list_runs": tool_list,
     "list_deepseek_runs": tool_list,
+    "crewforeman_read_run": tool_read,
     "read_deepseek_run": tool_read,
     "crewforeman_status": tool_status,
     "crewforeman_cancel": tool_cancel,
@@ -1724,6 +1726,7 @@ TOOL_IMPL = {
     "keep_awake": tool_keep_awake,
     "take_screenshot": tool_screenshot,
     "restart_client_app": tool_restart_client,
+    "crewforeman_rate_run": tool_rate,
     "rate_deepseek_run": tool_rate,
     "list_skills": tool_list_skills,
     "read_skill": tool_read_skill,
@@ -1731,6 +1734,7 @@ TOOL_IMPL = {
     "reject_skill": tool_reject_skill,
     "retire_skill": tool_retire_skill,
     "rollback_skill": tool_rollback_skill,
+    "crewforeman_maintenance": tool_maintenance,
     "deepseek_maintenance": tool_maintenance,
 }
 
@@ -1745,12 +1749,15 @@ HANDLERS = {
     "keep_awake": tool_keep_awake,
     "take_screenshot": tool_screenshot,
     "restart_client_app": tool_restart_client,
+    "crewforeman_list_runs": tool_list,
     "list_deepseek_runs": tool_list,
+    "crewforeman_read_run": tool_read,
     "read_deepseek_run": tool_read,
     "crewforeman_status": tool_status,
     "crewforeman_cancel": tool_cancel,
     "deepseek_job_status": tool_status,
     "deepseek_job_cancel": tool_cancel,
+    "crewforeman_rate_run": tool_rate,
     "rate_deepseek_run": tool_rate,
     "list_skills": tool_list_skills,
     "read_skill": tool_read_skill,
@@ -1758,6 +1765,7 @@ HANDLERS = {
     "reject_skill": tool_reject_skill,
     "retire_skill": tool_retire_skill,
     "rollback_skill": tool_rollback_skill,
+    "crewforeman_maintenance": tool_maintenance,
     "deepseek_maintenance": tool_maintenance,
 }
 
@@ -1766,6 +1774,16 @@ LEGACY_TOOL_ALIASES = {
     "keep_mac_awake": "keep_awake",
     "mac_screenshot": "take_screenshot",
     "restart_claude_app": "restart_client_app",
+}
+
+# v4.1.1 renamed public tools: old names stay callable through dispatch
+# normalization but are hidden from tools/list (not in TOOLS). Normalization
+# runs before the mac-mode allowed check, so aliases cannot bypass mac mode.
+HIDDEN_TOOL_ALIASES = {
+    "deepseek_maintenance": "crewforeman_maintenance",
+    "list_deepseek_runs": "crewforeman_list_runs",
+    "read_deepseek_run": "crewforeman_read_run",
+    "rate_deepseek_run": "crewforeman_rate_run",
 }
 
 # Worker processes call the direct implementations, never the background wrappers.
@@ -2278,6 +2296,7 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
     if method == "tools/call":
         name = params.get("name")
         name = LEGACY_TOOL_ALIASES.get(name, name)
+        name = HIDDEN_TOOL_ALIASES.get(name, name)
         allowed = {tool["name"] for tool in tools_for_mode(tool_mode)}
         if name not in allowed:
             return _err(-32602, "Unknown tool: %s" % name)

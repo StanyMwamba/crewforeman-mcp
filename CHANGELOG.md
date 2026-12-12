@@ -21,6 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   unknown never invents a rate or blocks an uncapped job). Make the backup
   builder uncapped by default; explicit dollar caps only.
 
+## 4.1.1
+
+- Rename four public MCP tools to vendor-neutral names: `deepseek_maintenance`
+  → `crewforeman_maintenance`, `list_deepseek_runs` → `crewforeman_list_runs`,
+  `read_deepseek_run` → `crewforeman_read_run`, and `rate_deepseek_run` →
+  `crewforeman_rate_run`. Schemas, handlers, task support and behaviour are
+  unchanged.
+- The old names are hidden from `tools/list` discovery but remain callable
+  through normal `tools/call` dispatch as backward-compatible aliases for the
+  identical handlers. Alias resolution happens before the mac-mode tool
+  allowlist check, so the legacy names cannot bypass `--tools mac`.
+- Health quarantine messages and current docs now reference
+  `crewforeman_maintenance action=clear_health`. Unrelated tools, the 4.0
+  deprecated aliases, vendor APIs and internal run/job formats are unchanged.
+
 ## 4.1.0
 
 - Add a stdlib-only models.dev price catalog (`crewforeman_mcp/price_catalog.py`):

@@ -423,9 +423,9 @@ class SchemaTests(unittest.TestCase):
             "crewforeman", "crewforeman_cancel", "crewforeman_resume",
             "crewforeman_status",
             "deepseek_job_cancel", "deepseek_job_status",
-            "deepseek_maintenance", "harness_deepseek", "keep_awake",
-            "list_deepseek_runs", "list_skills", "rate_deepseek_run",
-            "read_deepseek_run", "read_skill", "reject_skill",
+            "crewforeman_maintenance", "harness_deepseek", "keep_awake",
+            "crewforeman_list_runs", "list_skills", "crewforeman_rate_run",
+            "crewforeman_read_run", "read_skill", "reject_skill",
             "restart_client_app", "resume_deepseek", "retire_skill",
             "rollback_skill", "swarm_deepseek", "take_screenshot",
         ]))

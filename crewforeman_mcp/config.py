@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 SERVER_NAME = "crewforeman-mcp"
-SERVER_VERSION = "4.1.0"
+SERVER_VERSION = "4.1.1"
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18",
                                "2025-03-26", "2024-11-05")
@@ -230,7 +230,7 @@ DEFAULTS = {
     # Default false so every admission enforces committed+reserved+estimate.
     "allow_first_phase_overrun": False,
     # P2-2: retry/health. A quarantined component blocks new automatic phases
-    # until deepseek_maintenance action=clear_health.
+    # until crewforeman_maintenance action=clear_health.
     "health_gate": True,
     "retry_backoff_base_seconds": 1.0,
     "retry_backoff_cap_seconds": 60.0,

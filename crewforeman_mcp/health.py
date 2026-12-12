@@ -566,7 +566,7 @@ class HealthBoard:
         if data.get("corrupt"):
             return (
                 "health.json is corrupt (%s); new automatic phases are "
-                "blocked. Clear it with deepseek_maintenance "
+                "blocked. Clear it with crewforeman_maintenance "
                 "action=clear_health." % (data.get("error") or "unreadable"))
         entry = (data.get("components") or {}).get(str(component)) or {}
         if not entry.get("quarantined"):
@@ -574,7 +574,7 @@ class HealthBoard:
         return (
             "%s is quarantined after %s consecutive failure(s) "
             "(last: %s). Completed runs are still readable; clear it with "
-            "deepseek_maintenance action=clear_health%s."
+            "crewforeman_maintenance action=clear_health%s."
             % (component, entry.get("consecutive_failures"),
                entry.get("last_class") or "unknown",
                (" component=%s" % component) if component else ""))
@@ -614,7 +614,7 @@ class HealthBoard:
         data = self.load()
         if data.get("corrupt"):
             return ["Health (%s): CORRUPT (%s); clear with "
-                    "deepseek_maintenance action=clear_health."
+                    "crewforeman_maintenance action=clear_health."
                     % (self.path, data.get("error") or "unreadable")]
         components = data.get("components") or {}
         if not components:

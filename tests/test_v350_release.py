@@ -33,7 +33,7 @@ EXPECTED_TOOLS = {
     "ask_deepseek",
     "consult_deepseek",
     "swarm_deepseek",
-    "list_deepseek_runs",
+    "crewforeman_list_runs",
     "harness_deepseek",
     "crewforeman",
     "resume_deepseek",
@@ -42,8 +42,8 @@ EXPECTED_TOOLS = {
     "crewforeman_status",
     "deepseek_job_cancel",
     "crewforeman_cancel",
-    "read_deepseek_run",
-    "rate_deepseek_run",
+    "crewforeman_read_run",
+    "crewforeman_rate_run",
     "list_skills",
     "read_skill",
     "approve_skill",
@@ -53,7 +53,7 @@ EXPECTED_TOOLS = {
     "keep_awake",
     "take_screenshot",
     "restart_client_app",
-    "deepseek_maintenance",
+    "crewforeman_maintenance",
 }
 
 
@@ -71,12 +71,12 @@ class ReleaseMetadataTests(unittest.TestCase):
         })
 
     def test_version_and_instructions_are_360(self):
-        self.assertEqual(__version__, "4.1.0")
-        self.assertEqual(config.SERVER_VERSION, "4.1.0")
+        self.assertEqual(__version__, "4.1.1")
+        self.assertEqual(config.SERVER_VERSION, "4.1.1")
         response = server.dispatch("initialize", {"protocolVersion": "2025-06-18"},
                                    cfg=self.cfg())
         self.assertNotIn("error", response)
-        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.0")
+        self.assertEqual(response["result"]["serverInfo"]["version"], "4.1.1")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
         for phrase in ("consult_deepseek", "resume", "checkpoints",
