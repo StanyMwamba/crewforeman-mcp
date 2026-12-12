@@ -346,6 +346,15 @@ class _PublicRoot(unittest.TestCase):
                          ["dsh", "mimo"])
 
     def test_public_saturation_and_detached_release(self):
+        from unittest import mock
+        from crewforeman_mcp import resources as resources_mod
+        ample = mock.patch.object(
+            resources_mod, "detect_resources",
+            return_value={"effective_cpus": 12,
+                          "total_ram_bytes": 16 << 30,
+                          "cpu_measured": True, "ram_measured": True})
+        self.addCleanup(ample.stop)
+        ample.start()
         from crewforeman_mcp import admission as _A
         _text1, run1 = self._submit([{"provider": "mimo", "agents": 1}],
                                        tag="one")

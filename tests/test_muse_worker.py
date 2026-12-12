@@ -21,6 +21,7 @@ from unittest import mock
 from crewforeman_mcp import model_policy
 from crewforeman_mcp import muse_worker
 from crewforeman_mcp import platforms
+from crewforeman_mcp import resources
 from crewforeman_mcp.config import Config
 
 try:
@@ -32,6 +33,19 @@ except ImportError:  # tests run as top-level modules
 # relative to the tests directory so the suite runs from any location.
 REAL_FIXTURE = (Path(__file__).resolve().parent
                 / "fixtures" / "muse" / "muse-1.4.24-exec.jsonl")
+
+# ample -> cpu bound 14, ram bound 84, concurrency 14 (so a configured
+# limit of 6 is honoured); small -> cpu bound 2, concurrency 2, total 8.
+_AMPLE_RESOURCES = {
+    "effective_cpus": 16, "total_ram_bytes": 64 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
+_SMALL_RESOURCES = {
+    "effective_cpus": 4, "total_ram_bytes": 16 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
 
 
 def _read_argv_rows(path):
@@ -574,6 +588,11 @@ class MuseWorkerTest(unittest.TestCase):
         self.assertIn("READY", result["answer"])
 
     def test_concurrency_detection(self):
+        _ample = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_AMPLE_RESOURCES))
+        _ample.start()
+        self.addCleanup(_ample.stop)
         info = muse_worker.read_muse_limit({})
         self.assertIn(info["source"], ("default", "config", "inferred_capacity"))
         self.assertGreaterEqual(info["limit"], 1)
@@ -582,6 +601,19 @@ class MuseWorkerTest(unittest.TestCase):
         self.assertEqual(info2["limit"], 6)
         self.assertEqual(info2["source"], "config")
         self.assertEqual(muse_worker.get_concurrency({}), info["limit"])
+
+    def test_concurrency_detection_low_capacity(self):
+        _small = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_SMALL_RESOURCES))
+        _small.start()
+        self.addCleanup(_small.stop)
+        self.assertEqual(muse_worker.read_muse_limit({})["limit"], 2)
+        info = muse_worker.read_muse_limit(
+            {"muse_max_concurrent_agents": 6})
+        self.assertEqual(info["limit"], 2)
+        self.assertEqual(info["source"], "config")
+        self.assertEqual(muse_worker.get_concurrency({}), 2)
 
     def test_server_lifecycle(self):
         server = muse_worker.MuseServer(self.cfg, muse_bin=str(self.fake),

@@ -20,6 +20,7 @@ from crewforeman_mcp import (
     model_policy,
     muse_worker,
     quality,
+    resources,
 )
 try:
     from tests.fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
@@ -29,6 +30,19 @@ except ImportError:
     from fakes import base_env as dsh_base_env, write_fake_dsh, write_fake_script
     from mimo_fakes import base_env as mimo_base_env, write_fake_mimo
     from muse_fakes import write_fake_muse
+
+
+# Ample: cpu bound 14, concurrency 14, total 56; small: cpu bound 2, concurrency 2, total 8.
+_AMPLE_RESOURCES = {
+    "effective_cpus": 16, "total_ram_bytes": 64 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
+_SMALL_RESOURCES = {
+    "effective_cpus": 4, "total_ram_bytes": 16 << 30,
+    "cpu_source": "test-fixture", "ram_source": "test-fixture",
+    "cpu_measured": True, "ram_measured": True, "platform": "linux",
+}
 
 
 def _muse_target(model="muse-ember-1.0"):
@@ -72,6 +86,11 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
             "DSH_LIVE_SCALING": "0",
             "DSH_AUTO_SKILLS": "off",
         })
+        _ample = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_AMPLE_RESOURCES))
+        _ample.start()
+        self.addCleanup(_ample.stop)
 
     def _cfg(self, extra_json=None, **extra_env):
         cfg_path = self.root / "config.json"
@@ -182,6 +201,17 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
         probe_rec = run.get("muse_concurrency_probe") or {}
         self.assertTrue(probe_rec.get("probe_ok"))
         self.assertEqual(probe_rec.get("limit"), 16)
+
+    def test_low_capacity_small_machine_clamps_totals(self):
+        _small = mock.patch.object(
+            resources, "detect_resources",
+            return_value=dict(_SMALL_RESOURCES))
+        _small.start()
+        self.addCleanup(_small.stop)
+        cfg = self._cfg({"dsh_max_concurrent_agents": 8})
+        self.assertEqual(H._effective_max_explicit(cfg), 8)
+        self.assertEqual(capacity.fallback_concurrency(cfg), 2)
+        self.assertEqual(muse_worker.read_muse_limit(cfg)["limit"], 2)
 
     def test_mimo_16_agents_uses_mimo_limit_not_dsh_8(self):
         cfg = self._cfg({
