@@ -64,6 +64,7 @@ normalised paths.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -183,8 +184,8 @@ def is_codex_target(provider="", model="", vendor=""):
 # maintains at ``<CODEX_HOME>/models_cache.json`` (``~/.codex`` by
 # default). No subprocess is spawned: the file is the CLI's own model
 # catalogue, so reading it needs no network and no auth change. Cached
-# per resolved path for 300s (success and failure alike); any failure
-# returns [] so callers fall back to the static allow-list.
+# per resolved path and content digest (success and failure alike);
+# any failure returns [] so callers fall back to the static allow-list.
 _MODEL_LIST_CACHE = {}
 _MODEL_LIST_TTL = 300.0
 _MODEL_LINE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
@@ -218,10 +219,14 @@ def list_models(cfg=None, codex_bin=None, timeout=10.0):
     and never raises; any unreadable, oversized, or malformed cache
     yields ``[]`` so callers fall back to the static allow-list.
 
-    Every call stats the resolved path and caches under
-    ``(path, (mtime_ns, size))``: a changed signature re-reads
-    immediately regardless of the 300s TTL, while a missing or
-    unstatable file yields ``[]`` without serving stale ids.
+    Every call stats the resolved path, bounded-reads it in binary,
+    and caches under ``(path, (mtime_ns, size), sha256_digest)``: a
+    changed digest re-parses immediately even when coarse mtime
+    granularity (e.g. Windows) leaves size and mtime unchanged, while
+    an identical digest proves identical content so the cached decode
+    is served within the TTL (an expired entry re-parses to the same
+    result). A missing/unstatable/unreadable file
+    yields ``[]`` without serving stale ids.
 
     Entry filtering is fail-closed when a field is present but keeps
     the absent-fields-include rule: an entry with no ``supported``
@@ -252,7 +257,20 @@ def list_models(cfg=None, codex_bin=None, timeout=10.0):
         _drop_codex_cache_for_path(path)
         return []
     now = time.time()
-    cache_key = (path, signature)
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(_MODEL_CACHE_MAX_BYTES + 1)
+    except Exception:
+        _drop_codex_cache_for_path(path)
+        return []
+    try:
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+    except Exception:
+        _drop_codex_cache_for_path(path)
+        return []
+    cache_key = (path, signature, digest)
     try:
         cached = _MODEL_LIST_CACHE.get(cache_key)
     except Exception:
@@ -265,10 +283,6 @@ def list_models(cfg=None, codex_bin=None, timeout=10.0):
             pass
     models = []
     try:
-        if os.path.getsize(path) > _MODEL_CACHE_MAX_BYTES:
-            raise ValueError("models_cache.json exceeds size bound")
-        with open(path, "r", encoding="utf-8") as handle:
-            raw = handle.read(_MODEL_CACHE_MAX_BYTES + 1)
         if len(raw) > _MODEL_CACHE_MAX_BYTES:
             raise ValueError("models_cache.json exceeds size bound")
         data = json.loads(raw)

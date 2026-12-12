@@ -60,8 +60,17 @@ class CatalogBase(unittest.TestCase):
         for key in ("CREWFOREMAN_PRICE_CATALOG_REFRESH",
                     "CREWFOREMAN_PRICE_CATALOG_PATH",
                     "CREWFOREMAN_PRICE_CATALOG_TTL_SECONDS",
-                    "CREWFOREMAN_PRICE_CATALOG_ENABLED"):
+                    "CREWFOREMAN_PRICE_CATALOG_ENABLED",
+                    "CREWFOREMAN_STATE_DIR", "DSH_STATE_DIR",
+                    "DEEPSEEK_MCP_STATE_DIR"):
             os.environ.pop(key, None)
+        # Hermetic probe gates: no test here may reach the gated DeepSeek
+        # model probe or any default-state cache write (the Config default
+        # state_dir is the literal "~/DeepSeek-MCP/state", which would land
+        # in ./~/DeepSeek-MCP/... inside the workspace tree). RefreshTests
+        # clear CREWFOREMAN_OFFLINE explicitly for their fake openers.
+        os.environ["CREWFOREMAN_OFFLINE"] = "1"
+        os.environ["CREWFOREMAN_DEEPSEEK_MODELS_REFRESH"] = "0"
         # Point the mimocode fallback at an empty temp dir: never touch the
         # developer's real ~/.cache/mimocode.
         os.environ["XDG_CACHE_HOME"] = os.path.join(self.tmp, "xdg-cache")
@@ -77,6 +86,7 @@ class CatalogBase(unittest.TestCase):
         cfg = {"price_catalog_path": path or self.catalog_path,
                "price_catalog_enabled": True,
                "price_catalog_ttl_seconds": 3600,
+               "deepseek_models_enabled": False,
                "state_dir": os.path.join(self.tmp, "state")}
         cfg.update(kw)
         return cfg
@@ -85,6 +95,7 @@ class CatalogBase(unittest.TestCase):
         values = {"price_catalog_path": path or self.catalog_path,
                   "price_catalog_enabled": True,
                   "price_catalog_ttl_seconds": 3600,
+                  "deepseek_models_enabled": False,
                   "state_dir": os.path.join(self.tmp, "state"),
                   "model_prices": {}, "mimo_prices": {}, "muse_prices": {},
                   "reviewer_prices": {}}
@@ -235,6 +246,7 @@ class RefreshTests(CatalogBase):
     def _state_cfg(self):
         return {"price_catalog_enabled": True,
                 "price_catalog_ttl_seconds": 3600,
+                "deepseek_models_enabled": False,
                 "state_dir": os.path.join(self.tmp, "state")}
 
     def _cache_file(self):
@@ -287,7 +299,17 @@ class RefreshTests(CatalogBase):
         self.assertNotIn("authorization", lowered)
         cache = self._cache_file()
         self.assertTrue(os.path.exists(cache))
-        self.assertEqual(stat.S_IMODE(os.stat(cache).st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(cache).st_mode), 0o600)
+        else:
+            self.assertTrue(os.path.isfile(cache))
+            with open(cache, "rb") as fh:
+                self.assertEqual(json.loads(fh.read().decode("utf-8")), base_payload())
+            leftovers = [
+                name for name in os.listdir(os.path.dirname(cache))
+                if name.startswith(".models-") and name.endswith(".tmp")
+            ]
+            self.assertEqual(leftovers, [])
         self.assertIsNotNone(cat.lookup("deepseek", "deepseek-flash"))
         os.environ.pop("CREWFOREMAN_PRICE_CATALOG_REFRESH", None)
         later = price_catalog.load_catalog(cfg=self._state_cfg())

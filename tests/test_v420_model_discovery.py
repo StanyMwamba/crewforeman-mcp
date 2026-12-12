@@ -14,6 +14,19 @@ def _clear_caches():
     codex_worker._MODEL_LIST_CACHE.clear()
     getattr(model_policy, "_DSH_MODEL_LIST_CACHE", {}).clear()
 
+def _block_deepseek_probe(test):
+    # Belt and braces alongside the temp state_dir /
+    # deepseek_models_enabled=False defaults in _cfg: the probe gates on
+    # these env vars before resolving any key or touching its cache file,
+    # so the deepseek/dsh discovery tests stay hermetic (no network, no
+    # cache write) even when a runner bypasses tests.isolation.
+    patch = mock.patch.dict(os.environ, {
+        "CREWFOREMAN_OFFLINE": "1",
+        "CREWFOREMAN_DEEPSEEK_MODELS_REFRESH": "0",
+    })
+    patch.start()
+    test.addCleanup(patch.stop)
+
 def _fake_proc(stdout="", returncode=0):
     m = mock.MagicMock()
     m.stdout = stdout
@@ -21,8 +34,29 @@ def _fake_proc(stdout="", returncode=0):
     m.returncode = returncode
     return m
 
+_TEST_STATE_DIR = None
+
+def _test_state_dir():
+    # Hermetic state root for every Config built here. The Config default
+    # state_dir is the literal "~/DeepSeek-MCP/state"; the gated DeepSeek
+    # probe (reached via visible_catalog/_dsh_discovered for deepseek/dsh
+    # names) writes <state_dir>/deepseek-models/models.json, which under the
+    # literal-tilde default lands in ./~/DeepSeek-MCP/... inside the
+    # workspace tree and mutates it during the suite. Pointing state_dir at
+    # a temp dir (and disabling the probe below) keeps any such write in
+    # ignored temp space regardless of runner/isolation-hook coverage.
+    global _TEST_STATE_DIR
+    if _TEST_STATE_DIR is None:
+        try:
+            _TEST_STATE_DIR = tempfile.mkdtemp(prefix="crewforeman-v420-state-")
+        except Exception:
+            _TEST_STATE_DIR = os.path.join(
+                tempfile.gettempdir(), "crewforeman-v420-state")
+    return _TEST_STATE_DIR
+
 def _cfg(**kw):
-    base = {"dsh_provider": "deepseek-official", "dsh_model": "deepseek-flash"}
+    base = {"dsh_provider": "deepseek-official", "dsh_model": "deepseek-flash",
+            "state_dir": _test_state_dir(), "deepseek_models_enabled": False}
     base.update(kw)
     return Config(base)
 
@@ -146,6 +180,18 @@ class CodexListTests(unittest.TestCase):
                 os.remove(path_a)
                 self.assertEqual(codex_worker.list_models({"codex_home": home_a}), [])
                 self.assertEqual(codex_worker.list_models({"codex_home": home_b}), ["gpt-b-1"])
+    def test_caching_same_size_same_mtime_rereads(self):
+        with tempfile.TemporaryDirectory() as home:
+            with self._no_subprocess():
+                path = self._write_cache(home, [{"slug": "gpt-a-1", "visibility": "list"}])
+                st1 = os.stat(path)
+                self.assertEqual(codex_worker.list_models({"codex_home": home}), ["gpt-a-1"])
+                path = self._write_cache(home, [{"slug": "gpt-a-2", "visibility": "list"}])
+                self.assertEqual(os.stat(path).st_size, st1.st_size)
+                os.utime(path, ns=(st1.st_atime_ns, st1.st_mtime_ns))
+                st2 = os.stat(path)
+                self.assertEqual((st2.st_mtime_ns, st2.st_size), (st1.st_mtime_ns, st1.st_size))
+                self.assertEqual(codex_worker.list_models({"codex_home": home}), ["gpt-a-2"])
     def test_bounded_oversize_and_entry_cap(self):
         with tempfile.TemporaryDirectory() as home:
             entries = [{"slug": "gpt-%d" % i, "visibility": "list"} for i in range(600)]
@@ -180,6 +226,7 @@ class MuseListTests(unittest.TestCase):
 
 class DshLocalConfigTests(unittest.TestCase):
     def setUp(self):
+        _block_deepseek_probe(self)
         _clear_caches()
     def tearDown(self):
         _clear_caches()
@@ -203,6 +250,7 @@ class DshLocalConfigTests(unittest.TestCase):
 
 class ResolveTargetDiscoveryTests(unittest.TestCase):
     def setUp(self):
+        _block_deepseek_probe(self)
         _clear_caches()
     def tearDown(self):
         _clear_caches()
