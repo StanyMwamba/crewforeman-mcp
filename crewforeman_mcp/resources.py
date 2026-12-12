@@ -337,8 +337,8 @@ def _macos_ram_bytes():
         return None
 
 
-def _windows_ram_bytes():
-    # type: () -> Optional[int]
+def _windows_ram_bytes(available=False):
+    # type: (bool) -> Optional[int]
     try:
         import ctypes
 
@@ -364,6 +364,8 @@ def _windows_ram_bytes():
         status.dwLength = ctypes.sizeof(MemoryStatusEx)
         if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             return None
+        if available:
+            return int(status.ullAvailPhys)
         value = int(status.ullTotalPhys)
         return value if value > 0 else None
     except Exception:

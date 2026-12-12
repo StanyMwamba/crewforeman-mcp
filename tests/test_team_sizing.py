@@ -5,6 +5,26 @@ from crewforeman_mcp import capacity, team_sizing as sizing, crosscheck
 
 
 class SizingTests(unittest.TestCase):
+    def test_windows_available_ram(self):
+        with mock.patch.object(sizing.sys, "platform", "win32"), \
+                mock.patch("crewforeman_mcp.resources._windows_ram_bytes",
+                           return_value=3 << 30) as read:
+            self.assertEqual(sizing.available_memory(), 3 << 30)
+            read.assert_called_once_with(available=True)
+
+    def test_linux_container_headroom(self):
+        with mock.patch.object(sizing.sys, "platform", "linux"), \
+                mock.patch.object(sizing.Path, "exists", return_value=True), \
+                mock.patch.object(sizing.Path, "read_text", side_effect=[
+                    "MemAvailable: 8000000 kB", str(4 << 30), str(3 << 30)]):
+            self.assertEqual(sizing.available_memory(), 1 << 30)
+
+    def test_unknown_host(self):
+        with mock.patch.object(sizing.sys, "platform", "unknown"), \
+                mock.patch.object(sizing.os, "sysconf", create=True, side_effect=ValueError):
+            self.assertIsNone(sizing.available_memory())
+            self.assertEqual(sizing.snapshot({"capacity_resources": {}})["slots"], 2)
+
     def test_operator_policy(self):
         args = {"subagents": 1, "workers": [{"agents": 1, "provider": "mimo"}],
                 "_work_id": "forged", "crosscheck_crew_size": 1}

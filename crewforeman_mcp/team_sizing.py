@@ -1,5 +1,6 @@
 """Operator-owned sizing for new MCP jobs. Resume retains the saved plan."""
 
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +48,15 @@ def accelerators():
             found["gpu_cores"] = int(cores[1])
         if "ane@" in _read("/usr/sbin/ioreg", "-r", "-c", "AppleARMIODevice", "-d", "1"):
             found["neural_engine"] = True
+    elif sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"HARDWARE\DEVICEMAP\VIDEO") as key:
+                if winreg.QueryInfoKey(key)[1]:
+                    found["display_adapter"] = True
+        except (ImportError, OSError):
+            pass
     elif sys.platform.startswith("linux"):
         for key, pattern in (("gpu", "/sys/class/drm/card[0-9]*"),
                              ("accelerator", "/sys/class/accel/accel*"),
@@ -58,6 +68,9 @@ def accelerators():
 
 def available_memory():
     try:
+        if sys.platform == "win32":
+            from . import resources
+            return resources._windows_ram_bytes(available=True)
         if sys.platform.startswith("linux"):
             info = Path("/proc/meminfo").read_text()
             free = int(re.search(r"MemAvailable:\s+(\d+)", info)[1]) * 1024
@@ -73,6 +86,11 @@ def available_memory():
             pages = re.findall(r"Pages (?:free|inactive):\s+(\d+)", stats)
             if page and len(pages) == 2:
                 return int(page[1]) * sum(map(int, pages))
+        if hasattr(os, "sysconf"):
+            pages = os.sysconf("SC_AVPHYS_PAGES")
+            size = os.sysconf("SC_PAGE_SIZE")
+            if pages >= 0 and size > 0:
+                return pages * size
     except (OSError, ValueError, TypeError):
         pass
     return None

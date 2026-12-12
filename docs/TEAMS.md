@@ -8,7 +8,7 @@ The lead is the main builder session. It reads the brief, chooses the parts, rea
 
 ## Team size
 
-New MCP jobs fill the first wave up to the estimated host and worker limits. CrewForeman checks available RAM on macOS and Linux and shares capacity among active jobs. Mixed teams share one budget. A builder may launch fewer agents than requested. Detected accelerators are reported separately because remote builders run inference elsewhere.
+New MCP jobs fill the first wave up to the estimated host and worker limits. CrewForeman checks available RAM on Windows, macOS, Linux and other hosts with available-page counters and shares capacity among active jobs. Mixed teams share one budget. A builder may launch fewer agents than requested. Detected accelerators are reported separately because remote builders run inference elsewhere.
 
 The operator sets `team_sizing_policy` in server configuration or `CREWFOREMAN_TEAM_SIZING_POLICY` in the environment. The default `automatic` ignores caller counts, including zero and per-worker counts. `advisory` records the suggestion without limiting the first wave. `manual` allows explicit counts within configured limits. Resume keeps the saved plan.
 
