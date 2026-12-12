@@ -81,7 +81,7 @@ class VendorSlotTests(unittest.TestCase):
         limits = concurrency.per_vendor_limits(
             detectors={"dsh": lambda cfg: 8, "mimo": _boom})
         self.assertEqual(limits["dsh"], 8)
-        self.assertEqual(limits["mimo"], concurrency.FALLBACK_CONCURRENCY)
+        self.assertEqual(limits["mimo"], concurrency._fallback_concurrency(None))
 
 
 class CrossVendorWorktreeTests(unittest.TestCase):

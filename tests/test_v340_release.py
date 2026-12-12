@@ -86,8 +86,8 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_config_example_has_the_new_keys(self):
         data = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-        self.assertEqual(data["default_subagents"], 16)
-        self.assertEqual(data["subagent_soft_cap"], 32)
+        self.assertEqual(data["default_subagents"], "auto")
+        self.assertEqual(data["subagent_soft_cap"], "auto")
         self.assertTrue(data["child_progress"])
         self.assertTrue(data["render_probe"])
         self.assertTrue(data["transient_retry"])

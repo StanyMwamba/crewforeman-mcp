@@ -91,7 +91,7 @@ is required for a local server.
 }
 ```
 
-**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
+**Env.** Keyless by default (native CLI auth, including the Harness `dsh` path; direct-API setups may add a placeholder `DEEPSEEK_API_KEY` entry, never a real key in docs). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Open **Customize** in the sidebar and check the `crewforeman`
 toggle; its tools appear under **Available Tools**. Startup errors are in
@@ -122,7 +122,7 @@ than constructing one. `type: "stdio"` is required.
 }
 ```
 
-**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
+**Env.** Keyless by default (native CLI auth, including the Harness `dsh` path; direct-API setups may add a placeholder `DEEPSEEK_API_KEY` entry, never a real key in docs). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Run **MCP: List Servers**: the server appears with start, restart
 and **Show Output** actions. **MCP: Show Installed Servers** confirms it is
@@ -157,7 +157,7 @@ file if it does not exist. Use a top-level `mcpServers` object.
 }
 ```
 
-**Env.** Keyless by default (native CLI auth). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
+**Env.** Keyless by default (native CLI auth, including the Harness `dsh` path; direct-API setups may add a placeholder `DEEPSEEK_API_KEY` entry, never a real key in docs). Add `env` only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** Fully quit and reopen Claude Desktop, then click the **+** button
 at the bottom of the chat box and open **Connectors** (or **Manage
@@ -198,7 +198,7 @@ after it is passed to the server. Add `--env KEY=value` only for direct API or c
 }
 ```
 
-**Env.** Keyless by default (native CLI auth). Add `env` (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
+**Env.** Keyless by default (native CLI auth, including the Harness `dsh` path; direct-API setups may add a placeholder `DEEPSEEK_API_KEY` entry, never a real key in docs). Add `env` (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** `claude mcp list` prints a health status per server (`Connected`
 when healthy); `claude mcp get crewforeman` shows its scope, command and
@@ -233,7 +233,7 @@ codex mcp add crewforeman \
   -- /path/to/crewforeman-mcp
 ```
 
-**Env.** Keyless by default (native CLI auth). Add `.env` table (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
+**Env.** Keyless by default (native CLI auth, including the Harness `dsh` path; direct-API setups may add a placeholder `DEEPSEEK_API_KEY` entry, never a real key in docs). Add `.env` table (or pass `--env`) only for direct API or custom providers; `MIMO_API_KEY` is an optional fallback for MiMo (primary auth is `mimo providers login`).
 
 **Confirm.** `codex mcp list` shows the configured server; `codex mcp --help`
 lists the MCP subcommands. In the `codex` TUI, `/mcp` lists active MCP servers.

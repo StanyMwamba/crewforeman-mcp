@@ -14,11 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crewforeman_mcp import mimo_concurrency
+from crewforeman_mcp import capacity, mimo_concurrency
 
 
 def _expected_default():
-    return min(16, 2 * (os.cpu_count() or 1))
+    return capacity.fallback_concurrency({})
 
 
 class _AttrCfg(object):
@@ -68,14 +68,14 @@ class ReadMimoLimitTests(unittest.TestCase):
         _write_limit(self.global_cfg, 8)
         _write_limit(self.project_cfg, 12)
         result = self.read()
-        self.assertEqual(result["limit"], 12)
+        self.assertEqual(result["limit"], min(12, _expected_default()))
         self.assertEqual(result["source"], "project_config")
 
     def test_project_and_global_max_wins_regardless_of_order(self):
         _write_limit(self.global_cfg, 12)
         _write_limit(self.project_cfg, 8)
         result = self.read()
-        self.assertEqual(result["limit"], 12)
+        self.assertEqual(result["limit"], min(12, _expected_default()))
         self.assertEqual(result["source"], "global_config")
 
     def test_only_global_uses_that_value(self):
@@ -93,7 +93,7 @@ class ReadMimoLimitTests(unittest.TestCase):
     def test_no_configs_uses_builtin_default(self):
         result = self.read()
         self.assertEqual(result["limit"], _expected_default())
-        self.assertEqual(result["source"], "default")
+        self.assertEqual(result["source"], "inferred_capacity")
         self.assertEqual(result["values_seen"]["default"], _expected_default())
 
     def test_default_limit_formula(self):
@@ -139,7 +139,7 @@ class ReadMimoLimitTests(unittest.TestCase):
                 _write_limit(self.global_cfg, raw)
                 result = self.read()
                 self.assertEqual(result["limit"], _expected_default())
-                self.assertEqual(result["source"], "default")
+                self.assertEqual(result["source"], "inferred_capacity")
 
     # --------------------------------------------------------------------- JSONC
 
@@ -159,7 +159,7 @@ class ReadMimoLimitTests(unittest.TestCase):
 }
 """)
         result = self.read()
-        self.assertEqual(result["limit"], 10)
+        self.assertEqual(result["limit"], min(10, _expected_default()))
         self.assertEqual(result["source"], "project_config")
 
     def test_plain_json_and_bom_parse(self):
@@ -172,7 +172,7 @@ class ReadMimoLimitTests(unittest.TestCase):
         _write_jsonc(self.global_cfg, "{not json")
         result = self.read()
         self.assertEqual(result["limit"], _expected_default())
-        self.assertEqual(result["source"], "default")
+        self.assertEqual(result["source"], "inferred_capacity")
 
     # ------------------------------------------------------- zero / values_seen
 
@@ -180,7 +180,7 @@ class ReadMimoLimitTests(unittest.TestCase):
         _write_limit(self.project_cfg, 0)
         result = self.read()
         self.assertEqual(result["limit"], _expected_default())
-        self.assertEqual(result["source"], "default")
+        self.assertEqual(result["source"], "inferred_capacity")
         self.assertEqual(result["values_seen"].get("project_config"), 0)
 
     def test_zero_does_not_block_other_values(self):
@@ -205,7 +205,7 @@ class ReadMimoLimitTests(unittest.TestCase):
 
     def test_read_only_never_creates_missing_configs(self):
         result = self.read()
-        self.assertEqual(result["source"], "default")
+        self.assertEqual(result["source"], "inferred_capacity")
         self.assertFalse(self.global_cfg.exists())
         self.assertFalse(self.project_cfg.exists())
         self.assertEqual(list((self.root / "guarded").glob("*")), [])
@@ -246,7 +246,7 @@ class ReadMimoLimitTests(unittest.TestCase):
             project_dir=str(self.project_dir),
             global_path=str(self.global_cfg))
         self.assertIsInstance(value, int)
-        self.assertEqual(value, 12)
+        self.assertEqual(value, min(12, _expected_default()))
 
 
 class NoteLimitErrorTests(unittest.TestCase):
@@ -296,8 +296,8 @@ class NoteLimitErrorTests(unittest.TestCase):
         _write_limit(self.global_cfg, 10)
         cfg = {"state_dir": str(self.state_dir)}
         result = self.note(cfg)
-        self.assertEqual(result["previous"], 10)
-        self.assertEqual(result["suggested_limit"], 5)
+        self.assertEqual(result["previous"], min(10, _expected_default()))
+        self.assertEqual(result["suggested_limit"], max(1, result["previous"] // 2))
 
     def test_custom_source_recorded(self):
         cfg = {"state_dir": str(self.state_dir),

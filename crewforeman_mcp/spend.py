@@ -250,7 +250,12 @@ def prices_for_model(model, provider=None, vendor=None, cfg=None):
                 table = dict(getattr(api, "MIMO_PRICES", None) or {})
             except Exception:
                 table = {}
-        for key in (name, name.rsplit("/", 1)[-1]):
+        bare_name = name.rsplit("/", 1)[-1]
+        candidates = dict.fromkeys((
+            name, bare_name, "mimo-" + bare_name,
+            "xiaomi/" + name, "xiaomi/" + bare_name,
+            "xiaomi/mimo-" + bare_name)) if bare_name else (name,)
+        for key in candidates:
             if not key:
                 continue
             row = _budget_row(table.get(key))

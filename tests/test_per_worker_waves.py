@@ -15,6 +15,7 @@ from crewforeman_mcp import (
     config as config_mod,
     harness as H,
     health,
+    capacity,
     mimo_concurrency,
     model_policy,
     muse_worker,
@@ -190,16 +191,20 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
         run = {}
         det = H._detect_worker_concurrency(
             cfg, _mimo_target(), run=run, workspace=self.workspace)
-        self.assertEqual(det["limit"], 16)
+        self.assertEqual(det["limit"], min(16, capacity.fallback_concurrency(cfg)))
         self.assertEqual(det["source"], "config")
         self.assertEqual(det["vendor"], "mimo")
         choice = quality.choose_agents(
             "Build 16 modules", None, 16,
             concurrency=det["limit"], worker="mimo",
             limit_source=det["source"])
-        self.assertEqual(choice["waves"], [16])
-        self.assertIn("Waves at concurrency 16 (mimo, config): 16.",
-                      choice["reason"])
+        self.assertEqual(choice["waves"], quality._wave_sizes(16, det["limit"]))
+        self.assertIn(
+            "Waves at concurrency %d (mimo, config): %s." % (
+                det["limit"],
+                " + ".join(str(x) for x in quality._wave_sizes(
+                    16, det["limit"]))),
+            choice["reason"])
 
     def test_mixed_job_uses_per_vendor_wave_limits_without_dsh_leak(self):
         cfg = self._cfg({
@@ -299,15 +304,15 @@ class LiveBugItems9To11Tests(unittest.TestCase):
     def test_item10_codex_thread_limit_error_Adjusts_codex_concurrency(self):
         cfg = {"state_dir": str(self.root)}
         initial = codex_worker.read_codex_limit(cfg)
-        self.assertEqual(initial["limit"], 8)
+        self.assertEqual(initial["limit"], codex_worker._default_agent_limit(cfg))
         self.assertTrue(codex_worker.is_thread_limit_error(
             "collab spawn failed: agent thread limit reached"))
         noted = codex_worker.note_limit_error(
             cfg, source="thread_limit")
-        self.assertEqual(noted["previous"], 8)
-        self.assertEqual(noted["suggested_limit"], 4)
+        self.assertEqual(noted["previous"], initial["limit"])
+        self.assertEqual(noted["suggested_limit"], max(1, initial["limit"] // 2))
         after = codex_worker.read_codex_limit(cfg)
-        self.assertEqual(after["limit"], 4)
+        self.assertEqual(after["limit"], noted["suggested_limit"])
         self.assertEqual(after["source"], "thread_limit")
 
     def test_item11_codex_turn_failed_usage_limit_parsed_and_rate_limit_classified(self):

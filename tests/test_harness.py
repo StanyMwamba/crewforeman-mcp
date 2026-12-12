@@ -135,7 +135,7 @@ class HarnessRunTests(unittest.TestCase):
         self.assertEqual(run["quality_score"], 9.1)
         self.assertEqual(run["self_score"], 9.1)
         self.assertEqual(run["review_status"], "accepted")
-        self.assertIn("at most 8 children", run["harness_task"])
+        self.assertIn("at most %s children" % run.get("concurrency"), run["harness_task"])
         self.assertIn("SUB-LEADER", run["harness_task"])
         self.assertIn("read_image", run["harness_task"])
         self.assertIn("QUALITY_REPORT.md", run["harness_task"])

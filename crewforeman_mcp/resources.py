@@ -42,6 +42,7 @@ _DEFAULT_MEMINFO_PATH = "/proc/meminfo"
 _MAX_CPUS = 4096
 _READ_LIMIT = 64 * 1024
 _MEMORY_SENTINEL = 1 << 60
+_DETECT_CACHE = {}
 
 
 def _valid_cpu(value):
@@ -115,10 +116,10 @@ def parse_cgroup_memory_max(text):
         stripped = text.strip()
         if not stripped or stripped.lower() == "max":
             return None
-        token = stripped.split()[0]
-        if token.lower() == "max":
+        first_field = stripped.split()[0]
+        if first_field.lower() == "max":
             return None
-        value = int(token)
+        value = int(first_field)
         if value <= 0:
             return None
         return value
@@ -312,6 +313,14 @@ def detect_resources(
     ``cgroup_root`` / ``meminfo_path`` exist so tests can point the
     Linux readers at fixture directories/files.
     """
+    # Host resources do not change during a process; memoize per
+    # (cgroup_root, meminfo_path) so repeated capacity resolution does
+    # not re-spawn sysctl / re-read counters on every lookup. Fixture
+    # roots used by tests are distinct keys and stay uncached-sharing.
+    cache_key = (str(cgroup_root), str(meminfo_path))
+    cached = _DETECT_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
     platform = _platform_name()
 
     # --- CPUs -----------------------------------------------------------
@@ -390,7 +399,7 @@ def detect_resources(
         total_ram = None
         ram_source = "unknown"
 
-    return {
+    result = {
         "effective_cpus": effective_cpus,
         "total_ram_bytes": total_ram,
         "cpu_source": cpu_source,
@@ -399,3 +408,5 @@ def detect_resources(
         "ram_measured": total_ram is not None,
         "platform": platform,
     }
+    _DETECT_CACHE[cache_key] = dict(result)
+    return result

@@ -188,8 +188,8 @@ class DetectionTests(unittest.TestCase):
                 mock.patch.object(concurrency, "probe_concurrency",
                                   return_value={"limit": None, "error": "no key"}):
             fallback = concurrency.detect(self.cfg)
-        self.assertEqual(fallback["limit"], 8)
-        self.assertEqual(fallback["source"], "fallback")
+        self.assertEqual(fallback["limit"], concurrency._fallback_concurrency(self.cfg))
+        self.assertEqual(fallback["source"], "inferred_capacity")
 
     def test_agent_limit_note_invalidates_and_redetects(self):
         self.detect()
@@ -318,8 +318,8 @@ class ProbeProcessTests(unittest.TestCase):
         # next detect() re-probes instead of serving the stale fallback.
         bad_stream = ['{"type": "final", "text": "no numbers here"}']
         first, cfg = self.run_detect(bad_stream)
-        self.assertEqual(first["limit"], concurrency.FALLBACK_CONCURRENCY)
-        self.assertEqual(first["source"], "fallback")
+        self.assertEqual(first["limit"], concurrency._fallback_concurrency(cfg))
+        self.assertEqual(first["source"], "inferred_capacity")
         self.assertTrue(first.get("probe_error"))
         # Nothing authoritative was written: at most a non-authoritative
         # record carrying the probe error.
@@ -346,8 +346,8 @@ class ProbeProcessTests(unittest.TestCase):
         # Even without an injectable runner, a failed probe returns the soft
         # fallback for this call and leaves no authoritative cache behind.
         first, cfg = self.run_detect(['{"type": "error", "error": "boom"}'])
-        self.assertEqual(first["limit"], concurrency.FALLBACK_CONCURRENCY)
-        self.assertEqual(first["source"], "fallback")
+        self.assertEqual(first["limit"], concurrency._fallback_concurrency(cfg))
+        self.assertEqual(first["source"], "inferred_capacity")
         self.assertTrue(first.get("probe_error"))
         cached = concurrency.read_cache(cfg)
         self.assertTrue(

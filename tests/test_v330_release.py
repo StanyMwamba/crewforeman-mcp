@@ -98,12 +98,12 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_config_example_keeps_the_automatic_ceiling(self):
         data = json.loads(CONFIG_EXAMPLE.read_text(encoding="utf-8"))
-        self.assertEqual(data["default_subagents"], 16)
-        self.assertEqual(data["subagent_soft_cap"], 32)
+        self.assertEqual(data["default_subagents"], "auto")
+        self.assertEqual(data["subagent_soft_cap"], "auto")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = load_config(config_path=CONFIG_EXAMPLE,
                               env=_isolated_env(tmp))
-        self.assertEqual(cfg.default_subagents, 16)
+        self.assertEqual(cfg.default_subagents, "auto")
 
     def test_finisher_process_cap_matches_the_8_minute_task_text(self):
         self.assertEqual(harness.FINISHER_MAX_SECONDS, 480.0)
