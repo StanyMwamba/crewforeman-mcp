@@ -197,8 +197,7 @@ key value and is safe to commit. The connector never writes a key to a run
 record, checkpoint or trace, and the generated provider/model overlay carries
 `apiKeyEnv` (a name) only.
 
-- `DEEPSEEK_API_KEY` - optional. Only for direct API tools
-  (`ask_deepseek`/`consult_deepseek`) or custom providers. CLI builders are
+- `DEEPSEEK_API_KEY` - optional. Only for custom providers that name it. CLI builders are
   keyless: `mimo providers login`, `muse login`, `codex login`, dsh native
   saved auth via `~/.dsh/.credentials.yaml`.
 - `ANTHROPIC_API_KEY` - Anthropic (Claude) builders or reviewers.
@@ -212,8 +211,7 @@ CLI-first keyless setup is the default: run `mimo providers login`,
 auth via `~/.dsh/.credentials.yaml` (Harness credentials file is the
 fallback). Never instruct to `export DEEPSEEK_API_KEY` as a default step.
 
-Only for direct API tools (`ask_deepseek`/`consult_deepseek`) or custom
-providers that need an explicit key, add the variable to the client's
+Only for custom providers that need an explicit key, add the variable to the client's
 `env` block (see [CLIENTS.md](CLIENTS.md)):
 
 ```sh

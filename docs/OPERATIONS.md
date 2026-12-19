@@ -148,9 +148,8 @@ selected by an explicit idempotency key, and the attempt history stays auditable
 ### Admission control (P3-1)
 
 `harness_deepseek` and `resume_deepseek` jobs pass through
-`crewforeman_mcp/admission.py`. `ask_deepseek`, `consult_deepseek` and
-`swarm_deepseek` keep their pre-P3 direct-start behaviour, so the Harness cap
-never queues unrelated tools. The operator cap is `max_harness_jobs` (default
+`crewforeman_mcp/admission.py`. Other tools never start a worker job, so the
+Harness cap never queues them. The operator cap is `max_harness_jobs` (default
 **4**, `DSH_MAX_HARNESS_JOBS`); `0` means unlimited. A positive value is clamped to the Harness child capacity detected
 by `concurrency.detect`, so `max_harness_jobs=64` cannot exceed the installed
 Harness limit. Raising the cap above the detected limit only produces a run

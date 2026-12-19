@@ -30,10 +30,10 @@ V350_KEYS = (
 )
 
 EXPECTED_TOOLS = {
-    "ask_deepseek",
-    "consult_deepseek",
-    "swarm_deepseek",
+    "crewforeman_maintenance",
     "crewforeman_list_runs",
+    "crewforeman_read_run",
+    "crewforeman_rate_run",
     "harness_deepseek",
     "crewforeman",
     "resume_deepseek",
@@ -42,8 +42,6 @@ EXPECTED_TOOLS = {
     "crewforeman_status",
     "deepseek_job_cancel",
     "crewforeman_cancel",
-    "crewforeman_read_run",
-    "crewforeman_rate_run",
     "list_skills",
     "read_skill",
     "approve_skill",
@@ -53,7 +51,6 @@ EXPECTED_TOOLS = {
     "keep_awake",
     "take_screenshot",
     "restart_client_app",
-    "crewforeman_maintenance",
 }
 
 
@@ -79,7 +76,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(response["result"]["serverInfo"]["version"], "4.2.2")
         instructions = response["result"]["instructions"]
         self.assertTrue(instructions.startswith(f"crewforeman-mcp {config.SERVER_VERSION}:"))
-        for phrase in ("consult_deepseek", "resume", "checkpoints",
+        for phrase in ("crewforeman", "resume", "checkpoints",
                        "progress notifications", "cancellation", "permission presets",
                        "ok_below_gate"):
             self.assertIn(phrase, instructions, phrase)
@@ -102,7 +99,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         text = README.read_text(encoding="utf-8")
         docs = "\n".join(path.read_text(encoding="utf-8")
                           for path in (REPO_ROOT / "docs").glob("*.md"))
-        self.assertEqual(len(server.TOOLS), 24)
+        self.assertEqual(len(server.TOOLS), 21)
         self.assertEqual({tool["name"] for tool in server.TOOLS}, EXPECTED_TOOLS)
         for phrase in ("DSH_PERMISSION_MODE", "sandbox-exec", "Seatbelt",
                        "dsh_transport", "--profile sdk", "resume_deepseek",

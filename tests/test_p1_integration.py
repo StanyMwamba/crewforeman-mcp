@@ -269,8 +269,8 @@ class SchemaContractTests(unittest.TestCase):
 
     def test_tool_names_and_additive_schema_fields(self):
         tools = {tool["name"]: tool for tool in server.TOOLS}
-        # Section J: 20 canonical + 4 deprecated aliases.
-        self.assertEqual(len(tools), 24)
+        # 4.2.2: 17 canonical + 4 deprecated aliases (ask/consult/swarm removed).
+        self.assertEqual(len(tools), 21)
         for name in ("crewforeman", "harness_deepseek"):
             self.assertIn("idempotency_key",
                           tools[name]["inputSchema"]["properties"])

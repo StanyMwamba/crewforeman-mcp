@@ -43,13 +43,17 @@ class NoDefaultModelTests(unittest.TestCase):
 
 
 class VendorNeutralToolNamesTests(unittest.TestCase):
-    def test_unpublished_list_name_still_resolves(self):
-        names = {tool["name"] for tool in server.TOOLS}
-        self.assertIn("crewforeman_list_runs", names)
-        self.assertNotIn("crewforeman_runs", names)
-        self.assertEqual(server.LEGACY_TOOL_ALIASES["crewforeman_runs"],
-                         "crewforeman_list_runs")
+    RENAMES = {"deepseek_maintenance": "crewforeman_maintenance",
+               "list_deepseek_runs": "crewforeman_list_runs",
+               "read_deepseek_run": "crewforeman_read_run",
+               "rate_deepseek_run": "crewforeman_rate_run"}
 
+    def test_new_names_listed_and_old_names_hidden_aliases(self):
+        names = {tool["name"] for tool in server.TOOLS}
+        for old, new in self.RENAMES.items():
+            self.assertIn(new, names)
+            self.assertNotIn(old, names)
+            self.assertEqual(server.LEGACY_TOOL_ALIASES[old], new)
 
 if __name__ == "__main__":
     unittest.main()

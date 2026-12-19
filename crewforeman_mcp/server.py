@@ -46,71 +46,6 @@ COMMON_PROPS = {
 
 TOOLS = [
     {
-        "name": "ask_deepseek",
-        "execution": {"taskSupport": "optional"},
-        "description": (
-            "Send a task to ONE DeepSeek agent (cheap, fast) and get its answer. Every run is saved "
-            "so the user can check it. Use for routine work: summarizing long files, drafting, "
-            "rewriting, first-pass analysis. Attach local text files with `files` instead of pasting "
-            "them. Do not send confidential or personal data."
-        ),
-        "inputSchema": {"type": "object", "properties": dict(
-            COMMON_PROPS,
-            temperature={"type": "number", "description": "Optional sampling temperature."},
-        ), "required": ["prompt"]},
-    },
-    {
-        "name": "consult_deepseek",
-        "description": (
-            "Ask 2-3 configured OpenAI-compatible models the same question independently and "
-            "return each answer separately; there is no judge and no synthesis. Models come from "
-            "`models` (for example ['deepseek:deepseek-flash', 'openai:gpt-4o-mini']) or the "
-            "`consult_models` config. Keys are read from the environment variables named by "
-            "`providers` config; keys are never stored. Do not send confidential or personal data."
-        ),
-        "execution": {"taskSupport": "optional"},
-        "inputSchema": {"type": "object", "properties": dict(
-            COMMON_PROPS,
-            models={"type": "array", "items": {"type": "string"},
-                    "description": "Model ids, optionally `provider:model`. Default: consult_models."},
-            temperature={"type": "number", "description": "Optional sampling temperature."},
-        ), "required": ["prompt"]},
-    },
-    {
-        "name": "swarm_deepseek",
-        "execution": {"taskSupport": "optional"},
-        "description": (
-            "EXPERIMENTAL: solve a task with an ADAPTIVE SWARM of DeepSeek agents. Agents work in "
-            "parallel from different angles; a judge agent compares their answers and writes the best "
-            "final answer. It starts small and adds agents only while the judge is not confident, so easy "
-            "tasks stay fast and cheap. Optional limits on agents, cost and time. Every agent's answer and "
-            "the judge's decision are saved. This path is experimental: prefer harness_deepseek for real "
-            "deliverables. Do not send confidential or personal data."
-        ),
-        "inputSchema": {"type": "object", "properties": dict(
-            COMMON_PROPS,
-            start_agents={"type": "integer", "minimum": 1,
-                          "description": "Agents in the first round (default 3, minimum 1)."},
-            max_agents={"type": "integer", "minimum": 1,
-                        "description": ("Never raised. Hard cap on agents in total (default 40); the "
-                                        "first round is reduced to it.")},
-            confidence_target={"type": "number", "minimum": 0, "maximum": 1,
-                               "description": ("Stop when the judge's confidence reaches this "
-                                               "(0..1, default 0.85; 0 is honoured and stops after "
-                                               "the first round).")},
-            max_cost_usd={"type": "number", "minimum": 0,
-                          "description": ("Whole-swarm estimated-cost limit in USD (finite, >= 0; "
-                                          "0 starts no call). One in-flight call can exceed the "
-                                          "remaining budget by its own cost; an unpriced model "
-                                          "stops the swarm after that call.")},
-            max_seconds={"type": "number", "minimum": 0,
-                         "description": ("Whole-swarm time limit in seconds (finite, >= 0; 0 starts "
-                                         "no call; checked before every agent, judge and round).")},
-            max_tokens={"type": "integer", "minimum": 1,
-                        "description": "Optional per-answer token cap (integer >= 1)."},
-        ), "required": ["prompt"]},
-    },
-    {
         "name": "crewforeman_list_runs",
         "description": "List the most recent saved CrewForeman runs (id, date, type, model, tokens, cost, status).",
         "inputSchema": {"type": "object", "properties": {
@@ -120,7 +55,7 @@ TOOLS = [
         "name": "crewforeman",
         "execution": {"taskSupport": "optional"},
         "description": (
-            "Run a task through a CrewForeman worker (MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) in headless mode. Unlike ask/swarm (text only), worker "
+            "Run a task through a CrewForeman worker (MiMo Code `mimo`, Muse Code `muse`, DeepSeek Harness `dsh`) in headless mode. Worker "
             "agents can use tools: read and write files in the workspace folder, run bash and code, search "
             "the web, and start worker subagents in parallel (workflow). Use for tasks that need to build, "
             "run or check something. Automatic sizing fills the first wave up to available host and worker "
@@ -523,8 +458,9 @@ TOOLS = [
 
 # Section J tool rename: the vendor-neutral `crewforeman*` names above are
 # canonical. The old DeepSeek-named tools stay listed as deprecated aliases
-# so existing clients keep working; `ask_deepseek`/`consult_deepseek` keep
-# their names (they really call the DeepSeek API).
+# so existing clients keep working.  4.2.2 removed the direct DeepSeek API
+# tools (ask/consult/swarm): text work goes through a worker CLI such as the
+# DeepSeek Harness, MiMo Code or Muse Code, like any other job.
 TOOL_RENAMES = {
     "harness_deepseek": "crewforeman",
     "deepseek_job_status": "crewforeman_status",
@@ -1710,18 +1646,6 @@ def _job_options():
     return _job_handler_options()
 
 
-def bg_ask(args, cfg=None):
-    return jobs.start_job("ask_deepseek", args, cfg=cfg, **_job_options())
-
-
-def bg_consult(args, cfg=None):
-    return jobs.start_job("consult_deepseek", args, cfg=cfg, **_job_options())
-
-
-def bg_swarm(args, cfg=None):
-    return jobs.start_job("swarm_deepseek", args, cfg=cfg, **_job_options())
-
-
 def bg_harness(args, cfg=None):
     # The internal job tool name stays `harness_deepseek` so admission,
     # dedupe and queue behaviour are byte-identical under the new name.
@@ -1736,9 +1660,6 @@ def bg_resume(args, cfg=None):
 
 
 TOOL_IMPL = {
-    "ask_deepseek": tool_ask,
-    "consult_deepseek": tool_consult,
-    "swarm_deepseek": tool_swarm,
     "crewforeman_list_runs": tool_list,
     "crewforeman_read_run": tool_read,
     "crewforeman_status": tool_status,
@@ -1763,9 +1684,6 @@ TOOL_IMPL = {
 }
 
 HANDLERS = {
-    "ask_deepseek": bg_ask,
-    "consult_deepseek": bg_consult,
-    "swarm_deepseek": bg_swarm,
     "crewforeman": bg_harness,
     "crewforeman_resume": bg_resume,
     "harness_deepseek": bg_harness,
@@ -1796,7 +1714,6 @@ LEGACY_TOOL_ALIASES = {
     "restart_claude_app": "restart_client_app",
     "deepseek_maintenance": "crewforeman_maintenance",
     "list_deepseek_runs": "crewforeman_list_runs",
-    "crewforeman_runs": "crewforeman_list_runs",
     "read_deepseek_run": "crewforeman_read_run",
     "rate_deepseek_run": "crewforeman_rate_run",
 }
@@ -2266,15 +2183,12 @@ def dispatch(method, params=None, tool_mode="all", cfg=None, context=None):
             instructions = (
                 "Host helper tools only: keep_awake, take_screenshot and "
                 "restart_client_app. Start the server without --tools mac to "
-                "expose the DeepSeek and Harness tools.")
+                "expose the crew tools.")
         else:
             instructions = (
                 f"crewforeman-mcp {SERVER_VERSION}: a generic MCP stdio server "
-                "for DeepSeek "
-                "text models and the separately installed DeepSeek Harness. Use "
-                "ask_deepseek for one cheap text call; consult_deepseek for "
-                "independent answers from configured OpenAI-compatible models; "
-                "swarm_deepseek is experimental. Use crewforeman for work that "
+                "that runs coding crews through installed worker CLIs (DeepSeek "
+                "Harness, MiMo Code, Muse Code, Codex). Use crewforeman for work that "
                 "must build, run or check files: it applies permission presets, "
                 "sizes the team, runs bounded waves, checkpoints every phase, resumes from "
                 "them, "

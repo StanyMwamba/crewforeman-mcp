@@ -72,13 +72,11 @@ class ToolAliasTests(unittest.TestCase):
             self.assertIs(server.TOOL_IMPL[new_name],
                           server.TOOL_IMPL[old_name])
 
-    def test_ask_and_consult_keep_their_names(self):
+    def test_direct_deepseek_api_tools_removed(self):
         tools = _tools_by_name(self.cfg)
-        for name in ("ask_deepseek", "consult_deepseek"):
-            self.assertIn(name, tools)
-            self.assertNotIn("Deprecated", tools[name]["description"])
-        self.assertIs(server.HANDLERS["ask_deepseek"], server.bg_ask)
-        self.assertIs(server.HANDLERS["consult_deepseek"], server.bg_consult)
+        for name in ("ask_deepseek", "consult_deepseek", "swarm_deepseek"):
+            self.assertNotIn(name, tools)
+            self.assertNotIn(name, server.HANDLERS)
 
     def test_status_routing_matches_for_both_names(self):
         # No run id: both names take the same side-effect-free list path.

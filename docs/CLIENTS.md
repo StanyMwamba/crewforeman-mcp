@@ -9,7 +9,7 @@ Placeholders in the snippets:
 - `/path/to/crewforeman-mcp` - absolute path to the installed console script.
   Replace it everywhere. A bare `crewforeman-mcp` works when the command is on
   `PATH`; on Windows the script may be `crewforeman-mcp.exe`.
-- `YOUR_DEEPSEEK_API_KEY` - optional. Only for direct API tools (`ask_deepseek`/`consult_deepseek`), which require `DEEPSEEK_API_KEY` in the server environment, or a `providers[]` entry whose `api_key_env` names it. Keyless by default: CLI builders use native auth.
+- `YOUR_DEEPSEEK_API_KEY` - optional. Only for a `providers[]` entry whose `api_key_env` names it. Keyless by default: CLI builders use native auth.
 - `YOUR_ANTHROPIC_API_KEY`, `YOUR_MOONSHOT_API_KEY` (or `YOUR_KIMI_API_KEY`) -
   optional, only for those vendors.
 - `YOUR_MIMO_API_KEY`, `MIMO_BIN` - optional. `MIMO_API_KEY` is a documented fallback key variable for MiMo Code workers (primary auth is `mimo providers login`); `MIMO_BIN` names the binary.
@@ -54,8 +54,7 @@ Existing entries that use the `deepseek` server name, the
 Clients differ in the wrapper key (`mcpServers` or `servers`) and in where the
 file lives.
 
-Optional env entry, only for direct API tools (`ask_deepseek` /
-`consult_deepseek`) or an explicitly configured `providers[]` entry. The
+Optional env entry, only for an explicitly configured `providers[]` entry. The
 default snippets above stay keyless; replace the placeholder locally and
 never commit a real key:
 
@@ -327,8 +326,9 @@ The main build tool is vendor-neutral: `crewforeman`, with `crewforeman_status`,
 `harness_deepseek`, `deepseek_job_status`, `deepseek_job_cancel` and
 `resume_deepseek` still work as deprecated aliases (they are listed with
 "Deprecated, use crewforeman..."), so existing client configurations keep
-working. `ask_deepseek` and `consult_deepseek` keep their names: they really
-call the DeepSeek API. A job that runs on a non-Harness worker is reported as
+working. The direct DeepSeek API tools (`ask_deepseek`, `consult_deepseek`,
+`swarm_deepseek`) were removed in 4.2.2: text work goes through an installed
+worker CLI like any other job. A job that runs on a non-Harness worker is reported as
 "CrewForeman job ... (worker: ..., model: ...)"; Harness-worker jobs keep the
 historical "DeepSeek job" wording.
 

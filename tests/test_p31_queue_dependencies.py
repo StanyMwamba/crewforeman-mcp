@@ -417,17 +417,17 @@ class SchemaTests(unittest.TestCase):
         names = [tool["name"] for tool in server.TOOLS]
         # Section J: vendor-neutral canonicals plus the old names kept as
         # deprecated aliases (same schema/handler, "Deprecated, use ..." note).
-        self.assertEqual(len(names), 24)
+        self.assertEqual(len(names), 21)
         self.assertEqual(sorted(names), sorted([
-            "approve_skill", "ask_deepseek", "consult_deepseek",
+            "approve_skill",
             "crewforeman", "crewforeman_cancel", "crewforeman_resume",
-            "crewforeman_status",
+            "crewforeman_status", "crewforeman_maintenance",
+            "crewforeman_list_runs", "crewforeman_read_run", "crewforeman_rate_run",
             "deepseek_job_cancel", "deepseek_job_status",
-            "crewforeman_maintenance", "harness_deepseek", "keep_awake",
-            "crewforeman_list_runs", "list_skills", "crewforeman_rate_run",
-            "crewforeman_read_run", "read_skill", "reject_skill",
+            "harness_deepseek", "keep_awake", "list_skills",
+            "read_skill", "reject_skill",
             "restart_client_app", "resume_deepseek", "retire_skill",
-            "rollback_skill", "swarm_deepseek", "take_screenshot",
+            "rollback_skill", "take_screenshot",
         ]))
         self.assertIn("crewforeman", names)
         harness = next(tool for tool in server.TOOLS

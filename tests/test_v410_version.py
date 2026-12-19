@@ -36,10 +36,8 @@ class Version410Tests(unittest.TestCase):
 
     def test_changelog_410_before_historical_400(self):
         text = _read("CHANGELOG.md")
-        self.assertIn("## 4.1.1", text)
         self.assertIn("## 4.1.0", text)
         self.assertIn("## 4.0.0", text)
-        self.assertLess(text.index("## 4.1.1"), text.index("## 4.1.0"))
         self.assertLess(text.index("## 4.1.0"), text.index("## 4.0.0"))
         # Historical entries are preserved after the 4.0.0 heading.
         self.assertLess(text.index("## 4.0.0"), text.index("## 3.15.1"))

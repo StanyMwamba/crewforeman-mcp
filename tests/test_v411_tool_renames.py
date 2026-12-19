@@ -64,7 +64,7 @@ class V411ToolRenameTests(unittest.TestCase):
             self.assertIn(name, names)
         for name in OLD_NAMES:
             self.assertNotIn(name, names)
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 21)  # 4.2.2 removed ask/consult/swarm
         self.assertEqual(len(names), len(set(names)))
 
     def test_schemas_preserved_and_handler_identity(self):
@@ -180,11 +180,10 @@ class V411ToolRenameTests(unittest.TestCase):
             self.assertTrue(
                 tools[old_name]["description"].startswith(
                     "Deprecated, use "), old_name)
-        for name in ("ask_deepseek", "consult_deepseek"):
-            self.assertIn(name, tools)
+        for name in ("ask_deepseek", "consult_deepseek", "swarm_deepseek"):
+            self.assertNotIn(name, tools)  # removed in 4.2.2
         self.assertEqual(server.LEGACY_TOOL_ALIASES, {
             **PAIRS,
-            "crewforeman_runs": "crewforeman_list_runs",
             "keep_mac_awake": "keep_awake",
             "mac_screenshot": "take_screenshot",
             "restart_claude_app": "restart_client_app",

@@ -50,11 +50,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   config must set `builder_model`/`builder_provider` (or an explicit
   `dsh_model`); otherwise the call is refused with a clear message.
   Resumed runs keep the model recorded in their own spec.
+- Includes the 4.1.1 tool renames (`crewforeman_maintenance`,
+  `crewforeman_list_runs`, `crewforeman_read_run`, `crewforeman_rate_run`;
+  old names hidden but still callable).
+- Removed: the direct DeepSeek API tools `ask_deepseek`, `consult_deepseek`
+  and `swarm_deepseek`. Text work now goes through an installed worker
+  CLI (DeepSeek Harness, MiMo Code, Muse Code, Codex) like any other job.
 - Fixed: the headless browser probe and evidence renders pass
   `--use-mock-keychain` on macOS. They run with a throwaway `HOME`, which
   made macOS show "Keychain Not Found" dialogs for Chrome and Edge.
-- `crewforeman_runs` is accepted as a hidden alias of
-  `crewforeman_list_runs`.
 
 ## 4.2.1
 

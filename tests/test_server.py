@@ -48,7 +48,7 @@ class ServerProtocolTests(unittest.TestCase):
     def test_tools_list_keeps_all_legacy_tools(self):
         response = server.dispatch("tools/list", cfg=self.cfg())
         tools = {tool["name"]: tool for tool in response["result"]["tools"]}
-        for name in ("ask_deepseek", "swarm_deepseek", "harness_deepseek",
+        for name in ("harness_deepseek",
                      "deepseek_job_status", "crewforeman_list_runs", "crewforeman_read_run",
                      "keep_awake", "take_screenshot", "restart_client_app"):
             self.assertIn(name, tools)
@@ -65,7 +65,6 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertIn("quality_rounds", harness["properties"])
         self.assertIn("independent_review", harness["properties"])
         self.assertIn("skill", harness["properties"])
-        self.assertIn("EXPERIMENTAL", tools["swarm_deepseek"]["description"])
         self.assertIn("separate fresh worker reviewer", tools["harness_deepseek"]["description"].lower())
         description = tools["harness_deepseek"]["description"]
         self.assertIn("fills the first wave", description)
@@ -101,7 +100,7 @@ class ServerProtocolTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32602)
 
     def test_tool_error_is_returned_as_content(self):
-        response = server.dispatch("tools/call", {"name": "crewforeman_read_run",
+        response = server.dispatch("tools/call", {"name": "read_deepseek_run",
                                                   "arguments": {"run_id": "missing"}}, cfg=self.cfg())
         self.assertTrue(response["result"]["isError"])
         self.assertIn("Error:", response["result"]["content"][0]["text"])
@@ -119,14 +118,12 @@ class ServerProtocolTests(unittest.TestCase):
                                                   "arguments": {"action": "status"}}, cfg=self.cfg())
         self.assertFalse(response["result"]["isError"])
 
-    def test_ask_via_protocol_with_background_job(self):
-        with FakeDeepSeekServer() as fake:
-            cfg = self.cfg(base_url=fake.base_url)
-            with mock.patch.dict(os.environ, base_env(self.root, base_url=fake.base_url), clear=False):
-                response = server.dispatch("tools/call", {"name": "ask_deepseek", "arguments": {
-                    "prompt": "protocol hello", "wait_seconds": 30}}, cfg=cfg)
-            self.assertFalse(response["result"]["isError"], response)
-            self.assertIn("DeepSeek run", response["result"]["content"][0]["text"])
+    def test_direct_deepseek_api_tools_are_gone(self):
+        # 4.2.2: ask/consult/swarm were removed; text work goes through a worker.
+        for name in ("ask_deepseek", "consult_deepseek", "swarm_deepseek"):
+            response = server.dispatch("tools/call", {"name": name, "arguments": {
+                "prompt": "hello"}}, cfg=self.cfg())
+            self.assertIn("Unknown tool", response["error"]["message"])
 
     def test_ping_and_unknown_method(self):
         self.assertEqual(server.dispatch("ping", cfg=self.cfg())["result"], {})
@@ -145,9 +142,9 @@ class ServerProtocolTests(unittest.TestCase):
             return "task finished"
 
         cfg = self.cfg()
-        with mock.patch.dict(server.HANDLERS, {"ask_deepseek": fake_handler}):
+        with mock.patch.dict(server.HANDLERS, {"crewforeman_list_runs": fake_handler}):
             response = server.dispatch("tools/call", {
-                "name": "ask_deepseek",
+                "name": "crewforeman_list_runs",
                 "arguments": {"prompt": "progress test"},
                 "_meta": {"progressToken": "tok-1"},
                 "task": {"ttl": 60000},

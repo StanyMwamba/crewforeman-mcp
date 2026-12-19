@@ -215,22 +215,6 @@ class SwarmLimitTests(unittest.TestCase):
                 self.assertIn("Invalid swarm option", run["error"])
                 self.assertEqual(run["agents_used"], 0)
 
-    def test_schema_documents_the_enforced_contract(self):
-        tools = server.dispatch("tools/list", cfg=self.cfg())["result"]["tools"]
-        swarm = {tool["name"]: tool for tool in tools}["swarm_deepseek"]
-        props = swarm["inputSchema"]["properties"]
-        self.assertEqual(props["start_agents"]["minimum"], 1)
-        self.assertEqual(props["max_agents"]["minimum"], 1)
-        self.assertEqual(props["confidence_target"]["minimum"], 0)
-        self.assertEqual(props["confidence_target"]["maximum"], 1)
-        self.assertEqual(props["max_cost_usd"]["minimum"], 0)
-        self.assertEqual(props["max_seconds"]["minimum"], 0)
-        self.assertIn("Never raised", props["max_agents"]["description"])
-        self.assertIn("0 is honoured", props["confidence_target"]["description"])
-        self.assertIn("0 starts no call", props["max_cost_usd"]["description"])
-        self.assertIn("0 starts no call", props["max_seconds"]["description"])
-        self.assertIn("in-flight", props["max_cost_usd"]["description"])
-
 
 if __name__ == "__main__":
     unittest.main()

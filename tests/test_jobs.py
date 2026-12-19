@@ -212,20 +212,6 @@ class JobTests(unittest.TestCase):
         self.assertEqual(state["status"], "error")
         self.assertIn("expected failure", state["error"])
 
-    def test_start_job_background_ask(self):
-        with FakeDeepSeekServer() as fake:
-            env = base_env(self.root, base_url=fake.base_url)
-            cfg = load_config(config_path=self.root / "config.json", env=env)
-            with mock.patch.dict(os.environ, env, clear=False):
-                text = jobs.start_job("ask_deepseek", {"prompt": "background hello"},
-                                      cfg=cfg, wait=30)
-            self.assertIn("DeepSeek run", text)
-            runs = list((self.root / "runs").glob("*.json"))
-            self.assertEqual(len(runs), 1)
-            run = json.loads(runs[0].read_text(encoding="utf-8"))
-            self.assertEqual(run["status"], "ok")
-            self.assertIn(run["id"], jobs.tool_status({}, cfg))
-
     def test_malformed_spec_and_bad_run_id_do_not_escape(self):
         env = base_env(self.root)
         cfg = load_config(config_path=self.root / "config.json", env=env)
