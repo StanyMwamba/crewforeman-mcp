@@ -38,23 +38,6 @@ Register the command in your [MCP client](docs/CLIENTS.md).
 
 Submit a brief and workspace with `crewforeman`. Track the run with `crewforeman_status` and answer pending questions with `crewforeman_resume`.
 
-## Run any number of agents
-
-With manual sizing, `subagents` may be any positive integer N (50, 200, ...).
-Agents run in waves of `ceil(N / concurrency)` waves; simultaneous
-(running-at-once) agents are still capped at host concurrency (CPUs-2 / RAM
-bound, lowered by any worker limit), and the extras run in later waves. The
-job deadline and cost caps still apply to the whole run.
-
-- Env/config: `CREWFOREMAN_TEAM_SIZING_POLICY=manual` (or
-  `team_sizing_policy: manual`). No fixed ceiling or wave-count cap applies;
-  `max_waves` (default 4) only derives the automatic total
-  (`host_concurrency x max_waves`, 36 on a 9-slot host), and an explicit
-  `max_explicit_subagents_ceiling` when set still tightens automatic/explicit
-  config caps.
-- Call params (any size): `subagents=50`, `crosscheck_crews=5`,
-  `crosscheck_crew_size=10`.
-
 ## Documentation
 
 | Page | Contents | Page | Contents |
