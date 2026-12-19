@@ -12,6 +12,8 @@ New MCP jobs fill the first wave up to the estimated host and worker limits. Cre
 
 The operator sets `team_sizing_policy` in server configuration or `CREWFOREMAN_TEAM_SIZING_POLICY` in the environment. The default `automatic` ignores caller counts, including zero and per-worker counts. `advisory` records the suggestion without limiting the first wave. `manual` honours any positive explicit count N; it runs in `ceil(N / concurrency)` waves. Resume keeps the saved plan.
 
+Example with `manual`: `subagents=50`, `crosscheck_crews=5`, `crosscheck_crew_size=10`. Agents beyond host concurrency run in later waves; the deadline and cost caps still cover the whole job.
+
 ### Automatic capacity
 
 When a sizing key is `auto`, CrewForeman derives it from the host instead of a fixed number. `crewforeman_mcp/resources.py` detects effective CPUs without logging host identifiers (process affinity where available, the cgroup CPU quota on Linux, otherwise `os.cpu_count()`) and total RAM (`/proc/meminfo` and cgroup limits on Linux, `sysctl` on macOS/BSD, `GlobalMemoryStatusEx` via ctypes on Windows, `os.sysconf` elsewhere); each dimension is labelled measured or fallback. `crewforeman_mcp/capacity.py` then applies one shared heuristic:
