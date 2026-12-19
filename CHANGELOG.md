@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+- Fixed: an explicit `independent_review=false` is now honoured in
+  standard and crosscheck modes — no reviewer is selected, no reviewer
+  preflight runs, and a successful build finishes as `ok_unreviewed`
+  (`review_passed=false`, `independent_review_declined=true`) instead of
+  pausing for a reviewer choice; the decline survives resume, while
+  derived-disabled runs keep plain `ok`.
+
+- Fixed: `depends_on` now follows the resume chain
+  (`resumed_as`/`resumed_from`): admission classifies the newest run,
+  `finished` accepts a `needs_input` pause as terminal, `success` keeps
+  waiting on the newest run, and queued dependents are repointed to the
+  resumed run on revive instead of waiting forever.
+
+- Remove the fixed 64 explicit-agent ceiling and the `max_waves` 10 cap:
+  `max_waves` and `max_explicit_subagents_ceiling` accept any positive int
+  (ceiling still tightens config when set; derived default total stays
+  `concurrency x 4`). Manual sizing accepts any positive `subagents` N,
+  run in `ceil(N / concurrency)` waves with at-once capped at host
+  concurrency. Crosscheck `crosscheck_crews`/`crosscheck_crew_size` are
+  unbounded, including removal of their schema maxima.
+
 - Fill the first MCP wave from current host and worker capacity. Only
   operators can opt into manual counts or advisory suggestions.
 
@@ -20,6 +41,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `muse-ember-1.1` special cases (fresh exact row only, never prefix-guessed;
   unknown never invents a rate or blocks an uncapped job). Make the backup
   builder uncapped by default; explicit dollar caps only.
+
+## 4.2.2
+
+- Changed: CrewForeman has no built-in default model any more
+  (it was `deepseek-flash`). A new `crewforeman` job must name its
+  builder (`builder_model`, `builder_provider` or `workers`), or the
+  config must set `builder_model`/`builder_provider` (or an explicit
+  `dsh_model`); otherwise the call is refused with a clear message.
+  Resumed runs keep the model recorded in their own spec.
+- Fixed: the headless browser probe and evidence renders pass
+  `--use-mock-keychain` on macOS. They run with a throwaway `HOME`, which
+  made macOS show "Keychain Not Found" dialogs for Chrome and Edge.
+- `crewforeman_runs` is accepted as a hidden alias of
+  `crewforeman_list_runs`.
+
+## 4.2.1
+
+- Bounded plan-repair round for invalid crosscheck plans: one repair attempt
+  instead of an immediate failure, with the score not zeroed for a repairable
+  plan; below-gate results now report the retained worktree, patch, and
+  apply-anyway resume path.
+- File-mode gate: mode changes are checked by the gate (configurable via
+  `gate_allow_mode_changes`), and patch application preserves file modes
+  (skipped on Windows where modes do not apply).
+- `max_concurrency` override (config / `CREWFOREMAN_MAX_CONCURRENCY`) clamped
+  to the RAM bound, with configurable RAM-per-agent, RAM reserve, and CPU
+  reserve settings; remote-model workers mostly wait on the network, so the
+  CPU bound stays a safe default without being the only limit.
+- `--capacity` now prints the resolved value and its source per setting.
+- Reviewer degradation: a reviewer that cannot run degrades to
+  `ok_unreviewed` instead of failing an otherwise successful build.
+- Write-set prose-token filter: prose tokens in write sets no longer trigger
+  spurious findings.
+- Daily spend alert default raised to 25 USD and never blocks a run (the
+  separate daily limit remains opt-in).
+
+## 4.2.0
+
+- Add `max_waves` (config `max_waves` or env `CREWFOREMAN_MAX_WAVES`, 1-10,
+  default 4): the explicit-agent total is now `host_concurrency x max_waves`
+  (36 on a 9-slot host by default, 54 at 6 waves) instead of a fixed x4.
+  Simultaneous agents are still capped at host concurrency; extra agents run
+  in later waves.
+- Add `max_explicit_subagents_ceiling` (1-64 or null, env
+  `CREWFOREMAN_MAX_EXPLICIT_SUBAGENTS_CEILING`): an explicit
+  `max_explicit_subagents` may raise the total only up to this ceiling.
+  Without a ceiling an explicit raise cannot exceed the derived `max_waves`
+  total.
+- Manual team sizing now honours requested `subagents`, `crosscheck_crews`
+  and `crosscheck_crew_size` counts up to the raised hard maximum; automatic
+  sizing still strips them. Oversized requests fail with guidance naming
+  `max_waves` / `CREWFOREMAN_MAX_WAVES` and the ceiling.
+- 50-agent recipe: `team_sizing_policy=manual` (or
+  `CREWFOREMAN_TEAM_SIZING_POLICY=manual`), `CREWFOREMAN_MAX_WAVES=6`,
+  optional `max_explicit_subagents=50` with
+  `max_explicit_subagents_ceiling=64`, then call with `subagents=50`,
+  `crosscheck_crews=5`, `crosscheck_crew_size=10`.
 
 ## 4.1.1
 

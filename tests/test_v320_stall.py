@@ -392,7 +392,7 @@ class HarnessStallIntegrationTests(unittest.TestCase):
         self.assertLess(elapsed, 8.0,
                         "normal exit hung on inherited stdout for %.3f s"
                         % elapsed)
-        self.assertEqual(run["status"], "ok")
+        self.assertEqual(run["status"], "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("answer"), "done")
         self.assertIn("deliverable.md", run["output_files"])
 

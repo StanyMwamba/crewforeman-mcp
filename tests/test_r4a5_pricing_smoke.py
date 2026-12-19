@@ -814,7 +814,7 @@ class MuseRunRecordUsageTests(_FakeRoot):
                     _text, run, _path = H.run_harness(args, cfg)
         probe.assert_not_called()
         quota.assert_not_called()
-        self.assertEqual(run["status"], "ok")
+        self.assertEqual(run["status"], "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertAlmostEqual(run["job_cost_usd"], 0.065736)
 
     def test_cancelled_run_keeps_streamed_usage(self):

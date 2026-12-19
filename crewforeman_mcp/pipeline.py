@@ -1262,14 +1262,14 @@ def _diff_files(workspace, base, excludes):
     return files
 
 
-def capture_patch(run, cfg, workspace):
+def capture_patch(run, cfg, workspace, force=False):
     """Capture a binary-safe patch plus a sha256 sidecar.  Best effort."""
 
     result = {"ok": False, "complete": False, "path": None, "sidecar": None,
               "sha256": None, "bytes": 0, "files": [], "base_commit": None}
     try:
         pipe = run.get("pipeline") if isinstance(run, dict) else None
-        if isinstance(pipe, dict) and pipe.get("enabled") is False:
+        if isinstance(pipe, dict) and pipe.get("enabled") is False and not force:
             result["reason"] = "pipeline_disabled"
             return result
         ws = _absolute(workspace or "")
@@ -1507,6 +1507,71 @@ def _release_lock(cfg):
         pass
 
 
+def apply_anyway(cfg, run):
+    """Apply a below-gate run's captured patch to the canonical workspace.
+
+    Best effort and never raises: captures a forced patch from the run
+    worktree first when no patch record exists, then serially reintegrates.
+    Returns {ok, status, applied, reason, patch_path, worktree}."""
+    result = {"ok": False, "status": "manual", "applied": False,
+              "reason": None, "patch_path": None, "worktree": None}
+    try:
+        if not isinstance(run, dict):
+            return {"ok": False, "status": "manual",
+                    "reason": "canonical_or_run_missing", "applied": False,
+                    "patch_path": None, "worktree": None}
+        pipe = run.get("pipeline") if isinstance(run.get("pipeline"), dict) else {}
+        patchrec = pipe.get("patch") if isinstance(pipe.get("patch"), dict) else {}
+        _ff_run_id = (_run_id(run) or run.get("id") or patchrec.get("run_id")
+                      or pipe.get("run_id"))
+        _ff_wt = (pipe.get("worktree") or run.get("worktree")
+                  or patchrec.get("worktree")
+                  or pipe.get("canonical_workspace")
+                  or run.get("canonical_workspace") or run.get("workspace")
+                  or pipe.get("canonical") or run.get("canonical"))
+        if not _ff_run_id and not _ff_wt:
+            return {"ok": False, "status": "manual",
+                    "reason": "canonical_or_run_missing", "applied": False,
+                    "patch_path": None, "worktree": None}
+        canonical_raw = pipe.get("canonical_workspace") or run.get("workspace") or ""
+        canonical = (_absolute(os.path.expanduser(str(canonical_raw)))
+                     if canonical_raw else "")
+        wt_raw = pipe.get("worktree") or run.get("worktree") or canonical_raw
+        wt = (_absolute(os.path.expanduser(str(wt_raw))) if wt_raw else "")
+        result["worktree"] = wt or None
+        result["patch_path"] = patchrec.get("path") or run.get("patch_path")
+        run_id = _run_id(run) or run.get("id") or patchrec.get("run_id") or pipe.get("run_id")
+        if not result["patch_path"] and wt and os.path.isdir(wt):
+            try:
+                cap = capture_patch(run, cfg, wt, force=True)
+            except Exception as exc:
+                cap = {"ok": False, "reason": str(exc)[:200]}
+            if isinstance(cap, dict) and cap.get("path"):
+                result["patch_path"] = cap.get("path")
+                run_id = run_id or cap.get("run_id")
+                patchrec = pipe.get("patch") if isinstance(pipe.get("patch"), dict) else {}
+            elif isinstance(cap, dict):
+                result["reason"] = cap.get("reason") or "patch_capture_failed"
+        if not canonical or not run_id:
+            result["reason"] = result["reason"] or "canonical_or_run_missing"
+            return result
+        res = serial_reintegrate(cfg, canonical, run_id)
+        if not isinstance(res, dict):
+            res = {}
+        applied_list = res.get("applied") or []
+        applied = bool(applied_list) or str(res.get("status") or "") in ("installed", "applied", "success")
+        result["ok"] = bool(res.get("ok")) or applied
+        result["status"] = res.get("status") or ("applied" if applied else "manual")
+        result["applied"] = applied
+        result["reason"] = res.get("reason")
+        if not applied and not result["reason"]:
+            result["reason"] = "manual_apply_required"
+        return result
+    except Exception as exc:
+        result["reason"] = str(exc)[:300]
+        return result
+
+
 def _safe_rel(value):
     cleaned, _bad = _clean_item(value)
     if not cleaned or cleaned.startswith(".."):
@@ -1537,6 +1602,10 @@ def _safe_copy(source_root, destination_root, rel):
             return False
         os.makedirs(os.path.dirname(destination), exist_ok=True)
         shutil.copy2(source, destination)
+        try:
+            shutil.copymode(source, destination)
+        except Exception:
+            pass
         return True
     except OSError:
         return False

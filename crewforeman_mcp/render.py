@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -120,6 +121,18 @@ def find_chrome(cfg, workspace=None):
     """Return the first usable trusted Chrome binary, or ``None``."""
     candidates = find_chromes(cfg, workspace)
     return candidates[0] if candidates else None
+
+
+def _keychain_flags(system=None):
+    """Keep throwaway-HOME browsers away from the macOS login keychain.
+
+    The probe and evidence runs replace ``HOME``, so macOS finds no login
+    keychain and shows a "Keychain Not Found" dialog for Chrome and Edge.
+    These runs use disposable profiles, so an in-memory keychain is enough.
+    """
+    if (system or sys.platform) == "darwin":
+        return ["--use-mock-keychain"]
+    return []
 
 
 def _probe_env(home, tmp):
@@ -271,7 +284,8 @@ def _probe_binary(binary, env, profile, limit, deadline):
                 str(binary), headless, "--no-sandbox", "--disable-gpu",
                 "--no-first-run", "--no-default-browser-check",
                 "--disable-background-networking", "--disable-sync",
-                "--user-data-dir=%s" % profile, "--dump-dom", "about:blank",
+                "--user-data-dir=%s" % profile, *_keychain_flags(),
+                "--dump-dom", "about:blank",
             ]
             timeout = max(0.1, min(limit, remaining()))
             code, out, err, _seconds, timed_out = _run(command, env, timeout)
@@ -398,12 +412,13 @@ def hint(result):
         text = (
             "Connector health probe passed: `%s` rendered `about:blank` in %.1f s "
             "(version %s). Use exactly this binary for every visual render, with "
-            "`%s --no-sandbox --disable-gpu`, a fresh "
+            "`%s --no-sandbox --disable-gpu%s`, a fresh "
             "`--user-data-dir=\"$PWD/.chrome-profile\"`, `HOME`/`TMPDIR` under the "
             "workspace, and a hard shell timeout. Do not download or install another "
             "browser."
             % (binary, float(result.get("seconds") or 0.0),
-               result.get("version") or "unknown", headless))
+               result.get("version") or "unknown", headless,
+               "".join(" " + flag for flag in _keychain_flags())))
         if str(binary).startswith("~"):
             text += (
                 " The leading tilde (`~`) is the login home used by the probe, "
@@ -538,7 +553,7 @@ def collect_evidence(cfg, workspace, html_path=None, timeout=None):
     base = [str(binary), headless, "--no-sandbox", "--disable-gpu",
             "--disable-dev-shm-usage", "--hide-scrollbars",
             "--user-data-dir=" + str(profile), "--enable-logging=stderr",
-            "--v=1", "--virtual-time-budget=5000"]
+            "--v=1", "--virtual-time-budget=5000", *_keychain_flags()]
     try:
         for directory in (profile, home, tmp):
             directory.mkdir(parents=True, exist_ok=True)

@@ -620,13 +620,36 @@ class AdmissionStore:
             return "waiting"
         return ""
 
+    def _resolve_resumed_locked(self, dependency):
+        """Follow ``resumed_as`` links to the newest run id (cycle-safe)."""
+        current = str(dependency)
+        seen = set()
+        for _ in range(32):
+            if not current or current in seen:
+                break
+            seen.add(current)
+            nxt = None
+            item = self._find_item_locked(current)
+            if item:
+                nxt = item.get("resumed_as")
+            if not nxt:
+                probe = self._probe_dependency(current)
+                if probe:
+                    nxt = probe.get("resumed_as")
+            if not nxt or str(nxt) == current:
+                break
+            current = str(nxt)
+        return current
+
     def _dependency_state_locked(self, record):
         """Classify ``record['depends_on']`` (caller holds the lock).
 
-        Queue records are authoritative for queued/running ids, but a status
-        file is also consulted so a terminal error recorded by the worker is
-        visible even if the queue item has not been released yet.  Error wins,
-        then a done/needs_input hold, then success, then waiting, then unknown.
+        The ``resumed_as`` chain is followed first and the NEWEST run is
+        classified; the returned ``dependency`` is that newest id.  A run
+        paused at ``needs_input`` is terminal for the ``finished`` policy
+        (ready, ``terminal="needs_input"``) but is not a success, so the
+        ``success`` policy keeps waiting on the newest id.  Error wins,
+        then a needs_input pause, then success, then waiting, then unknown.
         """
         depends_on = record.get("depends_on") if isinstance(record, dict) else None
         if not depends_on:
@@ -641,61 +664,56 @@ class AdmissionStore:
                 or dependency in (".", "..")):
             return {"state": "error", "dependency": dependency,
                     "detail": "invalid dependency run id"}
+        dependency = self._resolve_resumed_locked(dependency)
         item = self._find_item_locked(dependency)
         probe = self._probe_dependency(dependency)
         error = None
         detail = None
         done = False
         waiting = False
-        held = False
-        if item:
-            kind = self._status_kind(item.get("status"))
-            if kind == "error":
-                error = str(item.get("status") or "error")
-                detail = item.get("error") or item.get("message")
-            elif kind == "done":
-                if _progress_blocks_completion(item):
-                    waiting = True
-                    held = True
-                else:
-                    done = True
-            elif kind == "waiting":
-                waiting = True
-        probe_seen = False
-        if probe:
-            probe_status = probe.get("status") or probe.get("state")
-            kind = self._status_kind(probe_status)
+        paused = False
+        seen_kind = False
+        for rec in (item, probe):
+            if not isinstance(rec, dict):
+                continue
+            rec_status = rec.get("status") or rec.get("state")
+            kind = self._status_kind(rec_status)
             if kind:
-                probe_seen = True
+                seen_kind = True
             if kind == "error":
-                error = str(probe_status or "error")
-                detail = probe.get("error") or probe.get("message") or detail
+                error = str(rec_status or "error")
+                detail = rec.get("error") or rec.get("message") or detail
+            elif (str(rec_status or "").strip().lower() == "needs_input"
+                    or str(rec.get("progress") or "").strip().lower()
+                    == "needs_input"
+                    or (kind == "done" and _progress_blocks_completion(rec))):
+                paused = True
             elif kind == "done":
-                if _progress_blocks_completion(probe):
-                    waiting = True
-                    held = True
-                else:
-                    done = True
+                done = True
             elif kind == "waiting":
                 waiting = True
         if error:
             payload = {"state": "error", "dependency": dependency,
                        "detail": detail or error, "status": error}
             if policy == "finished":
-                # The policy accepts any terminal state.  Mark the error so
-                # readiness can bypass the pipeline-install gate (an errored
-                # dependency never has an installed patch).
                 payload["state"] = "ready"
                 payload["terminal"] = "error"
             return payload
-        if held:
+        if paused:
+            if policy == "finished":
+                return {"state": "ready", "dependency": dependency,
+                        "terminal": "needs_input",
+                        "detail": ("dependency paused at needs_input; "
+                                   "finished policy accepts any terminal "
+                                   "pause")}
             return {"state": "waiting", "dependency": dependency,
                     "detail": None}
         if done:
             return {"state": "ready", "dependency": dependency,
                     "detail": None, "terminal": "success"}
-        if waiting or item or probe_seen:
-            return {"state": "waiting", "dependency": dependency, "detail": None}
+        if waiting or item or seen_kind:
+            return {"state": "waiting", "dependency": dependency,
+                    "detail": None}
         return {"state": "unknown", "dependency": dependency, "detail": None}
 
     def dependency_state(self, record_or_work_id):
@@ -935,7 +953,13 @@ class AdmissionStore:
                     parked = (record.get("status") in _ERROR_STATUSES
                               and "depend" in str(
                                   record.get("error") or "").lower())
-                if not parked or record.get("status") not in _ERROR_STATUSES:
+                error_parked = (parked
+                                and record.get("status") in _ERROR_STATUSES)
+                waiting_queued = (
+                    not error_parked
+                    and record.get("status") in ("queued", "waiting")
+                    and str(record.get("run_id") or "") != resumed)
+                if not error_parked and not waiting_queued:
                     continue
                 work_id = record.get("work_id")
                 if not work_id:
@@ -1347,6 +1371,7 @@ def _status_probe(cfg):
         if (not text or "/" in text or "\\" in text
                 or text in (".", "..")):
             return None
+        merged = {}
         if jobs_base:
             path = os.path.join(jobs_base, text + ".status.json")
             try:
@@ -1355,22 +1380,33 @@ def _status_probe(cfg):
             except (OSError, ValueError):
                 data = None
             if isinstance(data, dict):
-                return {"status": data.get("status"),
-                        "progress": data.get("progress"),
-                        "error": data.get("error")}
+                merged = {"status": data.get("status"),
+                          "progress": data.get("progress"),
+                          "error": data.get("error"),
+                          "resumed_as": data.get("resumed_as")}
         # A finished run may have outlived its job status file (retention) but
         # still have a saved run record.  Read it file-only; never guess.
+        # The run record carries the resumed_as chain link, so merge it even
+        # when a status file exists.
         if runs_base:
             run_path = os.path.join(runs_base, text + ".json")
             try:
                 with open(run_path, "r", encoding="utf-8") as handle:
                     run = json.load(handle)
             except (OSError, ValueError):
-                return None
+                run = None
             if isinstance(run, dict):
-                return {"status": run.get("status"),
-                        "error": run.get("error") or run.get("detail")}
-        return None
+                if not merged:
+                    merged = {"status": run.get("status"),
+                              "progress": run.get("progress"),
+                              "error": run.get("error") or run.get("detail"),
+                              "resumed_as": run.get("resumed_as")}
+                else:
+                    if run.get("resumed_as"):
+                        merged["resumed_as"] = run.get("resumed_as")
+                    if not merged.get("progress") and run.get("progress"):
+                        merged["progress"] = run.get("progress")
+        return merged or None
     return probe
 
 

@@ -270,11 +270,11 @@ def normalise_config(args, cfg):
     crews = _as_int(
         args.get("crosscheck_crews",
                  _cfg(cfg, "crosscheck_crews", DEFAULT_CREWS)),
-        DEFAULT_CREWS, 2, 8)
+        DEFAULT_CREWS, 2, 2 ** 63 - 1)
     crew_size = _as_int(
         args.get("crosscheck_crew_size",
                  _cfg(cfg, "crosscheck_crew_size", DEFAULT_CREW_SIZE)),
-        DEFAULT_CREW_SIZE, 1, 16)
+        DEFAULT_CREW_SIZE, 1, 2 ** 63 - 1)
     explicit_subagents = args.get("subagents")
     if explicit_subagents is None:
         subagents = crews * crew_size
@@ -743,7 +743,7 @@ def order_parts(parts):
 
 
 def crews_for(n_parts, cc):
-    crews = _as_int((cc or {}).get("crews", DEFAULT_CREWS), DEFAULT_CREWS, 2, 8)
+    crews = _as_int((cc or {}).get("crews", DEFAULT_CREWS), DEFAULT_CREWS, 2, 2 ** 63 - 1)
     return ["crew-%d" % index for index in range(1, crews + 1)]
 
 
@@ -1350,8 +1350,76 @@ def _requirement_credit(item, builders, checkers, rescuers):
         for check in _requirement_checks(item))
 
 
+def _plan_status(value):
+    """Plan status string from a dict/status value (defensive, never raises)."""
+    try:
+        if isinstance(value, dict):
+            value = value.get("status")
+        elif not isinstance(value, str):
+            value = getattr(value, "status", value)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return "invalid"
+        text = value.strip().lower()
+        if not text:
+            return "absent"
+        return text
+    except Exception:
+        return "invalid"
+
+
+def _plan_error_texts(plan_errors):
+    """Normalise plan errors (str/list/dict rows) to text lines, never raises."""
+    texts = []
+    try:
+        if plan_errors is None:
+            return texts
+        if isinstance(plan_errors, (str, dict)):
+            items = [plan_errors]
+        else:
+            try:
+                items = list(plan_errors)
+            except Exception:
+                items = [plan_errors]
+        for item in items:
+            try:
+                if isinstance(item, dict):
+                    text = ""
+                    for key in ("error", "message", "text", "code"):
+                        val = item.get(key)
+                        if isinstance(val, str) and val.strip():
+                            text = val.strip()
+                            break
+                elif isinstance(item, str):
+                    text = item.strip()
+                else:
+                    continue
+            except Exception:
+                continue
+            if text:
+                texts.append(text)
+    except Exception:
+        return texts
+    return texts
+
+
+def plan_repair_needed(plan_info_or_status, repairs_done=0):
+    """True when a non-ok plan still has its one bounded repair round left."""
+    try:
+        done = int(repairs_done)
+    except (TypeError, ValueError, OverflowError):
+        done = 0
+    done = max(0, done)
+    try:
+        return _plan_status(plan_info_or_status) != "ok" and done < 1
+    except Exception:
+        return False
+
+
 def evaluate(parts, findings, requirements, tests, rescues=None,
-             threshold=None, brief_count=None, brief_items=None):
+             threshold=None, brief_count=None, brief_items=None,
+             plan_status=None, plan_errors=None):
     """Compute the connector-owned 0-10 crosscheck score.
 
     Five equally weighted conditions (2.0 each) make 10.0 reachable only when
@@ -1529,11 +1597,24 @@ def evaluate(parts, findings, requirements, tests, rescues=None,
         reasons.append("part_failed")
     if rescue_rows:
         reasons.append("rescue_failed")
+    # A bad PLAN.json format must not zero good work: keep the earned
+    # score, fail the gate, and flag the one bounded plan-repair round.
+    plan_invalid = (plan_status is not None
+                    and _plan_status(plan_status) != "ok")
+    if plan_invalid:
+        plan_prefix = ("plan_absent"
+                       if _plan_status(plan_status) == "absent"
+                       else "plan_invalid")
+        plan_texts = _plan_error_texts(plan_errors)
+        if plan_texts:
+            reasons.extend(plan_prefix + ": " + text for text in plan_texts)
+        else:
+            reasons.append(plan_prefix)
     score = round(max(0.0, min(10.0, score)) + 1e-9, 2)
-    return {
+    result = {
         "score": score,
         "threshold": threshold,
-        "passed": bool(score >= threshold),
+        "passed": bool(score >= threshold and not plan_invalid),
         "conditions": {
             "tests": round(t_value, 4),
             "requirements": round(r_value, 4),
@@ -1557,6 +1638,9 @@ def evaluate(parts, findings, requirements, tests, rescues=None,
         "formula": "score = 2*(tests + requirements + blocking + minors + fixes); "
                    "10.0 only when every fraction is 1.0",
     }
+    if plan_invalid:
+        result["plan_repair"] = True
+    return result
 
 
 def summarise_findings(findings):
@@ -2171,7 +2255,20 @@ def build_fix_task(cc, record, evaluation, round_no, prompt,
         if _severity(item) == SEVERITY_MINOR
         and _finding_status(item) not in ("fixed", "justified", "false_alarm")
     ]
-    if not (open_items or unchecked or unconfirmed or unresolved):
+    plan_obj = record.get("plan") if isinstance(record, dict) else None
+    plan_items = []
+    if plan_obj is not None and _plan_status(plan_obj) != "ok":
+        raw_errors = plan_obj.get("errors") if isinstance(plan_obj, dict) else None
+        for text in _plan_error_texts(raw_errors):
+            plan_items.append("- plan_invalid: %s" % text)
+        if not plan_items:
+            plan_items.append(
+                "- plan_invalid: %s" % (_plan_status(plan_obj) or "invalid"))
+        plan_items.append(
+            "- Repair PLAN.json format only (keep parts/write sets disjoint, "
+            "do not widen write sets); this is the single bounded "
+            "plan-repair round.")
+    if not (open_items or unchecked or unconfirmed or unresolved or plan_items):
         open_items = ["- raise the crosscheck score to %.2f: %s"
                       % (evaluation.get("threshold", DEFAULT_THRESHOLD),
                          ", ".join(evaluation.get("reasons") or ["evidence missing"]))]
@@ -2187,7 +2284,8 @@ def build_fix_task(cc, record, evaluation, round_no, prompt,
         "",
         "## Fix list",
     ]
-    lines += (open_items + unchecked + unconfirmed + unresolved)[:40]
+    lines += (plan_items + open_items + unchecked + unconfirmed
+              + unresolved)[:40]
     lines += [
         "",
         "Do not stop at a plan. Change the files, run the tests, then write "
@@ -2216,15 +2314,34 @@ def apply_status(record, evaluation):
     return record
 
 
-def loop_decision(round_no, evaluation, cc):
+def loop_decision(round_no, evaluation, cc, plan_repairs=0):
     """Return ``pass``, ``fix`` or ``stop`` for one crosscheck round."""
-    if evaluation.get("passed"):
-        return "pass"
+    try:
+        if (evaluation or {}).get("passed"):
+            return "pass"
+    except Exception:
+        pass
+    try:
+        repairs = int(plan_repairs)
+    except (TypeError, ValueError, OverflowError):
+        repairs = 0
+    repairs = max(0, repairs)
+    try:
+        # The single bounded plan-repair round is granted even at the
+        # round cap, so a format-only PLAN.json fix is never starved out.
+        if (evaluation or {}).get("plan_repair") and repairs < 1:
+            return "fix"
+    except Exception:
+        pass
     try:
         maximum = max(1, int((cc or {}).get("max_rounds") or DEFAULT_MAX_ROUNDS))
     except (TypeError, ValueError):
         maximum = DEFAULT_MAX_ROUNDS
-    if int(round_no) >= maximum:
+    try:
+        current = int(round_no)
+    except (TypeError, ValueError, OverflowError):
+        current = 0
+    if current >= maximum:
         return "stop"
     return "fix"
 

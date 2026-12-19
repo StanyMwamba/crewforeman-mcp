@@ -209,3 +209,22 @@ The label comes from `backup_reviewer_vendor` / `backup_reviewer_model` when
 set; otherwise the wrapper basename and the execution model are fallbacks, and
 an unidentified vendor is labelled `unknown`, never DeepSeek. This is a
 message-only change: it does not alter admission, retry, score or status.
+
+## Explicitly disabling the independent review
+
+Passing `independent_review=false` (the boolean or the string `"false"`)
+now reliably skips the independent review: no cross-vendor reviewer is
+selected, no reviewer preflight runs, and the run never pauses waiting for a
+reviewer choice. This also holds in `crosscheck` mode, which previously
+forced the review back on; an explicit caller decline is preserved there
+too. The deterministic gate and the crosscheck crew checks are separate
+from reviewer selection and are still recorded on the run when they run.
+
+A run whose caller declined the review, and whose builder succeeded, ends
+as `ok_unreviewed` with detail "independent review disabled by caller;
+deliverables not independently verified" and `review_passed=false`. The
+decline is recorded as `independent_review_declined=true` and survives
+resume, so a resumed run stays declined instead of re-enabling the
+reviewer. Runs where the review is merely derived off (for example
+`subagents=0`, or the config default) are unchanged and still finish as
+plain `ok`.

@@ -114,6 +114,9 @@ def _capacity_cfg_view(cfg):
         "default_subagents": _cap_normalised(cfg, "default_subagents"),
         "subagent_soft_cap": _cap_normalised(cfg, "subagent_soft_cap"),
         "capacity_resources": _cfg(cfg, "capacity_resources", None),
+        "max_waves": _cfg(cfg, "max_waves", None),
+        "max_explicit_subagents_ceiling": _cfg(
+            cfg, "max_explicit_subagents_ceiling", None),
     }
 
 
@@ -925,7 +928,9 @@ def direct(args, cfg, origin="harness_deepseek", now=None):
             max_agents = max(0, int(args.get("subagents")))
         except (TypeError, ValueError):
             max_agents = hard_agents
-        max_agents = min(max_agents, hard_agents)
+        if str(_cfg(cfg, "team_sizing_policy", "") or "").strip().lower() != "manual":
+            max_agents = min(max_agents, hard_agents)
+        # manual sizing: requested positive int stands with no hard_agents clamp
     else:
         soft_cap = _eff_soft_cap(cfg, hard_agents)
         default_agents = _eff_default(cfg, hard_agents, soft_cap)

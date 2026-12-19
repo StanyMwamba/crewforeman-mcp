@@ -2682,7 +2682,16 @@ def start_job(tool, args, cfg=None, wait=None, python=None, entry=None,
         if resume_source:
             # A resumed dependency gets a new run id.  Dependents parked by
             # the old attempt's error must move to the live attempt, otherwise
-            # they stay dead forever.
+            # they stay dead forever.  Stamp the chain so admission can follow
+            # resumed_as to the newest run even before dependents repoint.
+            try:
+                from . import store as _store_mod
+                _old_run = _store_mod.find_run(str(resume_source), cfg)[0]
+                if isinstance(_old_run, dict) and _old_run.get("resumed_as") != run_id:
+                    _old_run["resumed_as"] = run_id
+                    _store_mod.save_run(_old_run, cfg, ledger=False)
+            except Exception as _exc:
+                log("resume chain stamp skipped: %s" % _exc)
             try:
                 revived = controller.revive_dependents(
                     run_id, source_run_id=resume_source)

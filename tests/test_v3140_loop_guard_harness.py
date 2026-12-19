@@ -412,7 +412,7 @@ class NudgedRestartTests(unittest.TestCase):
             self.assertIn("loop_guard_repeat_command", calls[1])
             self.assertIn("pytest -q", calls[1])
             self.assertTrue(run["loop_nudge"]["used"])
-            self.assertEqual(run["status"], "ok")
+            self.assertEqual(run["status"], "ok_unreviewed")  # explicit independent_review=False (B)
             actions = (run.get("loop_guard") or {}).get("actions") or []
             self.assertEqual(actions[0]["action"], "nudge")
 

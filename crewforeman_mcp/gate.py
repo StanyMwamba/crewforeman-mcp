@@ -537,6 +537,249 @@ _SECRET_SKIP_DEFAULTS = (
     "**/.pixi/**", ".pixi/**",
 )
 
+_MODE_SKIP_DIR_NAMES = frozenset(
+    tuple(_SECRET_SKIP_DIR_NAMES) + ("__pycache__",))
+
+
+def _norm_mode_path(path):
+    text = str(path or "").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _exec_bits_snapshot(workspace):
+    """{repo-relative posix path: bool(any exec bit)}; {} on Windows/errors."""
+    try:
+        if os.name == "nt":
+            return {}
+        root = os.path.abspath(str(workspace))
+        result = {}
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                entries = list(os.scandir(current))
+            except Exception:
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in _MODE_SKIP_DIR_NAMES:
+                            stack.append(entry.path)
+                        continue
+                    if not entry.is_symlink() and not entry.is_file(follow_symlinks=False):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    rel = os.path.relpath(entry.path, root)
+                    rel = rel.replace(os.sep, "/")
+                    if os.altsep:
+                        rel = rel.replace(os.altsep, "/")
+                    result[rel] = bool(info.st_mode & 0o111)
+                except Exception:
+                    continue
+        return result
+    except Exception:
+        return {}
+
+
+def mode_change_list(before, after):
+    """Sorted exec-bit changes for paths present in both snapshots."""
+    try:
+        before_norm = {}
+        for key, value in (before or {}).items():
+            before_norm[_norm_mode_path(key)] = bool(value)
+        after_norm = {}
+        for key, value in (after or {}).items():
+            after_norm[_norm_mode_path(key)] = bool(value)
+        changes = []
+        for path in sorted(set(before_norm) & set(after_norm)):
+            if before_norm[path] != after_norm[path]:
+                changes.append({
+                    "path": path,
+                    "before_exec": before_norm[path],
+                    "after_exec": after_norm[path],
+                })
+        return changes
+    except Exception:
+        return []
+
+
+def mode_violations(before, after, allowed=()):
+    """Mode changes minus allowed exact paths / ``dir/`` prefixes."""
+    try:
+        changes = mode_change_list(before, after)
+        if allowed is None:
+            allowed = ()
+        elif isinstance(allowed, str):
+            allowed = (allowed,)
+        allowed_norm = []
+        for entry in allowed or ():
+            try:
+                text = _norm_mode_path(str(entry).strip() if entry is not None else "")
+            except Exception:
+                continue
+            if text:
+                allowed_norm.append(text)
+        violations = []
+        for change in changes:
+            path = change["path"]
+            suppressed = False
+            for entry in allowed_norm:
+                if entry.endswith("/"):
+                    if path.startswith(entry):
+                        suppressed = True
+                        break
+                elif path == entry:
+                    suppressed = True
+                    break
+            if not suppressed:
+                violations.append(change)
+        return violations
+    except Exception:
+        try:
+            return mode_change_list(before, after)
+        except Exception:
+            return []
+
+
+def _git_index_exec_bits(workspace):
+    """Exec bits recorded in the git index (pre-gate flips included)."""
+    try:
+        if os.name == "nt":
+            return {}
+        ws = os.path.abspath(str(workspace or ""))
+        if not ws or not os.path.isdir(ws):
+            return {}
+        proc = subprocess.run(
+            ["git", "ls-files", "-s"], cwd=ws, timeout=10,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if proc.returncode != 0 or not proc.stdout:
+            return {}
+        bits = {}
+        for line in proc.stdout.splitlines():
+            meta, sep, path = line.partition("\t")
+            if not sep:
+                continue
+            mode = meta.split()[0] if meta.split() else ""
+            if mode in ("100755", "100644"):
+                bits[path.strip()] = (mode == "100755")
+        return bits
+    except Exception:
+        return {}
+
+
+def _gate_mode_records(cfg, workspace, exec_before):
+    try:
+        exec_after = _exec_bits_snapshot(workspace)
+        allowed = _cfg(cfg, "gate_allow_mode_changes", [])
+        if allowed is None:
+            allowed = []
+        changes = mode_change_list(exec_before, exec_after)
+        violations = mode_violations(exec_before, exec_after, allowed)
+        # Flips made BEFORE the gate started are invisible to the
+        # start/end snapshot pair; union in git-index vs end-of-gate.
+        try:
+            index_bits = _git_index_exec_bits(workspace)
+            if index_bits:
+                seen_paths = {str(item.get("path")) for item in violations
+                              if isinstance(item, dict)}
+                change_paths = {str(item.get("path")) for item in changes
+                                if isinstance(item, dict)}
+                for item in mode_violations(index_bits, exec_after, allowed):
+                    if item.get("path") not in change_paths:
+                        changes.append(item)
+                        change_paths.add(item.get("path"))
+                    if item.get("path") not in seen_paths:
+                        violations.append(item)
+                        seen_paths.add(item.get("path"))
+                # Paths in the git index but missing from the end
+                # snapshot were deleted; surface them (allowlist-aware).
+                after_norm = set()
+                for key in (exec_after or {}):
+                    try:
+                        after_norm.add(_norm_mode_path(key))
+                    except Exception:
+                        continue
+                allowed_norm = []
+                _allowed_raw = allowed
+                if _allowed_raw is None:
+                    _allowed_raw = ()
+                elif isinstance(_allowed_raw, str):
+                    _allowed_raw = (_allowed_raw,)
+                for entry in _allowed_raw or ():
+                    try:
+                        text = _norm_mode_path(str(entry).strip() if entry is not None else "")
+                    except Exception:
+                        continue
+                    if text:
+                        allowed_norm.append(text)
+                for raw_path in sorted(index_bits):
+                    try:
+                        npath = _norm_mode_path(raw_path)
+                    except Exception:
+                        continue
+                    if not npath or npath in after_norm or npath in seen_paths:
+                        continue
+                    suppressed = False
+                    for entry in allowed_norm:
+                        if entry.endswith("/"):
+                            if npath.startswith(entry):
+                                suppressed = True
+                                break
+                        elif npath == entry:
+                            suppressed = True
+                            break
+                    if suppressed:
+                        continue
+                    violations.append({
+                        "path": npath,
+                        "before_exec": bool(index_bits.get(raw_path)),
+                        "after_exec": None,
+                        "change": "deleted",
+                    })
+                    seen_paths.add(npath)
+        except Exception:
+            pass
+        return changes, violations
+    except Exception:
+        return [], []
+
+
+def _file_modes_check(violations):
+    violations = list(violations or [])
+    if violations:
+        summary = "File mode changes: " + "; ".join(
+            "%s (%s -> %s)" % (item.get("path"), item.get("before_exec"),
+                               item.get("after_exec"))
+            for item in violations if isinstance(item, dict))
+        status = "failed"
+    else:
+        summary = "File modes unchanged."
+        status = "ok"
+    findings = []
+    for item in violations:
+        if not isinstance(item, dict):
+            continue
+        findings.append({
+            "rule_id": "file-mode-change",
+            "path": str(item.get("path") or ""),
+            "line": 0,
+            "prefix": "",
+            "allowlisted": False,
+            "before_exec": bool(item.get("before_exec")),
+            "after_exec": bool(item.get("after_exec")),
+        })
+    return {
+        "name": "file_modes", "status": status, "command": None,
+        "exit_code": None, "seconds": 0.0, "tests": 0,
+        "failures": len(findings) if status == "failed" else 0,
+        "errors": 0, "output_digest": _sha256_text(summary),
+        "output_tail": summary, "tree_changed": False,
+        "timed_out": False, "skipped_reason": None,
+        "findings": findings, "mode_violations": violations,
+    }
+
 
 def _secret_skip_globs(cfg):
     raw = _cfg(cfg, "gate_secret_skip_globs", None)
@@ -1322,6 +1565,7 @@ def run_gate(cfg, workspace, run, *, phase="pre_review", before=None):
     """
     started = time.monotonic()
     workspace = os.path.abspath(str(workspace))
+    exec_before = _exec_bits_snapshot(workspace)
     initial_sha = _tree_sha(workspace)
     result = {
         "verdict": "skipped",
@@ -1333,6 +1577,8 @@ def run_gate(cfg, workspace, run, *, phase="pre_review", before=None):
         "blocked_review": False,
         "revision_rounds": 0,
         "gate_error": None,
+        "mode_changes": [],
+        "mode_violations": [],
     }
     existing = {}
     if isinstance(run, dict):
@@ -1410,10 +1656,17 @@ def run_gate(cfg, workspace, run, *, phase="pre_review", before=None):
             checks.append(secret_check)
             checks.append(_skipped_lint_check("no_product_code_change"))
             checks.append(_skipped_test_check("no_product_code_change"))
+            mode_changes, mode_viols = _gate_mode_records(
+                cfg, workspace, exec_before)
+            result["mode_changes"] = mode_changes
+            result["mode_violations"] = mode_viols
+            if mode_viols:
+                checks.append(_file_modes_check(mode_viols))
             for check in checks:
                 check["command"] = _redact_command(check.get("command"))
                 _sign_check(cfg, check)
-            if secret_check.get("status") in ("failed", "timed_out", "error"):
+            if (mode_viols
+                    or secret_check.get("status") in ("failed", "timed_out", "error")):
                 result["verdict"] = "failed"
                 result["blocked_review"] = True
             else:
@@ -1445,8 +1698,23 @@ def run_gate(cfg, workspace, run, *, phase="pre_review", before=None):
                 "secrets_failed",
                 seconds=0.0)
         else:
-            tests_check = _tests_check(cfg, workspace, run, deadline)
+            # The test suite is the long pole: hand it the whole gate
+            # budget from now, not whatever the secret scan and lint
+            # left of one shared deadline.  A whole-job budget, when
+            # the caller supplies one, still clamps it.
+            tests_deadline = time.monotonic() + total
+            job_remaining_now = _remaining_job_budget(cfg)
+            if job_remaining_now is not None:
+                tests_deadline = min(
+                    tests_deadline, time.monotonic() + job_remaining_now)
+            tests_check = _tests_check(cfg, workspace, run, tests_deadline)
         checks.append(tests_check)
+        mode_changes, mode_viols = _gate_mode_records(
+            cfg, workspace, exec_before)
+        result["mode_changes"] = mode_changes
+        result["mode_violations"] = mode_viols
+        if mode_viols:
+            checks.append(_file_modes_check(mode_viols))
         for check in checks:
             check["command"] = _redact_command(check.get("command"))
             _sign_check(cfg, check)
@@ -1540,6 +1808,21 @@ def synthetic_defects(result):
                 "modifying the workspace."
                 % (" ".join(str(part) for part in (check.get("command") or []))
                    or "the lint command"))
+        elif name == "file_modes":
+            paths = []
+            for item in (check.get("mode_violations") or []):
+                if isinstance(item, dict) and item.get("path"):
+                    paths.append(str(item.get("path")))
+            if not paths:
+                for item in (check.get("findings") or []):
+                    if isinstance(item, dict) and item.get("path"):
+                        paths.append(str(item.get("path")))
+            defects.append(
+                "deterministic gate: file mode(s) changed without approval (%s)"
+                % ", ".join(paths))
+            fixes.append(
+                "Restore the original executable bits, or add intentional "
+                "paths to gate_allow_mode_changes.")
         elif name == "tests":
             defects.append(
                 "deterministic gate: test suite %s (exit %s, tests=%s, "

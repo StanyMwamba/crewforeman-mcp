@@ -14,9 +14,11 @@ keeps the existing behaviour byte-for-byte. Tool arguments override config:
 
 ## Crews and parts
 
-Defaults are 2 crews x 4 agents (8 subagents). `crosscheck_crews` and
-`crosscheck_crew_size` change the default team; an explicit `subagents` value
-is split evenly across the requested crews. Each crew is a logical group of
+Defaults are 2 crews x 4 agents (8 subagents). `crosscheck_crews` (>= 2)
+and `crosscheck_crew_size` (>= 1) accept any size with no schema maximum and
+change the default team; an explicit `subagents` value is split evenly across
+the requested crews. At-once execution is still capped at host concurrency,
+so large teams run in sequential waves. Each crew is a logical group of
 Harness subagents in the same build.
 
 The lead writes `PLAN.json` first. The connector reads the top-level `parts`
@@ -134,6 +136,8 @@ If the score is still below the threshold after `crosscheck_max_rounds`, the
 run stops with `status="crosscheck_below_threshold"`. It does not run the
 audit and does not loop. `CROSSCHECK.json` and the run record carry the unmet
 condition list.
+An invalid plan (`plan_invalid`) gets one bounded repair round: the connector asks for a corrected plan once and re-checks it, rather than zeroing the score for a repairable plan. Only if the repair still fails does the run stop. When a run stops below the gate, the reporting names the retained worktree and patch and the `crewforeman_resume` apply-anyway path, so usable work is never silently discarded.
+
 
 ## Rescue
 

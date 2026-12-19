@@ -236,7 +236,7 @@ class NormalExitPipeTests(unittest.TestCase):
         self.assertLess(
             elapsed, 8.0,
             "run_harness waited %.3f s for the 30 s grandchild" % elapsed)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("exit_code"), 0)
         self.assertEqual(run.get("answer"), "done-sleep30")
         self._assert_deliverable(run)
@@ -281,7 +281,7 @@ class NormalExitPipeTests(unittest.TestCase):
         self.assertLess(
             elapsed, 8.0,
             "run_harness waited %.3f s for the never-exit grandchild" % elapsed)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("exit_code"), 0)
         self.assertEqual(run.get("answer"), "done-never")
         self._assert_deliverable(run)
@@ -329,7 +329,7 @@ class NormalExitPipeTests(unittest.TestCase):
         self.assertLess(
             elapsed, 8.0,
             "run_harness took %.3f s for a late final" % elapsed)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("exit_code"), 0)
         self.assertEqual(
             run.get("answer"), "done-late",
@@ -373,7 +373,7 @@ class NormalExitPipeTests(unittest.TestCase):
         self.assertLess(
             elapsed, 8.0,
             "run_harness followed the 5 s flood for %.3f s" % elapsed)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("exit_code"), 0)
         self.assertEqual(run.get("answer"), "done-flood")
         self._assert_deliverable(run)

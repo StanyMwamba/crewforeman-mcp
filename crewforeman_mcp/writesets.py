@@ -227,10 +227,44 @@ def sets_overlap(first, second):
     return False
 
 
+def _looks_like_repo_path(token, workspace=None):
+    """True only for prose tokens that plausibly name a repo path.
+
+    Guards against slash-separated prose ("session/JWT", "EN/FR",
+    "invalid/expired") leaking into write sets: a token counts only when
+    it exists under *workspace*, its basename carries a file extension
+    (a "." with a non-empty suffix), or it ends with "/".
+    """
+    text = str(token or "").strip().strip("`'\"()[]{}<>").rstrip(".,;:")
+    text = re.sub(r":\d+(?::\d+)?$", "", text)
+    if not text:
+        return False
+    text = text.replace("\\", "/")
+    if text.endswith("/"):
+        return True
+    basename = text.rstrip("/").rsplit("/", 1)[-1]
+    if "." in basename:
+        stem, ext = basename.rsplit(".", 1)
+        if (re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,7}", ext)
+                and re.search(r"[A-Za-z_]", stem)):
+            return True
+    if workspace:
+        rel = normalise_rel(text, workspace)
+        if rel:
+            try:
+                if os.path.exists(os.path.join(str(workspace), rel)):
+                    return True
+            except (OSError, ValueError):
+                pass
+    return False
+
+
 def _tokens_from_blob(blob, workspace=None):
     found = []
     for token in _SPLIT_RE.split(str(blob or "")):
         token = token.strip().strip("`'\"()[]{}<>").rstrip(".,;:")
+        if not _looks_like_repo_path(token, workspace):
+            continue
         path = normalise_rel(token, workspace)
         if path:
             found.append(path)
@@ -306,10 +340,12 @@ def infer_write_set(prompt, workspace, plan_data=None):
                 text = handle.read(MAX_PROMPT)
             for line in text.splitlines():
                 if re.match(r"^\s*(?:\*\*)?writes?\b", line, re.IGNORECASE):
-                    items.extend(_tokens_from_blob(
+                    tokens = _tokens_from_blob(
                         re.sub(r"^\s*[*\s]*writes?\s*:?", "", line,
-                               flags=re.IGNORECASE), workspace))
-                    sources.append("slices")
+                               flags=re.IGNORECASE), workspace)
+                    if tokens:
+                        items.extend(tokens)
+                        sources.append("slices")
         except OSError:
             pass
 
@@ -324,6 +360,8 @@ def infer_write_set(prompt, workspace, plan_data=None):
         for match in _BACKTICK_RE.finditer(text):
             token = match.group(1).strip()
             token = re.sub(r":\d+(?::\d+)?$", "", token)
+            if not _looks_like_repo_path(token, workspace):
+                continue
             path = normalise_rel(token, workspace)
             if path:
                 backticked.append(path)
@@ -332,6 +370,8 @@ def infer_write_set(prompt, workspace, plan_data=None):
             sources.append("backtick")
         bare = []
         for match in _BARE_PATH_RE.finditer(text):
+            if not _looks_like_repo_path(match.group(1), workspace):
+                continue
             path = normalise_rel(match.group(1), workspace)
             if path:
                 bare.append(path)

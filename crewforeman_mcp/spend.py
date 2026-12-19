@@ -11,6 +11,8 @@ import datetime as dt
 from . import ledger
 from . import model_usage as model_usage_mod
 
+DEFAULT_ALERT_USD = 25.0
+
 
 def today_key(now=None):
     return (now or dt.datetime.now().astimezone()).strftime("%Y-%m-%d")
@@ -75,7 +77,8 @@ def budget_state(cfg, now=None, model_usage=None):
     effective, effective_known = budget._sum_amounts((spent, reserved))
     effective = round(effective, 6)
     reserved_unknown |= not effective_known
-    alert = cfg.daily_alert_usd
+    # Alert is warning-only and never blocks; explicit None disables it.
+    alert = getattr(cfg, "daily_alert_usd", DEFAULT_ALERT_USD)
     limit = cfg.daily_limit_usd
     alert_crossed = alert is not None and effective >= float(alert)
     limit_reached = (limit is not None

@@ -37,7 +37,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Path(cfg.state_dir).parts[-2:],
                          ("DeepSeek-MCP", "state"))
         self.assertEqual(cfg.quality_max_rounds, 3)
-        self.assertIsNone(cfg.daily_alert_usd)
+        self.assertEqual(cfg.daily_alert_usd, 25.0)
         self.assertIsNone(cfg.daily_limit_usd)
         self.assertEqual(Path(cfg.log_dir).parts[-2:],
                          ("DeepSeek-MCP", "runs"))

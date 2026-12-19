@@ -152,7 +152,9 @@ TOOLS = [
                 "Builder model id for this job (for example "
                 "'xiaomi/mimo-v2.6-pro' with builder_provider 'mimo' for "
                 "MiMo Code). Empty inherits builder_model "
-                "config, then dsh_model, then deepseek-flash.")},
+                "config. There is no built-in default model: a job with no "
+                "builder model, provider or workers, and none in the config, "
+                "is refused.")},
             "builder_provider": {"type": "string", "description": (
                 "Provider name for the builder model (built-in deepseek-official "
                 "or a providers[] entry; for example 'mimo' for MiMo Code, "
@@ -212,9 +214,9 @@ TOOLS = [
                                          "Crew-gate score a crosscheck job must reach "
                                          "(default 10.0; 10.0 requires all five "
                                          "connector conditions).")},
-            "crosscheck_crews": {"type": "integer", "minimum": 2, "maximum": 8,
+            "crosscheck_crews": {"type": "integer", "minimum": 2,
                                  "description": "Manual sizing only. Builder/checker crews (default 2)."},
-            "crosscheck_crew_size": {"type": "integer", "minimum": 1, "maximum": 16,
+            "crosscheck_crew_size": {"type": "integer", "minimum": 1,
                                      "description": (
                                          "Manual sizing only. Agents per crew when `subagents` is omitted "
                                          "(default 4). An explicit `subagents` value is "
@@ -1246,8 +1248,33 @@ def tool_read(args, cfg=None):
 
 # ------------------------------------------------------------- harness tool
 
+def _require_builder_choice(args, cfg):
+    """4.2.2: there is no built-in default builder model.
+
+    A new job must name its builder (builder_model, builder_provider or
+    workers), or the user's config must choose one (builder_model,
+    builder_provider, or an explicitly set dsh_model).  Resumed runs keep the
+    model recorded in their own spec.
+    """
+    if (args.get("resume_run_id") or "").strip():
+        return
+    if any(str(args.get(key) or "").strip()
+           for key in ("builder_model", "builder_provider")) or args.get("workers"):
+        return
+    if (_cfg_value(cfg, "builder_model", "") or _cfg_value(cfg, "builder_provider", "")):
+        return
+    is_explicit = getattr(cfg, "is_explicit", None)
+    if callable(is_explicit) and is_explicit("dsh_model") and _cfg_value(cfg, "dsh_model", ""):
+        return
+    raise ValueError(
+        "no model chosen: CrewForeman has no default model. Pass builder_provider "
+        "and builder_model (or workers) to this job, or set builder_provider and "
+        "builder_model in the config file.")
+
+
 def tool_harness(args, cfg=None):
     cfg = _cfg(cfg)
+    _require_builder_choice(args, cfg)
     spend.preflight(cfg)
     ctx = getattr(_context, "value", None) or {}
     progress_cb = ctx.get("progress_cb") or jobs.progress
@@ -1667,7 +1694,7 @@ def tool_resume(args, cfg=None):
         raise RuntimeError("run_id is required")
     forwarded = {"resume_run_id": run_id,
                  "wait_seconds": args.get("wait_seconds")}
-    for name in ("answer", "option"):
+    for name in ("answer", "option", "apply_anyway"):
         if args.get(name) is not None:
             forwarded[name] = args.get(name)
     return tool_harness(forwarded, cfg)
@@ -1698,6 +1725,7 @@ def bg_swarm(args, cfg=None):
 def bg_harness(args, cfg=None):
     # The internal job tool name stays `harness_deepseek` so admission,
     # dedupe and queue behaviour are byte-identical under the new name.
+    _require_builder_choice(args, _cfg(cfg))
     text = jobs.start_job("harness_deepseek", args, cfg=cfg, **_job_options())
     return _crewforeman_job_text(text, args, cfg)
 
@@ -1768,6 +1796,7 @@ LEGACY_TOOL_ALIASES = {
     "restart_claude_app": "restart_client_app",
     "deepseek_maintenance": "crewforeman_maintenance",
     "list_deepseek_runs": "crewforeman_list_runs",
+    "crewforeman_runs": "crewforeman_list_runs",
     "read_deepseek_run": "crewforeman_read_run",
     "rate_deepseek_run": "crewforeman_rate_run",
 }

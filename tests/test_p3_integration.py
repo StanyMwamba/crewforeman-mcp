@@ -159,7 +159,9 @@ class TaskBridgeAdmissionTests(unittest.TestCase):
 
     def _start_task(self, prompt):
         store = server._task_store(self.cfg)
-        task = store.create("harness_deepseek", {"prompt": prompt}, ttl=3600)
+        task = store.create("harness_deepseek", {"prompt": prompt,
+                                                   "builder_model": "deepseek-flash"},
+                             ttl=3600)
         ctx = {
             "store": store,
             "task_id": task["taskId"],
@@ -169,7 +171,8 @@ class TaskBridgeAdmissionTests(unittest.TestCase):
         }
         server._execute_task(
             "harness_deepseek",
-            {"prompt": prompt, "wait_seconds": 0}, self.cfg, ctx)
+            {"prompt": prompt, "wait_seconds": 0,
+             "builder_model": "deepseek-flash"}, self.cfg, ctx)
         return task["taskId"], store.get(task["taskId"])
 
     def test_cap_one_queued_task_keeps_job_id_and_waits_for_journal(self):

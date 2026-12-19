@@ -121,7 +121,7 @@ class ResumeIntegrationTests(unittest.TestCase):
                 "independent_review": False}
         with mock.patch.dict(os.environ, env, clear=False):
             _text, run, _path = harness.run_harness(args, cfg)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertTrue(probe.is_file(), "wrapper never observed the log dir")
         records = json.loads(probe.read_text(encoding="utf-8"))
         self.assertTrue(records, "no run JSON was present at DSH process start")

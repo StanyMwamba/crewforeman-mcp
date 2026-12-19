@@ -23,9 +23,18 @@ From a resources dict as returned by
   concurrent agent (<= 1 GiB usable -> 1; 2 GiB -> 1, 4 GiB -> 4,
   8 GiB -> 9, 16 GiB -> 20, 64 GiB -> 84).
 * ``concurrency`` is the minimum of the known bounds, with a minimum of one.
-* ``total_capacity = concurrency * TOTAL_WAVES`` (4 sequential waves), ``subagent_soft_cap`` and
+* ``total_capacity = concurrency * max_waves`` (``max_waves`` any positive int, default
+  ``TOTAL_WAVES``=4 sequential waves; ``max_explicit_subagents_ceiling`` when set caps an explicit raise), ``subagent_soft_cap`` and
   ``max_explicit_subagents`` both equal ``total_capacity``, and
   ``default_subagents = min(total_capacity, max(1, 2 * concurrency))``.
+
+Remote-model workers mostly wait on the network, so the CPU bound
+is often not the real limit; it remains the safe default.  An
+operator ``max_concurrency`` may raise ``concurrency`` up to (never
+above) the RAM bound when that bound is known; with unknown RAM it
+cannot raise above the CPU bound.  ``ram_per_agent_bytes``,
+``ram_reserve_bytes``, and ``cpu_reserve`` config keys override the
+module constants when valid.
 
 Inferred vs. measured
 ---------------------
@@ -73,11 +82,16 @@ __all__ = [
     "RAM_RESERVE_BYTES",
     "RAM_PER_AGENT_BYTES",
     "TOTAL_WAVES",
+    "MAX_WAVES_LIMIT",
+    "MAX_EXPLICIT_CEILING_LIMIT",
     "FALLBACK_CONCURRENCY",
     "FALLBACK_TOTAL_CAPACITY",
     "AUTO_KEYS",
     "derive_capacity",
     "normalised_cap",
+    "normalised_max_waves",
+    "normalised_ceiling",
+    "normalised_max_concurrency",
     "effective_capacity",
     "effective_max_explicit",
     "effective_soft_cap",
@@ -90,6 +104,10 @@ CPU_RESERVE = 2
 RAM_RESERVE_BYTES = 1 << 30
 RAM_PER_AGENT_BYTES = 768 << 20
 TOTAL_WAVES = 4
+# Deprecated compat exports: no hard limit (None). Any positive int is accepted;
+# explicit ceilings/max_waves in config still tighten/derive as before.
+MAX_WAVES_LIMIT = None
+MAX_EXPLICIT_CEILING_LIMIT = None
 FALLBACK_CONCURRENCY = 2
 FALLBACK_TOTAL_CAPACITY = 8
 AUTO_KEYS = ("default_subagents", "subagent_soft_cap", "max_explicit_subagents")
@@ -202,6 +220,119 @@ def normalised_cap(value):
         return "auto"
 
 
+def normalised_max_waves(value):
+    # type: (object) -> int
+    """Normalise ``max_waves`` to any positive int; garbage/None/bool/0/negative -> TOTAL_WAVES. Never raises."""
+    try:
+        if isinstance(value, bool):
+            return TOTAL_WAVES
+        if isinstance(value, int):
+            number = int(value)
+        elif isinstance(value, float):
+            if value != int(value):
+                return TOTAL_WAVES
+            number = int(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if not digits or not digits.isascii() or not digits.isdigit():
+                return TOTAL_WAVES
+            number = int(text)
+        else:
+            return TOTAL_WAVES
+        if number <= 0:
+            return TOTAL_WAVES
+        return int(number)
+    except Exception:
+        return TOTAL_WAVES
+
+
+def normalised_ceiling(value):
+    # type: (object) -> Optional[int]
+    """Normalise ceiling to any positive int (no fixed cap), else None. Never raises."""
+    try:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            number = int(value)
+        elif isinstance(value, float):
+            if value != int(value):
+                return None
+            number = int(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text or text.lower() in ("auto", "none"):
+                return None
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if not digits or not digits.isascii() or not digits.isdigit():
+                return None
+            number = int(text)
+        else:
+            return None
+        if number <= 0:
+            return None
+        return int(number)
+    except Exception:
+        return None
+
+
+def _coerce_int(value):
+    # type: (object) -> Optional[int]
+    """Coerce int/integral-float/digit-string to int, else None. Bool is not int. Never raises."""
+    try:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return int(value)
+        if isinstance(value, float):
+            return int(value) if value == int(value) else None
+        if isinstance(value, str):
+            text = value.strip()
+            if not text or text.lower() in ("auto", "none"):
+                return None
+            digits = text[1:] if text[:1] in ("+", "-") else text
+            if not digits or not digits.isascii() or not digits.isdigit():
+                return None
+            return int(text)
+        return None
+    except Exception:
+        return None
+
+
+def normalised_max_concurrency(value):
+    # type: (object) -> Optional[int]
+    """Positive int or None; garbage/0/negative/bool/None/"auto" -> None. Never raises."""
+    try:
+        number = _coerce_int(value)
+        return int(number) if number is not None and number > 0 else None
+    except Exception:
+        return None
+
+
+def _positive_int(value, default):
+    # type: (object, int) -> int
+    """Positive int from value, else default. Never raises."""
+    try:
+        number = _coerce_int(value)
+        if number is not None and number > 0:
+            return int(number)
+        return int(default)
+    except Exception:
+        return int(default)
+
+
+def _nonnegative_int(value, default):
+    # type: (object, int) -> int
+    """Non-negative int from value, else default. Never raises."""
+    try:
+        number = _coerce_int(value)
+        if number is not None and number >= 0:
+            return int(number)
+        return int(default)
+    except Exception:
+        return int(default)
+
+
 def _cfg_get(cfg, name, default=None):
     # type: (object, str, object) -> object
     """``dict.get`` or ``getattr`` access that never raises."""
@@ -221,7 +352,7 @@ def _explicit_cap(cfg, key):
     return normalised_cap(_cfg_get(cfg, key, None))
 
 
-def derive_capacity(resources):
+def derive_capacity(resources, max_waves=None, max_concurrency=None, ram_per_agent_bytes=None, ram_reserve_bytes=None, cpu_reserve=None):
     # type: (object) -> Dict[str, object]
     """Derive capacity purely from a resources dict. Never raises.
 
@@ -232,6 +363,11 @@ def derive_capacity(resources):
     least one hardware bound was known, else ``"fallback"``), and
     human-readable ``reasons`` naming each bound.
     """
+    waves = normalised_max_waves(max_waves)
+    max_conc_req = normalised_max_concurrency(max_concurrency)
+    resolved_ram_per_agent = _positive_int(ram_per_agent_bytes, RAM_PER_AGENT_BYTES)
+    resolved_ram_reserve = _nonnegative_int(ram_reserve_bytes, RAM_RESERVE_BYTES)
+    resolved_cpu_reserve = _nonnegative_int(cpu_reserve, CPU_RESERVE)
     try:
         cpus = _valid_cpus(_dict_get(resources, "effective_cpus"))
         ram = _valid_ram(_dict_get(resources, "total_ram_bytes"))
@@ -240,18 +376,18 @@ def derive_capacity(resources):
         ram_bound = None  # type: Optional[int]
 
         if cpus is not None:
-            cpu_bound = max(1, cpus - CPU_RESERVE)
+            cpu_bound = max(1, cpus - resolved_cpu_reserve)
             reasons.append(
                 "cpu bound {} ({} effective CPUs minus {} reserved)".format(
-                    cpu_bound, cpus, CPU_RESERVE
+                    cpu_bound, cpus, resolved_cpu_reserve
                 )
             )
         if ram is not None:
-            usable = ram - RAM_RESERVE_BYTES
+            usable = ram - resolved_ram_reserve
             if usable <= 0:
                 ram_bound = 1
             else:
-                ram_bound = max(1, usable // RAM_PER_AGENT_BYTES)
+                ram_bound = max(1, usable // resolved_ram_per_agent)
             # Absurd RAM values must not overflow float() and discard a
             # valid CPU bound: fall back to whole-GiB integer arithmetic.
             if ram < (1 << 62):
@@ -263,8 +399,8 @@ def derive_capacity(resources):
                 "{} MiB per concurrent agent)".format(
                     ram_bound,
                     ram_text,
-                    RAM_RESERVE_BYTES / float(1 << 30),
-                    RAM_PER_AGENT_BYTES >> 20,
+                    resolved_ram_reserve / float(1 << 30),
+                    resolved_ram_per_agent >> 20,
                 )
             )
 
@@ -296,7 +432,48 @@ def derive_capacity(resources):
                     "[inferred from hardware]".format(concurrency)
                 )
 
-        total_capacity = concurrency * TOTAL_WAVES
+        default_concurrency = int(concurrency)
+        max_concurrency_effective = None  # type: Optional[int]
+        concurrency_raised_by = None  # type: Optional[str]
+        if max_conc_req is not None:
+            if ram_bound is not None:
+                max_concurrency_effective = max(1, min(int(max_conc_req), int(ram_bound)))
+                concurrency = int(max_concurrency_effective)
+                if max_conc_req > ram_bound:
+                    reasons.append(
+                        "max_concurrency={} clamped to RAM bound {} "
+                        "(concurrency {} -> {})".format(
+                            max_conc_req, ram_bound, default_concurrency, concurrency
+                        )
+                    )
+                elif concurrency > default_concurrency:
+                    reasons.append(
+                        "max_concurrency={} raises concurrency {} -> {} "
+                        "(RAM bound {})".format(
+                            max_conc_req, default_concurrency, concurrency, ram_bound
+                        )
+                    )
+                elif concurrency < default_concurrency:
+                    reasons.append(
+                        "max_concurrency={} lowers concurrency {} -> {}".format(
+                            max_conc_req, default_concurrency, concurrency
+                        )
+                    )
+                else:
+                    reasons.append(
+                        "max_concurrency={} keeps concurrency {} "
+                        "(equal to default bound)".format(max_conc_req, concurrency)
+                    )
+                if concurrency != default_concurrency:
+                    concurrency_raised_by = "config"
+            else:
+                max_concurrency_effective = int(default_concurrency)
+                reasons.append(
+                    "max_concurrency={} ignored above CPU bound: RAM bound "
+                    "unknown, cannot verify headroom".format(max_conc_req)
+                )
+
+        total_capacity = concurrency * waves
         default_subagents = min(total_capacity, max(1, concurrency * 2))
         return {
             "concurrency": int(concurrency),
@@ -306,9 +483,17 @@ def derive_capacity(resources):
             "max_explicit_subagents": int(total_capacity),
             "basis": basis,
             "reasons": reasons,
+            "cpu_bound": cpu_bound,
+            "ram_bound": ram_bound,
+            "max_concurrency": max_conc_req,
+            "max_concurrency_effective": max_concurrency_effective,
+            "concurrency_raised_by": concurrency_raised_by,
+            "ram_per_agent_bytes": int(resolved_ram_per_agent),
+            "ram_reserve_bytes": int(resolved_ram_reserve),
+            "cpu_reserve": int(resolved_cpu_reserve),
         }
     except Exception:
-        total_capacity = FALLBACK_TOTAL_CAPACITY
+        total_capacity = FALLBACK_CONCURRENCY * normalised_max_waves(max_waves)
         return {
             "concurrency": int(FALLBACK_CONCURRENCY),
             "total_capacity": int(total_capacity),
@@ -323,6 +508,16 @@ def derive_capacity(resources):
                     FALLBACK_CONCURRENCY
                 )
             ],
+            "cpu_bound": None,
+            "ram_bound": None,
+            "max_concurrency": max_conc_req,
+            "max_concurrency_effective": (
+                int(FALLBACK_CONCURRENCY) if max_conc_req is not None else None
+            ),
+            "concurrency_raised_by": None,
+            "ram_per_agent_bytes": int(resolved_ram_per_agent),
+            "ram_reserve_bytes": int(resolved_ram_reserve),
+            "cpu_reserve": int(resolved_cpu_reserve),
         }
 
 
@@ -370,7 +565,17 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
     try:
         raw_resources = _resolve_resources(cfg, resources)
         sanitised = _sanitise_resources(raw_resources)
-        derived = derive_capacity(raw_resources)
+        waves = normalised_max_waves(_cfg_get(cfg, "max_waves", None))
+        ceiling = normalised_ceiling(_cfg_get(cfg, "max_explicit_subagents_ceiling", None))
+        cfg_max_concurrency = normalised_max_concurrency(_cfg_get(cfg, "max_concurrency", None))
+        derived = derive_capacity(
+            raw_resources,
+            waves,
+            max_concurrency=cfg_max_concurrency,
+            ram_per_agent_bytes=_cfg_get(cfg, "ram_per_agent_bytes", None),
+            ram_reserve_bytes=_cfg_get(cfg, "ram_reserve_bytes", None),
+            cpu_reserve=_cfg_get(cfg, "cpu_reserve", None),
+        )
         basis = derived["basis"]
         d_conc = int(derived["concurrency"])
         d_total = int(derived["total_capacity"])
@@ -382,17 +587,32 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
 
         # -- max_explicit_subagents / total_capacity -------------------
         exp_max = explicit.get("max_explicit_subagents", "auto")
+        base = d_total
+        hard_cap = ceiling if ceiling is not None else base
         if _is_int(exp_max) and exp_max > 0:
-            total_resolved = min(d_total, int(exp_max))
+            total_resolved = min(int(exp_max), hard_cap)
             max_source = "config"
-            if total_resolved < d_total:
+            if total_resolved < base:
                 reasons.append(
                     "explicit max_explicit_subagents={} tightens total "
-                    "{} -> {}".format(exp_max, d_total, total_resolved)
+                    "{} -> {}".format(exp_max, base, total_resolved)
+                )
+            elif total_resolved > base:
+                reasons.append(
+                    "explicit max_explicit_subagents={} raises total "
+                    "{} -> {} (capped by max_explicit_subagents_ceiling={})".format(
+                        exp_max, base, total_resolved, ceiling
+                    )
                 )
         else:
-            total_resolved = d_total
+            total_resolved = min(base, hard_cap)
             max_source = basis
+            if ceiling is not None and ceiling < base:
+                max_source = "config"
+                reasons.append(
+                    "max_explicit_subagents_ceiling={} tightens total "
+                    "{} -> {}".format(ceiling, base, total_resolved)
+                )
 
         # -- subagent_soft_cap -----------------------------------------
         # Soft cap may never exceed the resolved total (which already
@@ -487,6 +707,8 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
             conc_after_vendor = d_conc
             conc_source = basis
 
+        if derived.get("concurrency_raised_by") == "config" and conc_source == basis:
+            conc_source = "config"
         concurrency = conc_after_vendor
         if total_resolved >= 1:
             concurrency = min(concurrency, max(1, total_resolved))
@@ -499,6 +721,9 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
         if concurrency < 1:
             concurrency = 1
 
+        max_conc_effective_final = (
+            int(concurrency) if derived.get("max_concurrency") is not None
+            else derived.get("max_concurrency_effective"))
         sources = {
             "derived": basis,
             "max_explicit": max_source,
@@ -517,9 +742,35 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
             "resources": sanitised,
             "sources": sources,
             "explicit": explicit,
+            "max_waves": int(waves),
+            "max_explicit_subagents_ceiling": ceiling,
+            "cpu_bound": derived.get("cpu_bound"),
+            "ram_bound": derived.get("ram_bound"),
+            "max_concurrency": derived.get("max_concurrency"),
+            "max_concurrency_effective": max_conc_effective_final,
+            "concurrency_raised_by": derived.get("concurrency_raised_by"),
+            "ram_per_agent_bytes": derived.get("ram_per_agent_bytes", RAM_PER_AGENT_BYTES),
+            "ram_reserve_bytes": derived.get("ram_reserve_bytes", RAM_RESERVE_BYTES),
+            "cpu_reserve": derived.get("cpu_reserve", CPU_RESERVE),
         }
     except Exception:
-        derived = derive_capacity(None)
+        try:
+            waves_fb = normalised_max_waves(_cfg_get(cfg, "max_waves", None))
+        except Exception:
+            waves_fb = TOTAL_WAVES
+        try:
+            ceiling_fb = normalised_ceiling(_cfg_get(cfg, "max_explicit_subagents_ceiling", None))
+        except Exception:
+            ceiling_fb = None
+        cfg_max_concurrency_fb = normalised_max_concurrency(_cfg_get(cfg, "max_concurrency", None))
+        derived = derive_capacity(
+            None,
+            waves_fb,
+            max_concurrency=cfg_max_concurrency_fb,
+            ram_per_agent_bytes=_cfg_get(cfg, "ram_per_agent_bytes", None),
+            ram_reserve_bytes=_cfg_get(cfg, "ram_reserve_bytes", None),
+            cpu_reserve=_cfg_get(cfg, "cpu_reserve", None),
+        )
         return {
             "concurrency": int(derived["concurrency"]),
             "total_capacity": int(derived["total_capacity"]),
@@ -537,6 +788,16 @@ def effective_capacity(cfg=None, resources=_UNSET, vendor_limit=None, vendor_sou
                 "concurrency": derived["basis"],
             },
             "explicit": dict((key, "auto") for key in AUTO_KEYS),
+            "max_waves": int(waves_fb),
+            "max_explicit_subagents_ceiling": ceiling_fb,
+            "cpu_bound": derived.get("cpu_bound"),
+            "ram_bound": derived.get("ram_bound"),
+            "max_concurrency": derived.get("max_concurrency"),
+            "max_concurrency_effective": (int(derived["concurrency"]) if derived.get("max_concurrency") is not None else derived.get("max_concurrency_effective")),
+            "concurrency_raised_by": derived.get("concurrency_raised_by"),
+            "ram_per_agent_bytes": derived.get("ram_per_agent_bytes", RAM_PER_AGENT_BYTES),
+            "ram_reserve_bytes": derived.get("ram_reserve_bytes", RAM_RESERVE_BYTES),
+            "cpu_reserve": derived.get("cpu_reserve", CPU_RESERVE),
         }
 
 
@@ -590,8 +851,108 @@ def capacity_report(cfg=None, vendor_limits=None):
     limit, so it can never trigger a paid probe.  Callers that have
     already probed pass limits in and read the labelled ``sources``.
     The report contains no paths or secrets; ``resources`` is the
-    sanitised seven-key dict.
+    sanitised seven-key dict.  ``settings`` lists every config key
+    with its effective value and origin, plus hardware-derived
+    entries (concurrency/total_capacity/...) labelled by origin.
     """
+
+    def _json_safe(value):
+        try:
+            if isinstance(value, bool):
+                return bool(value)
+            if value is None or isinstance(value, (int, float, str)):
+                return value
+            if isinstance(value, list):
+                return list(value)
+            if isinstance(value, dict):
+                return dict(value)
+            return str(value)
+        except Exception:
+            return str(value)
+
+    def _cfg_source(key):
+        try:
+            fn = getattr(cfg, "source_of", None)
+            if callable(fn):
+                return str(fn(key))
+        except Exception:
+            pass
+        try:
+            fn = getattr(cfg, "is_explicit", None)
+            if callable(fn):
+                return "config" if fn(key) else "default"
+        except Exception:
+            pass
+        return "default"
+
+    def _all_values():
+        try:
+            fn = getattr(cfg, "as_dict", None)
+            if callable(fn):
+                data = fn()
+                if isinstance(data, Mapping):
+                    return dict(data)
+        except Exception:
+            pass
+        try:
+            if isinstance(cfg, Mapping):
+                return dict(cfg)
+        except Exception:
+            pass
+        try:
+            from .config import DEFAULTS as _D
+
+            return dict(_D)
+        except Exception:
+            try:
+                from crewforeman_mcp.config import DEFAULTS as _D2  # type: ignore
+
+                return dict(_D2)
+            except Exception:
+                return {}
+
+    def _build_settings(values, source_fn, eff, eff_sources):
+        _derived_names = ("concurrency", "total_capacity", "default_subagents",
+                          "subagent_soft_cap", "max_explicit_subagents")
+        out = []
+        for key, value in values.items():
+            if key == "_config_path" or key in _derived_names:
+                continue
+            out.append({"name": key, "value": _json_safe(value),
+                        "source": source_fn(key)})
+        underlying = {
+            "concurrency": "max_concurrency",
+            "total_capacity": "max_explicit_subagents",
+            "default_subagents": "default_subagents",
+            "subagent_soft_cap": "subagent_soft_cap",
+            "max_explicit_subagents": "max_explicit_subagents",
+        }
+        eff_key = {
+            "concurrency": "concurrency",
+            "total_capacity": "max_explicit",
+            "default_subagents": "default_subagents",
+            "subagent_soft_cap": "subagent_soft_cap",
+            "max_explicit_subagents": "max_explicit",
+        }
+        for name in ("concurrency", "total_capacity", "default_subagents",
+                     "subagent_soft_cap", "max_explicit_subagents"):
+            raw_src = (eff_sources or {}).get(eff_key[name])
+            if raw_src == "config":
+                src = _cfg_source(underlying[name])
+                if not src or src == "default":
+                    src = "config"
+            elif raw_src in ("inferred", "fallback"):
+                src = "hardware-derived"
+            elif raw_src in ("documented", "probe"):
+                src = "config"
+            elif raw_src:
+                src = "config"
+            else:
+                src = "hardware-derived"
+            out.append({"name": name, "value": _json_safe((eff or {}).get(name)),
+                        "source": src})
+        return out
+
     try:
         effective = effective_capacity(cfg=cfg)
         derived = derive_capacity(effective.get("resources"))
@@ -599,6 +960,7 @@ def capacity_report(cfg=None, vendor_limits=None):
             vendor_copy = dict(vendor_limits)
         else:
             vendor_copy = {}
+        eff_sources = dict(effective.get("sources") or {})
         return {
             "resources": effective.get("resources"),
             "derived": {
@@ -616,11 +978,12 @@ def capacity_report(cfg=None, vendor_limits=None):
                 "subagent_soft_cap": effective["subagent_soft_cap"],
                 "max_explicit_subagents": effective["max_explicit_subagents"],
                 "basis": effective["basis"],
-                "sources": dict(effective.get("sources") or {}),
+                "sources": dict(eff_sources),
             },
             "explicit": dict(effective.get("explicit") or {}),
             "vendor_limits": vendor_copy,
             "reasons": list(effective.get("reasons") or []),
+            "settings": _build_settings(_all_values(), _cfg_source, effective, eff_sources),
             "basis_note": (
                 "hardware-derived values are inferred; "
                 "config/documented/probe vendor limits are labelled in sources"
@@ -628,6 +991,19 @@ def capacity_report(cfg=None, vendor_limits=None):
         }
     except Exception:
         derived = derive_capacity(None)
+        fb_eff = {
+            "concurrency": derived["concurrency"],
+            "total_capacity": derived["total_capacity"],
+            "default_subagents": derived["default_subagents"],
+            "subagent_soft_cap": derived["subagent_soft_cap"],
+            "max_explicit_subagents": derived["max_explicit_subagents"],
+        }
+        try:
+            from .config import DEFAULTS as _DEFS
+
+            fb_values = dict(_DEFS)
+        except Exception:
+            fb_values = {}
         return {
             "resources": _sanitise_resources(None),
             "derived": {
@@ -656,6 +1032,11 @@ def capacity_report(cfg=None, vendor_limits=None):
             "explicit": dict((key, "auto") for key in AUTO_KEYS),
             "vendor_limits": {},
             "reasons": list(derived["reasons"]),
+            "settings": _build_settings(
+                fb_values, lambda k: "default", fb_eff,
+                {"concurrency": derived["basis"], "max_explicit": derived["basis"],
+                 "default_subagents": derived["basis"],
+                 "subagent_soft_cap": derived["basis"]}),
             "basis_note": (
                 "hardware-derived values are inferred; "
                 "config/documented/probe vendor limits are labelled in sources"

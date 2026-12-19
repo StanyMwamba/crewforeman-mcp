@@ -183,7 +183,7 @@ class PerWorkerWavesAndMuseProbeTests(unittest.TestCase):
                 "quality": False,
                 "independent_review": False,
             }, cfg)
-        self.assertEqual(run.get("status"), "ok")
+        self.assertEqual(run.get("status"), "ok_unreviewed")  # explicit independent_review=False (B)
         self.assertEqual(run.get("concurrency"), 16)
         self.assertEqual(run.get("concurrency_source"), "probe")
         self.assertEqual(run.get("concurrency_worker"), "muse")

@@ -41,7 +41,7 @@ Run these from the repository root (the directory containing `pyproject.toml`).
 To run the tagged release directly from GitHub with uv:
 
 ```sh
-uvx --from "https://github.com/StanyMwamba/crewforeman-mcp/archive/refs/tags/v4.1.1.tar.gz" crewforeman-mcp --version
+uvx --from "https://github.com/StanyMwamba/crewforeman-mcp/archive/refs/tags/v4.2.2.tar.gz" crewforeman-mcp --version
 ```
 
 After a `pipx` or `pip` install, both `crewforeman-mcp` and the shorter alias
@@ -156,7 +156,7 @@ python -m crewforeman_mcp --help
 python -m pip show -f crewforeman-mcp | grep crewforeman-mcp/skills
 ```
 
-Expected: the version prints `4.1.1`, each `--help` exits 0, and the file
+Expected: the version prints `4.2.2`, each `--help` exits 0, and the file
 listing shows the five `.md` skill files. On Windows replace the last line with
 `python -m pip show -f crewforeman-mcp | Select-String crewforeman-mcp/skills`.
 If the files exist but a run says skills are missing, set `DSH_SKILLS_DIR` to

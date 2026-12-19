@@ -130,6 +130,7 @@ class CancelTests(unittest.TestCase):
                     "tools/call",
                     {"name": "harness_deepseek",
                      "arguments": {"prompt": "cancel dispatch", "subagents": 0,
+                                   "builder_model": "deepseek-flash",
                                    "quality": False,
                                    "workspace": str(self.workspace)}},
                     "all", cfg,

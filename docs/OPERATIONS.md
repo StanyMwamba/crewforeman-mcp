@@ -1588,3 +1588,19 @@ with no price row keeps `cost_known=false` and a `null` cost - unknown
 cost is never zero-filled. Run records gain `model_usage.by_vendor`, and
 job status and the spend/waste reports show the per-vendor split, so MiMo
 and DeepSeek spend are visible side by side.
+
+## `depends_on` policies and the resume chain
+
+`depends_on_policy="success"` (the default) starts a dependent only when
+the dependency's newest run succeeded. `depends_on_policy="finished"`
+starts after any terminal state of the dependency, including an error or
+a run paused at `needs_input` (reported as `terminal="needs_input"`).
+
+When a dependency is resumed under a new run id, the old run record is
+stamped with `resumed_as=<new run id>` and the new run records
+`resumed_from=<old run id>`. Admission follows the `resumed_as` chain
+(cycle-safe, bounded) and always classifies the newest run, returning the
+newest id as `dependency`. On resume submission, dependents that are
+queued waiting on the old id are repointed to the resumed run (preserving
+`depends_on_policy`, recorded as `revived_from`), alongside the existing
+revival of error-parked dependents.

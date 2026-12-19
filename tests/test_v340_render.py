@@ -160,6 +160,23 @@ class RenderProbeTests(unittest.TestCase):
         self.assertIn("--disable-background-networking", calls)
         self.assertFalse(list(self.workspace.glob(".chrome-probe-*")))
 
+    def test_macos_probe_uses_mock_keychain(self):
+        seen = []
+
+        def run(cmd, env, timeout):
+            seen.append(cmd)
+            return 0, "<html></html>", "", 0.1, False
+
+        for platform, expected in (("darwin", True), ("linux", False)):
+            with mock.patch.object(render.sys, "platform", platform), \
+                    mock.patch.object(render, "_run", run):
+                outcome = render._probe_binary(
+                    "/x/chrome", {}, self.workspace, 5, time.time() + 9)
+                text = render.hint({"available": True, "binary": "/x/chrome"})
+            self.assertTrue(outcome["available"])
+            self.assertEqual("--use-mock-keychain" in seen[-1], expected)
+            self.assertEqual("--use-mock-keychain" in text, expected)
+
     def test_probe_does_not_inherit_connector_secrets(self):
         env_out = self.root / "chrome-env.json"
         self._chrome_config(log=str(self.log), env_out=str(env_out))

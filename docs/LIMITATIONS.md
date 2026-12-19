@@ -85,6 +85,14 @@ red, or a claim has not been run yet, the claim is narrowed, never widened.
   best-effort against the beta client whose desktop-entry name varies; use the
   explicit command override when resolution fails.
 
+## Team size (any-number manual sizing)
+
+Manual `subagents`/`crosscheck_crews`/`crosscheck_crew_size` accept any
+positive size; there is no fixed total, wave-count, or schema maximum. The
+limit that remains is at-once execution: each wave is capped at host
+concurrency (CPUs-2 / RAM bound, lowered by worker limits), with
+`ceil(N / concurrency)` waves, under the job deadline and cost caps.
+
 ## MiMo worker (3.15.0)
 
 - **Real `mimo` is never exercised in CI.** The suite drives fake `mimo`

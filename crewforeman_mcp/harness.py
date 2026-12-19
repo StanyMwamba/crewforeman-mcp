@@ -559,11 +559,14 @@ def _capacity_cfg_view(cfg):
                 view[key] = _capacity.normalised_cap(_get(key, "auto"))
             except Exception:
                 view[key] = "auto"
+        view["max_waves"] = _get("max_waves", 4)
+        view["max_explicit_subagents_ceiling"] = _get("max_explicit_subagents_ceiling", None)
         view["capacity_resources"] = _get("capacity_resources", None)
         return view
     except Exception:
         return {"max_explicit_subagents": "auto",
                 "default_subagents": "auto", "subagent_soft_cap": "auto",
+                "max_waves": 4, "max_explicit_subagents_ceiling": None,
                 "capacity_resources": None}
 
 
@@ -6122,6 +6125,9 @@ def _synthetic_saved_run(manifest):
         "subagents": spec.get("subagents"),
         "quality_used": spec.get("quality_used", spec.get("quality")),
         "independent_review": spec.get("independent_review"),
+        "independent_review_declined": (
+            metadata.get("independent_review_declined")
+            or spec.get("independent_review_declined")),
         "quality_rounds": spec.get("quality_rounds"),
         "skill": spec.get("skill"),
         "builder_sandbox": spec.get("builder_sandbox"),
@@ -11803,7 +11809,9 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         if not args.get("_team_sizing"):
             args["subagents"] = cc["subagents"]
         args["live_scaling"] = False
-        args["independent_review"] = True
+        _cc_raw = args.get("independent_review")
+        if _cc_raw is None or _bool_value(_cc_raw):
+            args["independent_review"] = True
         if cc.get("audit_review"):
             try:
                 current_rounds = int(args.get("quality_rounds")
@@ -11816,6 +11824,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     dsh = Path(os.path.expanduser(cfg.dsh_bin))
     run = new_run("harness", args, prompt, cfg)
     run["mode"] = "crosscheck" if cc else "standard"
+    if args.get("_resume_from"):
+        run["resumed_from"] = args.get("_resume_from")
     if cc:
         run["crosscheck_config"] = {
             key: value for key, value in cc.items() if key != "crew_sizes"
@@ -12177,14 +12187,20 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     run["add_dirs"] = list(args.get("add_dirs") or cfg.get("add_dirs") or [])
 
     explicit = args.get("subagents") if "subagents" in args else None
-    # A configurable hard ceiling for an explicit count. It is validated before
-    # the first DSH process, so an accidental 400 cannot launch a paid team.
+    # Any positive explicit count is accepted; only malformed values are
+    # rejected, before the first paid process is launched.
+    requested_agents = None
     if explicit is not None:
-        hard_max = _effective_max_explicit(cfg)
-        try:
-            requested_agents = int(explicit)
-        except (TypeError, ValueError):
+        if isinstance(explicit, bool):
             requested_agents = None
+        else:
+            try:
+                if isinstance(explicit, float) and not float(explicit).is_integer():
+                    requested_agents = None
+                else:
+                    requested_agents = int(explicit)
+            except (TypeError, ValueError):
+                requested_agents = None
         if requested_agents is None or requested_agents < 0:
             run.update(status="error", seconds=0,
                        error="subagents must be a non-negative integer")
@@ -12192,14 +12208,6 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             _finalize_work(run, cfg)
             raise RuntimeError("subagents must be a non-negative integer%s"
                                % _saved_note(run, path))
-        if requested_agents > hard_max:
-            message = ("subagents=%d exceeds the configured hard maximum "
-                       "max_explicit_subagents=%d" % (requested_agents, hard_max))
-            run.update(status="error", seconds=0, error=message,
-                       max_explicit_subagents=hard_max)
-            path = save_run(run, cfg)
-            _finalize_work(run, cfg)
-            raise RuntimeError(message + _saved_note(run, path))
     # History is a best-effort input: a missing/unreadable run folder must not
     # stop a new run, it just means no history-based nudge.
     try:
@@ -12292,6 +12300,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     run["subagent_waves"] = choice.get("waves")
     run["agent_choice_reason"] = choice.get("agent_choice_reason") or choice["reason"]
     run["task_type"] = choice.get("task_type")
+    if explicit is not None and requested_agents is not None:
+        run["requested_subagents"] = requested_agents
     run["subagent_source"] = "explicit" if explicit is not None else "automatic"
     run["size_estimate"] = choice.get("size")
     run["agent_choice"] = {
@@ -12318,6 +12328,10 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     else:
         independent = _bool_value(raw_independent)
     run["independent_review"] = independent
+    if raw_independent is not None and not _bool_value(raw_independent):
+        # Caller explicitly declined the review.  Keep the decline distinct
+        # from a derived disabled so resume/final status can honour it.
+        run["independent_review_declined"] = True
 
     if quality or independent:
         if "quality_rounds" in args and args.get("quality_rounds") is not None:
@@ -12335,7 +12349,8 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
     # spec as a second copy so resume also works if the log dir was unwritable.
     run["status"] = "running"
     run["phase"] = "preparing"
-    run["max_explicit_subagents"] = _effective_max_explicit(cfg)
+    run["max_explicit_subagents"] = max(
+        _effective_max_explicit(cfg), run.get("requested_subagents") or 0)
     _persist(run, cfg, "preparing")
 
     # Durable per-phase manifest. It is best-effort: a state_dir permission
@@ -12354,6 +12369,7 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     "subagents": run.get("subagents"),
                     "workspace": str(workspace),
                     "resumed_from": args.get("_resume_from"),
+                    "independent_review_declined": run.get("independent_review_declined"),
                     "authority": run.get("authority"),
                     "authority_version": run.get("authority_version"),
                     "spec": _job_spec_for_checkpoint(run, args, workspace),
@@ -14716,6 +14732,18 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             }
 
             def _crosscheck_refresh(record, plan_info):
+                # Re-read the plan on every refresh: a fix round may
+                # itself repair PLAN.json (e.g. disjoint write sets),
+                # and judging later rounds by the pre-build snapshot
+                # would keep plan_invalid (score 0.0) even after the
+                # repair landed -- the fix could never clear the gate.
+                plan_info = crosscheck_mod.plan_parts(workspace, cfg)
+                record["plan"] = {
+                    "status": plan_info.get("status"),
+                    "parts": len(plan_info.get("parts") or []),
+                    "errors": list(plan_info.get("errors") or []),
+                    "sha256": plan_info.get("sha256"),
+                }
                 artifact = crosscheck_mod.load_artifact(workspace)
                 record = crosscheck_mod.merge_artifact(
                     record, artifact.get("data") or {})
@@ -14815,24 +14843,26 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                     record.get("rescues"),
                     threshold=cc.get("threshold", 10.0),
                     brief_count=len(brief_reqs),
-                    brief_items=brief_reqs)
-                if plan_info.get("status") != "ok":
-                    evaluation = dict(evaluation)
-                    evaluation["score"] = 0.0
-                    evaluation["passed"] = False
-                    evaluation["reasons"] = list(evaluation.get("reasons") or []) + [
-                        "plan_" + str(plan_info.get("status") or "invalid")]
+                    brief_items=brief_reqs,
+                    plan_status=plan_info.get("status"),
+                    plan_errors=plan_info.get("errors"))
                 return record, evaluation
 
             record, evaluation = _crosscheck_refresh(record, plan_info)
             record = crosscheck_mod.record_round(record, evaluation, None, 1,
                                                  "build")
             round_no = 1
+            plan_repairs = 0
+            record["plan_repairs"] = plan_repairs
             while crosscheck_mod.loop_decision(
-                    round_no, evaluation, cc) == "fix":
+                    round_no, evaluation, cc,
+                    plan_repairs=plan_repairs) == "fix":
                 if job_budget.time_exceeded():
                     break
                 round_no += 1
+                if str((record.get("plan") or {}).get("status") or "") != "ok":
+                    plan_repairs += 1
+                    record["plan_repairs"] = plan_repairs
                 fix_task = crosscheck_mod.build_fix_task(
                     cc, record, evaluation, round_no, prompt)
                 # Per-vendor fix rounds for mixed jobs (brief 3.15.1
@@ -15261,6 +15291,50 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                 run["quality_score"] = None
                 run["error"] = record.get("status_detail")
                 run["status_detail"] = record.get("status_detail")
+                try:
+                    _pipe = run.get("pipeline") if isinstance(
+                        run.get("pipeline"), dict) else {}
+                    _wt = _pipe.get("worktree") or str(workspace)
+                    run["worktree"] = _wt
+                    _patch_path = None
+                    _patch_reason = None
+                    try:
+                        _cap = pipeline_mod.capture_patch(
+                            run, cfg, workspace, force=True)
+                        _patch_path = (_cap or {}).get("path")
+                        _patch_reason = (_cap or {}).get("reason")
+                    except Exception as _exc:
+                        _patch_reason = str(_exc)[:300]
+                    run["patch_path"] = _patch_path
+                    if _patch_reason and not _patch_path:
+                        run["patch_capture_reason"] = _patch_reason
+                    run["apply_anyway"] = {
+                        "patch": _patch_path,
+                        "worktree": _wt,
+                        "instruction": "crewforeman_resume with apply_anyway=true (or answer 'apply anyway') applies this patch to the canonical workspace",
+                    }
+                    if _patch_path:
+                        _preserve_note = (
+                            " Changes preserved at worktree %s, ready patch %s, "
+                            "apply anyway via crewforeman_resume."
+                            % (_wt, _patch_path))
+                    else:
+                        _fail_reason = _patch_reason or "no patch captured"
+                        if _wt:
+                            _preserve_note = (
+                                " Changes preserved at worktree %s, "
+                                "patch capture failed: %s."
+                                % (_wt, _fail_reason))
+                        else:
+                            _preserve_note = (
+                                " Changes preserved, "
+                                "patch capture failed: %s."
+                                % (_fail_reason,))
+                    run["status_detail"] = str(
+                        run.get("status_detail") or "") + _preserve_note
+                    run["error"] = str(run.get("error") or "") + _preserve_note
+                except Exception:
+                    pass
                 run.setdefault("audit", {
                     "enabled": bool(cc.get("audit_review")),
                     "ran": False, "sampled": False,
@@ -15682,6 +15756,38 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                         "chosen reviewer unavailable: %s" % exc)[:300]
                     if not isinstance(run.get("reviewer_attention"), dict):
                         run["reviewer_attention"] = pending
+            try:
+                _cc_passed = bool(evaluation.get("passed")) if isinstance(
+                    evaluation, dict) else False
+            except Exception:
+                _cc_passed = False
+            try:
+                _should_degrade = reviewer_vendor.should_degrade_unreviewed(
+                    independent_review_explicit=args.get("independent_review"),
+                    crosscheck_passed=_cc_passed)
+            except Exception:
+                try:
+                    _raw_explicit = args.get("independent_review")
+                    _should_degrade = _cc_passed and not (
+                        _raw_explicit is True
+                        or (isinstance(_raw_explicit, str)
+                            and _raw_explicit.strip().lower()
+                            in ("true", "yes", "on"))
+                        or (isinstance(_raw_explicit, (int, float))
+                            and not isinstance(_raw_explicit, bool)
+                            and _raw_explicit == 1))
+                except Exception:
+                    _should_degrade = False
+            if reviewer_paused and not reviewer_declined and _should_degrade:
+                reviewer_paused = False
+                review_degraded = True
+                review_status = "skipped"
+                run["review_status"] = "skipped"
+                run["review_passed"] = False
+                run["review_degraded_reason"] = "no_cross_vendor_reviewer"
+                run["status"] = "ok_unreviewed"
+                run["review_in_flight"] = False
+                run.pop("reviewer_attention", None)
             if reviewer_declined:
                 review_status = "declined"
                 run["review_declined_by_user"] = True
@@ -15738,7 +15844,40 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             review_status = "paused"
             run["review_status"] = "paused"
             run["review_in_flight"] = False
-            _persist(run, cfg, "reviewer-paused")
+            try:
+                _ccp_exc = bool(evaluation.get("passed")) if isinstance(
+                    evaluation, dict) else False
+            except Exception:
+                _ccp_exc = False
+            try:
+                _deg_exc = reviewer_vendor.should_degrade_unreviewed(
+                    independent_review_explicit=args.get("independent_review"),
+                    crosscheck_passed=_ccp_exc)
+            except Exception:
+                try:
+                    _raw_exc = args.get("independent_review")
+                    _deg_exc = _ccp_exc and not (
+                        _raw_exc is True
+                        or (isinstance(_raw_exc, str)
+                            and _raw_exc.strip().lower()
+                            in ("true", "yes", "on"))
+                        or (isinstance(_raw_exc, (int, float))
+                            and not isinstance(_raw_exc, bool)
+                            and _raw_exc == 1))
+                except Exception:
+                    _deg_exc = False
+            if _deg_exc and not reviewer_declined:
+                reviewer_paused = False
+                review_degraded = True
+                review_status = "skipped"
+                run["review_status"] = "skipped"
+                run["review_passed"] = False
+                run["review_degraded_reason"] = "no_cross_vendor_reviewer"
+                run["status"] = "ok_unreviewed"
+                run["review_in_flight"] = False
+                run.pop("reviewer_attention", None)
+            if reviewer_paused:
+                _persist(run, cfg, "reviewer-paused")
         except Exception as exc:
             reviewer_paused = True
             review_status = "paused"
@@ -15750,7 +15889,40 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
             run["reviewer_attention"] = reviewer_vendor.build_attention(
                 candidates, run.get("builder_vendors") or [], round_no=start_round,
                 policy=str(cfg.get("reviewer_same_vendor_policy") or "ask"))
-            _persist(run, cfg, "reviewer-paused")
+            try:
+                _ccp_exc = bool(evaluation.get("passed")) if isinstance(
+                    evaluation, dict) else False
+            except Exception:
+                _ccp_exc = False
+            try:
+                _deg_exc = reviewer_vendor.should_degrade_unreviewed(
+                    independent_review_explicit=args.get("independent_review"),
+                    crosscheck_passed=_ccp_exc)
+            except Exception:
+                try:
+                    _raw_exc = args.get("independent_review")
+                    _deg_exc = _ccp_exc and not (
+                        _raw_exc is True
+                        or (isinstance(_raw_exc, str)
+                            and _raw_exc.strip().lower()
+                            in ("true", "yes", "on"))
+                        or (isinstance(_raw_exc, (int, float))
+                            and not isinstance(_raw_exc, bool)
+                            and _raw_exc == 1))
+                except Exception:
+                    _deg_exc = False
+            if _deg_exc and not reviewer_declined:
+                reviewer_paused = False
+                review_degraded = True
+                review_status = "skipped"
+                run["review_status"] = "skipped"
+                run["review_passed"] = False
+                run["review_degraded_reason"] = "no_cross_vendor_reviewer"
+                run["status"] = "ok_unreviewed"
+                run["review_in_flight"] = False
+                run.pop("reviewer_attention", None)
+            if reviewer_paused:
+                _persist(run, cfg, "reviewer-paused")
         if reviewer_paused:
             start_round = rounds + 1
         for round_no in (range(start_round, rounds + 1)
@@ -15922,8 +16094,11 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
                             suite_arg = list(suite_mode)
                         else:
                             suite_arg = command or suite_mode
+                        # Fallback matches the config default (900 s): a
+                        # cfg without the key must not starve the connector
+                        # suite back to the old 300 s budget.
                         suite_timeout = float(cfg.get(
-                            "review_test_timeout_seconds", 300.0) or 300.0)
+                            "review_test_timeout_seconds", 900.0) or 900.0)
                         remaining = job_budget.remaining_seconds()
                         if remaining is not None:
                             suite_timeout = min(suite_timeout,
@@ -17751,6 +17926,17 @@ def run_harness(args, cfg, progress_cb=None, cancel_check=None):
         if gate_blocked == "degraded" and run.get("gate_warning"):
             run["status_detail"] = run["gate_warning"]
         run["review_passed"] = review_passed
+    if (run.get("independent_review_declined") and not independent
+            and not hard_stop and not forced_review_error
+            and not reviewer_pending and not gate_blocked
+            and not crosscheck_failed and run.get("status") == "ok"):
+        # Explicit caller decline + builder ok: finish unverified, never
+        # plain "ok".  Derived-disabled runs keep today's behaviour.
+        run["status"] = "ok_unreviewed"
+        run["status_detail"] = (
+            "independent review disabled by caller; deliverables not "
+            "independently verified")
+        run["review_passed"] = False
     if review_status == "error":
         # The builder succeeded: keep its work, but say plainly it is unverified.
         run.setdefault("status", "ok_unreviewed")
@@ -18089,6 +18275,15 @@ def _resume_final_status(result, prior_rounds, spec=None,
         gate_status=gate_status)
     result["status_detail"] = status_detail
     result["review_passed"] = review_passed
+    _declined = (result.get("independent_review_declined")
+                 or (spec or {}).get("independent_review_declined"))
+    if (_declined and not expected and not gate_status
+            and result.get("status") == "ok"):
+        result["status"] = "ok_unreviewed"
+        result["status_detail"] = (
+            "independent review disabled by caller; deliverables not "
+            "independently verified")
+        result["review_passed"] = False
     return result
 
 
@@ -18494,6 +18689,39 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
     prompt = saved.get("prompt") or ""
     if not prompt:
         raise RuntimeError("Saved run %r has no prompt to resume" % run_id)
+    _aa_text = str(args.get("answer") or args.get("option") or ""
+                   or args.get("attention_answer") or ""
+                   or args.get("attention_option") or "").lower()
+    if args.get("apply_anyway") is True or "apply anyway" in _aa_text:
+        try:
+            _pipeline_mod = pipeline_mod
+        except Exception:
+            try:
+                from . import pipeline as _pipeline_mod
+            except Exception:
+                _pipeline_mod = _feature_module("pipeline")
+        try:
+            _aa = _pipeline_mod.apply_anyway(cfg, saved)
+        except Exception as _exc:
+            _aa = {"ok": False, "status": "manual", "applied": False,
+                   "reason": str(_exc)[:300], "patch_path": None,
+                   "worktree": None}
+        if not isinstance(_aa, dict):
+            _aa = {"ok": False, "status": "manual", "applied": False,
+                   "reason": "apply_anyway_failed", "patch_path": None,
+                   "worktree": None}
+        saved["apply_anyway_result"] = _aa
+        if _aa.get("applied") or _aa.get("ok"):
+            _aa_msg = ("apply anyway: patch applied to the canonical workspace "
+                       "(status=%s, patch=%s, worktree=%s)."
+                       % (_aa.get("status"), _aa.get("patch_path"),
+                          _aa.get("worktree")))
+        else:
+            _aa_msg = ("apply anyway: manual apply required (reason=%s, "
+                       "status=%s, patch=%s, worktree=%s)."
+                       % (_aa.get("reason"), _aa.get("status"),
+                          _aa.get("patch_path"), _aa.get("worktree")))
+        return (_aa_msg, saved, md_path)
     prior_rounds, accepted_review = _prior_rounds(manifest)
     saved_review_partial = _resume_review_partial(
         saved, manifest, prior_rounds, workspace, run_id)
@@ -18784,6 +19012,13 @@ def resume_harness(args, cfg, progress_cb=None, cancel_check=None):
     # (and the per-job contributor decision).  _resume_job_args raises
     # rather than silently downgrading crosscheck.
     resume_args.update(_resume_job_args(saved, spec))
+    _declined = saved.get("independent_review_declined")
+    if _declined is None:
+        _declined = spec.get("independent_review_declined")
+    if _declined:
+        resume_args["independent_review"] = False
+    elif saved.get("independent_review"):
+        resume_args["independent_review"] = True
     # Focused resume narrows the dispatch list, but never reviewer eligibility.
     contributors = dict(spec)
     contributors.update(saved)

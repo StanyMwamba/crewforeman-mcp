@@ -15,7 +15,7 @@ def prepare(args, cfg):
              if not k.startswith("_") and k != "team_sizing_policy"}
     policy = cfg.get("team_sizing_policy", "automatic")
     if policy == "manual" and any(clean.get(k) is not None for k in
-                                  ("subagents", "workers", "crosscheck_crew_size")):
+                                  ("subagents", "workers", "crosscheck_crews", "crosscheck_crew_size")):
         return clean
     hint = clean.pop("subagents", None)
     clean.pop("crosscheck_crew_size", None)
@@ -115,7 +115,9 @@ def snapshot(cfg, run=None):
             "other_jobs": others, "accelerators": dict(accelerators()),
             "slots": min(max(1, slots // (1 + others)), bounds["default_subagents"],
                          bounds["subagent_soft_cap"], bounds["max_explicit_subagents"]),
-            "total_limit": bounds["max_explicit_subagents"]}
+            "total_limit": bounds["max_explicit_subagents"],
+            "max_waves": bounds.get("max_waves", 4),
+            "max_explicit_subagents_ceiling": bounds.get("max_explicit_subagents_ceiling")}
 
 
 def allocate(plan, workers, limits, vendor, crosscheck):
@@ -142,7 +144,7 @@ def allocate(plan, workers, limits, vendor, crosscheck):
                 break
         if any(not w["agents"] for w in workers):
             raise ValueError("Insufficient simultaneous slots for all requested workers")
-    if crosscheck and (not count or plan["total_limit"] < 2):
+    if crosscheck and not count:  # total_limit is derived recording only; it must not reject a manual explicit N
         raise ValueError("Crosscheck needs two subagents across one or more waves")
     plan.update(vendor_limits=limits, concurrency=count,
                 chosen=max(2, count) if crosscheck else count)

@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 SERVER_NAME = "crewforeman-mcp"
-SERVER_VERSION = "4.1.1"
+SERVER_VERSION = "4.2.2"
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18",
                                "2025-03-26", "2024-11-05")
@@ -168,6 +168,16 @@ DEFAULTS = {
     # ``subagent_soft_cap``, ``0`` disables automatic subagents (legacy). For
     # ``max_explicit_subagents``, ``0`` and ``"auto"`` both mean auto.
     "max_explicit_subagents": "auto",
+    # Sequential waves sizing the total budget (1..10, default 4); concurrency is never raised by waves.
+    "max_waves": 4,
+    # Hard ceiling (1..64 or null) an explicit max_explicit_subagents may raise the derived total to.
+    "max_explicit_subagents_ceiling": None,
+    # R3 capacity inputs (capacity.derive_capacity overrides).
+    "max_concurrency": None,
+    "ram_per_agent_bytes": 768<<20,
+    "ram_reserve_bytes": 1<<30,
+    "cpu_reserve": 2,
+    "gate_allow_mode_changes": [],
     # None means auto-detect from the installed Harness (cached in state_dir).
     "max_concurrent_children": None,
     # Count child-session log growth as progress while a workflow wave waits.
@@ -210,7 +220,7 @@ DEFAULTS = {
     # builds keep the legacy launch contract.
     "builder_probe": True,
     "review_context_max_chars": 60000,
-    "daily_alert_usd": None,
+    "daily_alert_usd": 25.0,
     "daily_limit_usd": None,
     "max_file_chars": 400000,
     # v3.5.0 safety: DSH permission preset for builders and the independent
@@ -602,6 +612,14 @@ ENV_MAP = {
     "DEEPSEEK_MAX_PARALLEL": "max_parallel",
     "DEEPSEEK_WAIT_SECONDS": "wait_seconds",
     "CREWFOREMAN_TEAM_SIZING_POLICY": "team_sizing_policy",
+    "CREWFOREMAN_MAX_WAVES": "max_waves",
+    "CREWFOREMAN_MAX_EXPLICIT_SUBAGENTS_CEILING": "max_explicit_subagents_ceiling",
+    "CREWFOREMAN_MAX_CONCURRENCY": "max_concurrency",
+    "CREWFOREMAN_RAM_PER_AGENT_BYTES": "ram_per_agent_bytes",
+    "CREWFOREMAN_RAM_RESERVE_BYTES": "ram_reserve_bytes",
+    "CREWFOREMAN_CPU_RESERVE": "cpu_reserve",
+    "DSH_MAX_WAVES": "max_waves",
+    "DEEPSEEK_MAX_WAVES": "max_waves",
     "DSH_SUBAGENTS": "default_subagents",
     "DEEPSEEK_DEFAULT_SUBAGENTS": "default_subagents",
     "DSH_SUBAGENT_SOFT_CAP": "subagent_soft_cap",
@@ -871,7 +889,7 @@ BOOL_KEYS = {"builder_practices", "builder_allow_unlisted_models", "quality", "i
              "loop_guard_enabled", "loop_guard_confirm",
              "mimo_skip_permissions", "mimo_use_serve"}
 AUTO_CAP_KEYS = {"default_subagents", "subagent_soft_cap", "max_explicit_subagents"}
-INT_KEYS = {"max_parallel", "max_harness_jobs",
+INT_KEYS = {"max_parallel", "max_harness_jobs", "max_waves", "max_explicit_subagents_ceiling",
              "restart_helper_attempts",
             "quality_max_rounds", "max_file_chars", "max_concurrent_children",
             "task_ttl",
@@ -906,7 +924,9 @@ INT_KEYS = {"max_parallel", "max_harness_jobs",
             "crosscheck_max_rounds", "audit_spot_requirements",
             "audit_spot_fixes", "audit_forced_jobs", "audit_seed",
             "mimo_max_concurrent_agents", "mimo_serve_port",
-            "dsh_max_concurrent_agents", "codex_max_concurrent_agents"}
+            "dsh_max_concurrent_agents", "codex_max_concurrent_agents",
+            "max_concurrency", "ram_per_agent_bytes", "ram_reserve_bytes",
+            "cpu_reserve"}
 ENUM_KEYS = {"auto_skills": ("auto", "propose", "off"),
              "task_completion": ("job", "request"),
              "quality_convergence": ("observe", "auto"),
@@ -936,7 +956,7 @@ LIST_KEYS = {"providers", "consult_models", "add_dirs",
              "allowed_workspace_roots", "gate_secret_patterns",
              "reviewers", "gate_noproduct_globs", "gate_split_fixture_paths",
              "sandbox_extra_writes", "audit_risk_globs", "risk_paths",
-             "git_identity_exceptions"}
+             "git_identity_exceptions", "gate_allow_mode_changes"}
 # Dict-valued keys keep JSON objects intact (never comma-split the text).
 DICT_KEYS = {"slice_models", "model_prices", "git_identity", "mimo_prices",
              "muse_prices", "codex_prices"}
@@ -997,7 +1017,7 @@ DERIVED_STATE_ROOT_KEYS = {
 class Config:
     """Small attribute/dict hybrid so values are easy to pass around and test."""
 
-    def __init__(self, values=None, explicit=None):
+    def __init__(self, values=None, explicit=None, sources=None):
         self._values = dict(DEFAULTS)
         if values:
             self._values.update(values)
@@ -1007,6 +1027,18 @@ class Config:
         if explicit is None:
             explicit = set(values) if values else set()
         self._explicit = set(explicit)
+        self._sources = dict(sources) if sources else {}
+
+    def source_of(self, name):
+        """Origin of ``name``: stored source, else config/default by explicit."""
+        stored = self.__dict__.get("_sources") or {}
+        if name in stored:
+            return stored[name]
+        return "config" if name in self.__dict__.get("_explicit", set()) else "default"
+
+    def setting_sources(self):
+        """{key: source} for every value key except ``_config_path``."""
+        return {k: self.source_of(k) for k in self._values if k != "_config_path"}
 
     def is_explicit(self, name):
         """True when ``name`` was set by a config file, env or direct mapping."""
@@ -1078,6 +1110,54 @@ def _coerce(key, value):
                              % key)
         if _number == 0:
             return "auto" if key == "max_explicit_subagents" else 0
+        return _number
+    if key == "max_waves":
+        _msg = "max_waves must be a positive integer"
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 4
+        if isinstance(value, bool):
+            raise ValueError(_msg)
+        if isinstance(value, int):
+            _number = value
+        elif isinstance(value, float):
+            if value != int(value):
+                raise ValueError(_msg)
+            _number = int(value)
+        elif isinstance(value, str):
+            _t = value.strip()
+            _digits = _t[1:] if _t[:1] in ("+", "-") else _t
+            if not _digits or not _digits.isascii() or not _digits.isdigit():
+                raise ValueError(_msg)
+            _number = int(_t)
+        else:
+            raise ValueError(_msg)
+        if _number < 1:
+            raise ValueError(_msg)
+        return _number
+    if key == "max_explicit_subagents_ceiling":
+        _msg = "max_explicit_subagents_ceiling must be a positive integer or null"
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError(_msg)
+        if isinstance(value, str):
+            _t = value.strip()
+            if not _t or _t.lower() in ("auto", "none"):
+                return None
+            _digits = _t[1:] if _t[:1] in ("+", "-") else _t
+            if not _digits or not _digits.isascii() or not _digits.isdigit():
+                raise ValueError(_msg)
+            _number = int(_t)
+        elif isinstance(value, float):
+            if value != int(value):
+                raise ValueError(_msg)
+            _number = int(value)
+        elif isinstance(value, int):
+            _number = value
+        else:
+            raise ValueError(_msg)
+        if _number < 1:
+            raise ValueError(_msg)
         return _number
     # Nullable auto/cap keys keep None instead of collapsing to a boolean
     # or float default: price_catalog_auto_refresh None means auto on real
@@ -1219,18 +1299,19 @@ def read_config_file(path=None, env=None):
 
 
 def _state_root_value(env, file_values):
-    """Return the effective state root ("" when neither source sets one).
+    """Return (effective state root, origin); ""/None when neither source sets one.
 
     ``CREWFOREMAN_STATE_DIR`` (environment) beats the config-file key
     ``state_root``. Blank values count as unset so the next source can apply.
     """
-    for raw in (env.get("CREWFOREMAN_STATE_DIR"), file_values.get("state_root")):
+    for raw, origin in ((env.get("CREWFOREMAN_STATE_DIR"), "env"),
+                        (file_values.get("state_root"), "config")):
         if raw is None:
             continue
         if isinstance(raw, str) and not raw.strip():
             continue
-        return _coerce("state_root", raw)
-    return ""
+        return _coerce("state_root", raw), origin
+    return "", None
 
 
 def load_config(config_path=None, env=None, include_file=True):
@@ -1251,27 +1332,31 @@ def load_config(config_path=None, env=None, include_file=True):
     # below config-file values and explicit environment aliases, which are
     # applied afterwards and therefore win key by key.
     explicit = set()
-    root = _state_root_value(env, file_values)
+    sources = {}
+    root, root_origin = _state_root_value(env, file_values)
     if root:
         for key, leaf in DERIVED_STATE_ROOT_KEYS.items():
             values[key] = os.path.join(root, leaf)
             explicit.add(key)
+            sources[key] = root_origin
 
     for key, value in file_values.items():
         values[key] = value
         explicit.add(key)
+        sources[key] = "config"
 
     # Iterate oldest alias first so the newer DSH_* name wins if both are set.
     for env_name, key in reversed(list(ENV_MAP.items())):
         if env_name in env and env[env_name] != "":
             values[key] = _coerce(key, env[env_name])
             explicit.add(key)
+            sources[key] = "env"
 
     # A config-file path is useful for child job processes.
     config_file = (_expand_config_path(config_path) if config_path is not None
                    else default_config_path(env))
     values["_config_path"] = str(config_file.expanduser().resolve())
-    return Config(values, explicit=explicit)
+    return Config(values, explicit=explicit, sources=sources)
 
 
 # --- provider aliases (brief P) -------------------------------------------

@@ -16,7 +16,7 @@ always a lowercase string; there is no enum and no `None`.
 | `budget_exceeded` | Stopped because the cost budget was exhausted. |
 | `gate_failed` | The deterministic gate (F1) failed after its revision cap; the paid reviewer was never called. `review_status` is `skipped` and `quality_score` is `None`. |
 | `stopped` | The loop guard stopped the attempt after repeated work and a re-plan did not recover; the review was skipped. `review_status` is `skipped`. |
-| `crosscheck_below_threshold` | The opt-in crew cross-check gate stayed below `crosscheck_threshold` after `crosscheck_max_rounds`; the audit was skipped, `quality_score` is `None`, and `CROSSCHECK.json` lists the unmet conditions. |
+| `crosscheck_below_threshold` | The opt-in crew cross-check gate stayed below `crosscheck_threshold` after `crosscheck_max_rounds`; the audit was skipped, `quality_score` is `None`, and `CROSSCHECK.json` lists the unmet conditions. The work is retained in its worktree with a patch at `state/patches/<run>.patch`; apply it anyway (at the operator's risk) with `crewforeman_resume`. |
 | `needs_input` | Non-terminal pause: one validated question is waiting for a client answer. The work item is held, not finished. Resume with the option shown by `deepseek_job_status`. |
 
 `SUCCESS_STATUSES` contains `ok`, `ok_rescued`, `ok_unreviewed`,
@@ -86,3 +86,18 @@ patch is retained for an operator. A normal (non-pipelined) job keeps
 `install_status="n/a"`. `deepseek_job_status` mirrors `write_set`,
 `pipeline_slot`, `base_commit` and `install_status`, so a conflict can be
 diagnosed without reading patch files.
+
+## `ok_unreviewed` when the caller declines the review
+
+`ok_unreviewed` is also returned when the caller explicitly passes
+`independent_review=false`, the builder succeeds, and no hard stop,
+deterministic-gate failure, or crosscheck failure applies. The run record
+carries `independent_review_declined=true`, `review_passed=false`, and the
+detail "independent review disabled by caller; deliverables not
+independently verified". A derived-disabled review (no explicit value)
+keeps the plain `ok` behaviour.
+
+Dependent jobs treat a `needs_input` pause according to their
+`depends_on_policy`: `finished` accepts the pause as terminal
+(`terminal="needs_input"`), while `success` keeps waiting until the newest
+run in the resume chain succeeds.

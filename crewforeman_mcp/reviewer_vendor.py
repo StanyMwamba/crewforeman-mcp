@@ -35,6 +35,8 @@ DECLINE_OPTION = "Do not review; return the build as unreviewed"
 RETRY_OPTION = "Retry reviewer preflight"
 SAME_VENDOR_SUFFIX = " (same vendor)"
 SAME_VENDOR_MARKER = "same-vendor review (chosen by user)"
+degrade_reason = "no_cross_vendor_reviewer"
+DEGRADE_REASON = degrade_reason
 
 # Most specific aliases first.  Matching is case-insensitive and deliberately
 # substring-based, exactly like the 3.11 reviewer_backup markers.
@@ -513,6 +515,32 @@ def assert_reviewer_eligible(candidate, builder_vendors, chosen_by_user=False,
     if same_vendor and chosen_by_user:
         return True
     raise ReviewerVendorConflict("reviewer_vendor_same_as_builder")
+
+
+def should_degrade_unreviewed(*, independent_review_explicit,
+                              crosscheck_passed):
+    """True when the job should finish ``ok_unreviewed`` instead of pausing.
+
+    Degrade only when crosscheck already checked the work (``crosscheck_passed``)
+    and independent review was not explicitly requested with a per-job
+    ``True``: a crosschecked job with no passing cross-vendor reviewer
+    finishes unreviewed (reason :data:`degrade_reason`) rather than
+    pausing for consent. Standard-mode jobs keep the pause-and-ask
+    reviewer contract.
+    """
+    if not crosscheck_passed:
+        return False
+    value = independent_review_explicit
+    if isinstance(value, str):
+        return value.strip().lower() not in ("true", "yes", "on")
+    if value is True:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return not bool(value)
+    try:
+        return not bool(value)
+    except Exception:
+        return True
 
 
 def review_header(candidate, same_vendor_choice=False):

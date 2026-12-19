@@ -184,12 +184,13 @@ class V411ToolRenameTests(unittest.TestCase):
             self.assertIn(name, tools)
         self.assertEqual(server.LEGACY_TOOL_ALIASES, {
             **PAIRS,
+            "crewforeman_runs": "crewforeman_list_runs",
             "keep_mac_awake": "keep_awake",
             "mac_screenshot": "take_screenshot",
             "restart_claude_app": "restart_client_app",
         })
-        self.assertEqual(config.SERVER_VERSION, "4.1.1")
-        self.assertEqual(observability.SERVICE_VERSION, "4.1.1")
+        self.assertEqual(config.SERVER_VERSION, "4.2.2")
+        self.assertEqual(observability.SERVICE_VERSION, "4.2.2")
 
 
 if __name__ == "__main__":

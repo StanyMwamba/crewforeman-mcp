@@ -16,23 +16,23 @@ def _read(relpath):
 
 class Version410Tests(unittest.TestCase):
     def test_config_server_version(self):
-        self.assertEqual(SERVER_VERSION, "4.1.1")
+        self.assertEqual(SERVER_VERSION, "4.2.2")
 
     def test_observability_service_version(self):
-        self.assertEqual(observability.SERVICE_VERSION, "4.1.1")
+        self.assertEqual(observability.SERVICE_VERSION, "4.2.2")
 
     def test_pyproject_version(self):
         text = _read("pyproject.toml")
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), "4.1.1")
+        self.assertEqual(match.group(1), "4.2.2")
 
     def test_smoke_clientinfo_version(self):
         text = _read(os.path.join("scripts", "smoke_mcp.py"))
         match = re.search(r'clientInfo.*?"version"\s*:\s*"([^"]+)"',
                           text, re.DOTALL)
         self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), "4.1.1")
+        self.assertEqual(match.group(1), "4.2.2")
 
     def test_changelog_410_before_historical_400(self):
         text = _read("CHANGELOG.md")
