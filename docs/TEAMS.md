@@ -12,12 +12,7 @@ New MCP jobs fill the first wave up to the estimated host and worker limits. Cre
 
 The operator sets `team_sizing_policy` in server configuration or `CREWFOREMAN_TEAM_SIZING_POLICY` in the environment. The default `automatic` ignores caller counts, including zero and per-worker counts. `advisory` records the suggestion without limiting the first wave. `manual` honours any positive explicit count N; it runs in `ceil(N / concurrency)` waves. Resume keeps the saved plan.
 
-### Any number of agents
-
-With manual sizing, `subagents` may be any positive integer (50, 200 and so on). Agents run in `ceil(N / concurrency)` waves: the number running at once stays capped at host concurrency (CPUs minus 2, or the RAM bound, lowered by any worker limit), and the rest run in later waves. The job deadline and cost caps still apply to the whole run.
-
-- Set `CREWFOREMAN_TEAM_SIZING_POLICY=manual` (or `team_sizing_policy: manual` in config). `max_waves` (default 4) only sets the automatic total (`host_concurrency x max_waves`, 36 on a 9-slot host); `max_explicit_subagents_ceiling`, when set, still tightens explicit caps.
-- Example call: `subagents=50`, `crosscheck_crews=5`, `crosscheck_crew_size=10`.
+Example with `manual`: `subagents=50`, `crosscheck_crews=5`, `crosscheck_crew_size=10`. Agents beyond host concurrency run in later waves; the deadline and cost caps still cover the whole job.
 
 ### Automatic capacity
 
